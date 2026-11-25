@@ -16,6 +16,7 @@ import signal
 
 import uvicorn
 
+from app.banner import print_banner
 from app.core.config import Settings, ensure_data_dir, get_settings
 from app.core.tls import ensure_self_signed_cert
 from app.services.ports import InferenceApp
@@ -46,6 +47,23 @@ def build_servers(settings: Settings, app=None) -> list[uvicorn.Server]:
     return servers
 
 
+def listener_urls(settings: Settings) -> tuple[str, str | None]:
+    """Base URLs of the admin listener and the inference listener (None when /v1 is served on the admin port)."""
+    scheme = "https" if settings.tls_enabled else "http"
+    admin = f"{scheme}://{settings.host}:{settings.effective_port}"
+    if settings.effective_api_port is None:
+        return admin, None
+    api_scheme = "https" if settings.api_tls_enabled else "http"
+    return admin, f"{api_scheme}://{settings.host}:{settings.effective_api_port}"
+
+
+def banner_lines(settings: Settings) -> list[str]:
+    """The listener lines printed under the startup banner."""
+    admin, api = listener_urls(settings)
+    inference = f"{api}/v1" if api else f"{admin}/v1 (admin port)"
+    return [f"inference  {inference}", f"admin      {admin}"]
+
+
 async def serve(servers: list[uvicorn.Server]) -> None:
     loop = asyncio.get_running_loop()
 
@@ -66,11 +84,11 @@ def main() -> None:
     logging.basicConfig(level=settings.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     ensure_data_dir(settings)
     servers = build_servers(settings)
-    scheme = "https" if settings.tls_enabled else "http"
-    log.info("Admin UI + management API: %s://%s:%d", scheme, settings.host, settings.effective_port)
-    if settings.effective_api_port is not None:
-        api_scheme = "https" if settings.api_tls_enabled else "http"
-        log.info("Inference API (/v1 only): %s://%s:%d/v1", api_scheme, settings.host, settings.effective_api_port)
+    print_banner(extra=banner_lines(settings))
+    admin, api = listener_urls(settings)
+    log.info("Admin UI + management API: %s", admin)
+    if api is not None:
+        log.info("Inference API (/v1 only): %s/v1", api)
     else:
         log.info("Dedicated inference listener disabled; /v1 is served on the admin port")
     asyncio.run(serve(servers))

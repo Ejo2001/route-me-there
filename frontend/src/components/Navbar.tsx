@@ -1,11 +1,14 @@
 import { motion } from "framer-motion";
-import { Activity, KeyRound, LogOut, Route as RouteIcon, Server, Settings, Tv, Users, Waypoints } from "lucide-react";
+import { Activity, KeyRound, LogOut, Route as RouteIcon, Server, Settings, Tv, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
+import wordmarkOnDark from "@/assets/rmt-lockup-wordmark-on-dark.svg";
+import wordmarkOnLight from "@/assets/rmt-lockup-wordmark-on-light.svg";
 import { useAuth } from "@/auth";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAppTheme } from "@/hooks/useAppTheme";
 import { api, isAdmin } from "@/lib/api";
 
 /** Fired by the Settings page when the kiosk switch changes, so the header icon follows at once. */
@@ -42,17 +45,19 @@ export function visibleLinks(admin: boolean) {
   return LINKS.filter((l) => admin || !l.admin);
 }
 
+/** The "Route Me There" wordmark: light lines on the dark theme, dark lines on the light theme. */
 export function Logo({ className }: { className?: string }) {
+  const theme = useAppTheme();
   return (
-    <div className={cn("flex items-center gap-2.5", className)}>
-      <div className="relative flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-emerald-400 to-cyan-500 text-zinc-950 shadow-lg shadow-emerald-500/20 transition-transform group-hover:scale-105">
-        <Waypoints className="h-4.5 w-4.5" />
-      </div>
-      <div className="leading-none">
-        <div className="text-sm font-bold tracking-tight">RMT</div>
-        <div className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Route Me There</div>
-      </div>
-    </div>
+    <img
+      src={theme === "dark" ? wordmarkOnDark : wordmarkOnLight}
+      alt="Route Me There"
+      data-theme={theme}
+      width={150}
+      height={36}
+      draggable={false}
+      className={cn("h-9 w-auto select-none", className)}
+    />
   );
 }
 

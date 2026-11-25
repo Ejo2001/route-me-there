@@ -1,6 +1,11 @@
 <div align="center">
 
-# 🛰️ Route Me There
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/svg/rmt-lockup-wordmark-on-dark.svg">
+    <img alt="Route Me There" src="branding/svg/rmt-lockup-wordmark-on-light.svg" height="72">
+  </picture>
+</h1>
 
 ### One OpenAI-compatible endpoint for every LLM in your homelab.<br/>Private by design, offline by default, gorgeous on the wall.
 

@@ -14,6 +14,7 @@ async def test_spa_fallback_and_static_assets(settings, tmp_path, monkeypatch, f
     (dist / "index.html").write_text("<!doctype html><html class='dark'><body><div id='root'></div></body></html>")
     (dist / "assets" / "app-abc.js").write_text("console.log('rmt')")
     (dist / "favicon.svg").write_text("<svg/>")
+    (dist / "manifest.webmanifest").write_text('{"name": "Route Me There"}')
     monkeypatch.setenv("FRONTEND_DIST", str(dist))
     app = create_app(Settings(), http_transport=fake_transport, disable_health_loop=True)
     async with LifespanManager(app):
@@ -25,6 +26,9 @@ async def test_spa_fallback_and_static_assets(settings, tmp_path, monkeypatch, f
             js = await c.get("/assets/app-abc.js")
             assert js.status_code == 200 and "rmt" in js.text
             assert (await c.get("/favicon.svg")).text == "<svg/>"
+            manifest = await c.get("/manifest.webmanifest")
+            assert manifest.json() == {"name": "Route Me There"}
+            assert manifest.headers["content-type"].startswith("application/manifest+json")
             assert (await c.get("/assets/missing.js")).status_code == 404
             assert (await c.get("/../etc/passwd")).status_code in (200, 404)  # never escapes dist
             api_404 = await c.get("/api/admin/does-not-exist")
