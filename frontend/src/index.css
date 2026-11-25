@@ -1,0 +1,246 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* Light: slate surfaces (#f8fafc page, #ffffff cards, #e2e8f0 borders) and dark slate text (#0f172a / #475569). */
+  :root {
+    --background: 210 40% 98%; /* #f8fafc */
+    --foreground: 222 47% 11%; /* #0f172a */
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 160 84% 39%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 210 40% 96%; /* #f1f5f9 */
+    --secondary-foreground: 222 47% 11%;
+    --muted: 210 40% 96%;
+    --muted-foreground: 215 19% 35%; /* #475569 */
+    --accent: 210 40% 94%;
+    --accent-foreground: 222 47% 11%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 214 32% 91%; /* #e2e8f0 */
+    --input: 214 32% 86%;
+    --ring: 160 84% 39%;
+    --radius: 0.75rem;
+    --grid-dot: 213 27% 84%; /* #cbd5e1 */
+    color-scheme: light;
+  }
+
+  .dark {
+    --background: 240 10% 3.9%; /* #09090b */
+    --foreground: 0 0% 98%;
+    --card: 240 5.9% 10%; /* #18181b */
+    --card-foreground: 0 0% 98%;
+    --popover: 240 5.9% 10%;
+    --popover-foreground: 0 0% 98%;
+    --primary: 160 84% 39%;
+    --primary-foreground: 240 10% 3.9%;
+    --secondary: 240 3.7% 15.9%;
+    --secondary-foreground: 0 0% 98%;
+    --muted: 240 3.7% 15.9%;
+    --muted-foreground: 240 5% 64.9%;
+    --accent: 240 3.7% 15.9%;
+    --accent-foreground: 0 0% 98%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 240 3.7% 15.9%; /* #27272a */
+    --input: 240 3.7% 15.9%;
+    --ring: 160 84% 39%;
+    --grid-dot: 240 4% 18%;
+    color-scheme: dark;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+
+  ::selection {
+    background: rgb(52 211 153 / 0.35);
+  }
+}
+
+@layer utilities {
+  .bg-grid {
+    background-image: radial-gradient(hsl(var(--grid-dot)) 1px, transparent 1px);
+    background-size: 22px 22px;
+  }
+  .text-balance {
+    text-wrap: balance;
+  }
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background: hsl(var(--border));
+    border-radius: 999px;
+  }
+}
+
+/* React Flow theming. The graphs pass the app theme as `colorMode`, so React Flow's own `light` / `dark` class
+   always matches the page (never the OS): node cards resolve the same tokens as everything around them. */
+.react-flow {
+  --xy-background-color: transparent;
+}
+.rflow-canvas {
+  background-color: hsl(var(--card) / 0.4);
+}
+html:not(.dark) .rflow-canvas {
+  background-color: #f8fafc;
+}
+.react-flow.light {
+  --xy-background-pattern-color: #cbd5e1;
+  --xy-edge-label-background-color: #ffffff;
+  --xy-controls-button-background-color: #ffffff;
+}
+/* Text inside a node never inherits a colour from outside the canvas. */
+.react-flow__node {
+  color: hsl(var(--foreground));
+}
+html:not(.dark) .react-flow__node > div > .rounded-xl,
+html:not(.dark) .react-flow__node > div > .rounded-2xl,
+html:not(.dark) .react-flow__node > .rounded-2xl {
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.06), 0 8px 24px -12px rgb(15 23 42 / 0.18);
+}
+/* Edge label pills: opaque, above the wires, readable in both themes. */
+.arm-label {
+  background-color: hsl(var(--card));
+}
+.react-flow__attribution {
+  display: none;
+}
+.react-flow__edge-path {
+  stroke-linecap: round;
+}
+.react-flow__handle {
+  opacity: 0;
+  pointer-events: none;
+}
+.react-flow__controls {
+  @apply rounded-lg border border-border bg-card shadow-lg overflow-hidden;
+}
+.react-flow__controls-button {
+  @apply border-border bg-card text-foreground;
+}
+.react-flow__controls-button:hover {
+  @apply bg-accent;
+}
+.react-flow__controls-button svg {
+  fill: currentColor;
+}
+.react-flow__minimap {
+  @apply rounded-lg border border-border bg-card;
+}
+
+@keyframes rmt-dash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+.edge-dash-animated {
+  animation: rmt-dash 1s linear infinite;
+}
+@keyframes rmt-flash {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+/* Response leg of a request arm: the dashes run back towards the client. */
+.edge-dash-reverse {
+  animation: edge-dash-reverse 0.7s linear infinite;
+}
+@keyframes edge-dash-reverse {
+  to {
+    stroke-dashoffset: 36;
+  }
+}
+
+.edge-flash {
+  animation: rmt-flash 0.4s ease-in-out 3;
+}
+
+/* Light mode: the bright wire colours are too pale for text on a white pill; labels use the deep shade. */
+.react-flow.light .arm-label:not(.cable-tag)[data-direction="request"] {
+  color: #0e7490 !important;
+}
+.react-flow.light .arm-label:not(.cable-tag)[data-direction="response"] {
+  color: #047857 !important;
+}
+.react-flow.light .arm-label:not(.cable-tag)[data-fallback="true"] {
+  color: #c2410c !important;
+}
+
+/* Topology cable tags: a physical clip-on marker strapped onto one wire and bent along it. Every part is a dash of
+   the wire's own curve (SVG, inside the edge): the opaque sleeve hides the wire beneath it (dashes and chevrons pass
+   under the tag), two dark zip-tie clips hold the coloured plate, and the text runs on a <textPath>. */
+.cable-tag-outline {
+  stroke: rgb(15 23 42 / 0.25);
+}
+.dark .cable-tag-outline {
+  stroke: rgb(148 163 184 / 0.25);
+}
+.cable-tag-sleeve {
+  stroke: #f8fafc;
+}
+.dark .cable-tag-sleeve {
+  stroke: #0b1120;
+}
+.cable-tag-clip {
+  stroke: #1e293b;
+}
+.cable-tag-text {
+  fill: #020617;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 20px;
+  font-weight: 600;
+  white-space: pre;
+  pointer-events: none;
+}
+.cable-tag-more {
+  font-weight: 700;
+  opacity: 0.75;
+}
+
+/* Visual builder: the × on a wire's midpoint (quick disconnect) */
+.wire-delete {
+  position: absolute;
+  pointer-events: all;
+  display: flex;
+  height: 20px;
+  width: 20px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  border: 1.5px solid currentColor;
+  background: hsl(var(--card));
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  opacity: 0.85;
+  cursor: pointer;
+  transition: transform 120ms ease, opacity 120ms ease, background-color 120ms ease;
+}
+.wire-delete:hover,
+.wire-delete:focus-visible {
+  opacity: 1;
+  background: #ef4444;
+  border-color: #ef4444 !important;
+  color: #ffffff !important;
+  outline: none;
+}

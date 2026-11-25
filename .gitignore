@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+
+# Node / frontend
+node_modules/
+dist/
+frontend/coverage/
+*.tsbuildinfo
+
+# Runtime data (local databases, generated secret and TLS certificates)
+.data/
+/data/
+*.pem
+.secret_key
+db_config.json
+
+# SQLite databases and their write-ahead logs, shared memory and rollback journals, at any depth and under any
+# name: they hold user accounts and password hashes, so none of them may ever be committed
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+
+# Environment files (only the examples are committed)
+.env
+.env.local
+.env.*
+!.env.example
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/

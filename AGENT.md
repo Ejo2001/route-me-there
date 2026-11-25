@@ -1,0 +1,544 @@
+# AGENT.md — orientation for AI coding agents
+
+This file explains how **Route Me There (RMT)** is built so that an agent can continue development without
+rediscovering everything. Read it fully before changing code.
+
+## 1. What RMT is
+
+A self-hosted, privacy-first OpenAI-compatible gateway in front of local and cloud LLM servers: smart auto-routing,
+visual routing rules with fallbacks, multi-server races, Wake-on-LAN orchestration, multi-user RBAC with quotas, and
+a live topology UI. Licensed AGPLv3. No vendor SDKs (LiteLLM was removed deliberately), no telemetry, no phone-home.
+
+## 2. Architecture
+
+```
+backend/  FastAPI (async) + SQLAlchemy 2.0 async + httpx         frontend/  React 18 + Vite + TypeScript + Tailwind + React Flow
+   app/__main__.py      dual Uvicorn listeners in one loop          src/App.tsx           routes, RequireAuth / RequireAdmin
+   app/main.py          create_app(): routers, lifespan, state      src/auth.tsx          AuthProvider (session cookie)
+   app/services/ports.py InferenceApp: /v1-only ASGI wrapper        src/lib/api.ts        typed client + endpointUrls()
+   app/services/alias.py /api/<slug>/v1 alias + admin-port guard    src/lib/events.ts     pure realtime reducer (in-flight streams)
+   app/api/v1_proxy.py  authorize_request: keys, quotas, ACLs       src/lib/flow.ts       pure flow model + layout + compile
+   app/services/router_engine.py  routing / fallback / race         src/components/FlowCanvas.tsx   visual builder
+   app/services/proxy_stream.py   httpx transport (passthrough)     src/components/TopologyGraph.tsx live topology
+   app/services/translators.py    Anthropic / Gemini / Ollama       src/components/EndpointBanner.tsx URLs + Quick Connect
+   app/services/health_worker.py  probes, status transitions        src/pages/*           Dashboard, Backends, RoutesPage,
+   app/services/wol_service.py    magic packets + webhooks + detect_mac                                SecurityAndLogs, Users, Settings, Setup
+   app/services/event_bus.py      in-memory / Redis pub-sub         deploy/   Dockerfile, docker-compose.yml, k8s/ (kustomize)
+   app/db/models.py     ORM models · alembic/ migrations
+```
+
+### Dual ports
+`python -m app` (`app/__main__.py`) builds **two** `uvicorn.Server`s sharing the same FastAPI `app` object and event
+loop: the admin listener (`PORT`, default 8443, HTTPS with a generated self-signed cert) runs the lifespan; the
+inference listener (`API_PORT`, default 8000, `lifespan="off"`) wraps the app in `InferenceApp`, which lets through only
+`/v1/*`, `/api/<slug>/v1/*` and `/healthz`, tags the scope with `rmt_inference_port`, and answers 404 for everything
+else. `EndpointAliasMiddleware` (outermost ASGI layer) rewrites the alias path and refuses `/v1` on the admin port when
+`GatewaySettings.allow_v1_on_admin_port` is off (the default) **and** a dedicated inference listener exists; with
+`API_PORT=0` the admin port always serves `/v1`. Gateway defaults: `allow_v1_on_admin_port=False`,
+`require_api_keys=False`, `emulate_requested_model=True`, `log_chat_content=False`. The test suite's `app` fixture
+switches the first two ON (it calls `/v1` through the admin app with keys); mark a test `gateway_defaults` to get
+the untouched defaults. `Settings.effective_api_port` is `None` when the second listener is
+disabled (`API_PORT=0`, `API_ENABLED=false`, or same port as the admin listener).
+
+### Request path (`/v1/*`)
+`v1_proxy.authenticate_api_key` → `ClientIdentity` (API key + owning user, or anonymous when
+`require_api_keys` is off) → key validity / expiry / max uses / rpm (in-memory sliding window) / rpd & token quotas
+(SQL aggregates over `request_logs`) / user quotas → model ACL (`403 model_not_permitted`) → `ProxyRequest` (carries
+`request_id`, key/user tags and `allowed_backend_ids`) → `RouterEngine.handle`:
+explicit rule (PRIMARY_FALLBACK, RACE_FASTEST, LOAD_BALANCE or BALANCER) → user `*` catch-all rule → auto-pool over
+`BackendServer.discovered_models` (always last, never preempts a user rule) → 404. **Load / busy servers:**
+`services/backend_load.BackendLoad` (`RouterEngine.load`, in memory) counts requests in flight per server from
+`_attempt` until `_record` (`RequestContext.held`; race losers and abandoned reads release early) and keeps a TTFT
+moving average. A server at `BackendServer.max_concurrent_requests` (NULL = unlimited) is busy: a busy primary with a
+free fallback overflows to it (`BACKEND_BUSY` event), races leave busy candidates out while a free one exists, and
+the auto-pool tries busy servers last. **Gateway queue (hard limit):** the limit is never exceeded upstream. `_attempt`
+first takes a slot with `BackendLoad.acquire_slot` (a per-server FIFO semaphore whose size follows the stored limit;
+`set_limit`, called by `PUT /api/admin/backends/{id}`, lets waiting requests go at once when the limit is raised or
+cleared), so with nowhere else to go a request waits **at the gateway**, first come first served, and publishes
+`REQUEST_QUEUED` (`backend_id`, `position` in line, `active`, `limit`). `ROUTE_DECISION` is published only once the slot is
+granted, so a held request is drawn on the client ➔ gateway wire ("Queued") until it is released. The wait counts
+toward the timeout switch (`wait_for` cancels the waiter, the fallback answers). Waiting requests count as load
+(`is_busy`, `utilisation` = (active + queued) / limit). `max_concurrent_requests` 0 is accepted as unlimited (stored
+NULL). Per replica, like all of `BackendLoad`: N replicas allow N × limit. **Client gone:** `v1_proxy._route_while_connected`
+runs `RouterEngine.handle` next to a watcher on `request.receive()`; a client that hangs up before its response
+starts (queued, waking, slow first token) gets its routing cancelled, so it leaves the queue and never reaches the
+server; `handle` closes a cancelled request as a 499 (`REQUEST_COMPLETED`, request log), like an abandoned body. **LOAD_BALANCE** (Group / Intelligent Load Balancer, members stored as race
+targets): `_route_group` ranks members hosting the model by `BackendLoad.rank_key` (not busy, utilisation, recent
+TTFT, probe latency), publishes `GROUP_SELECTED`, fails over member by member, then to the rule's fallback, and wakes
+a `wake_if_sleeping` member when none is online. **BALANCER** (the Load Balancer block): a normal rule for its
+`public_model_name` (the trigger's model) whose members are the servers wired to the block's `BACKENDS ➔` port,
+stored as race targets (at least one, validated in `RouteCreate`); `_route_group(ctx, balancer=True)` ranks them by
+`BackendLoad.rank_key` (`GROUP_SELECTED` with `balancer: true`, routing label `balancer`), fails over through the
+ranking, then wakes a `wake_if_sleeping` member. Only wired servers are candidates. The old model-list balancer
+(`ModelRoute.balanced_models`, migration 0008) was dropped: the column stays and is always stored empty. The auto-pool is the
+**default Smart Auto-Routing rule** (`GatewaySettings.smart_auto_routing_enabled`, mirrored in `GatewayRuntime`):
+deleted (off) = strict mode, a model without a rule gets `404 model_not_routed` ("Model '<name>' is not routed
+(Smart Auto-Routing is disabled).") and `/v1/models` lists only rule names (unless a `*` rule exists). **Timeout
+switch:** `ModelRoute.timeout_seconds` wraps the primary attempt (first chunk) in `asyncio.wait_for`; on expiry a
+`TIMEOUT` event is published and the fallback answers (no fallback = `504 upstream_timeout`). **Race win
+condition** `ModelRoute.race_strategy`: `complete` (default; `_race_attempt` reads each candidate to the end with
+`proxy_stream.read_until` and replays the winner), `token` (reads up to the first generated text) or `ping` (the
+first `on_connect` callback, fired by `start_upstream` once a 2xx status arrives, decides; losers are cancelled
+at once). Re-saving a race rule keeps the rows of servers that stay in the race (`admin_routes._apply`), or the
+`(route_id, backend_id)` unique key trips. Before giving up on a
+server whose stored status is OFFLINE/WAKING and older than `RECHECK_AFTER_SECONDS`, the engine re-probes it
+(`_confirm_available`, sleep-safe for WoL servers); a primary answering 404 (model not there) fails over when the
+rule has a fallback; empty or `*` upstream names mean "same as requested" (`_upstream_name`). A streamed request
+answered with plain JSON is replayed as SSE (`proxy_stream.json_completion_as_sse`), and a last SSE event without
+its blank line is terminated before it reaches the client. Every event the engine
+publishes carries the identity tags (`ProxyRequest.tags`) so the UI can attribute traffic, including `anonymous`
+(no key and no owning user; kiosk privacy keeps it, so a request whose identity was hidden is never counted as
+anonymous). `/api/admin/stats` reports that bucket as `requests_anonymous`. `_record` writes a
+`RequestLog` (tokens from upstream usage or estimated via `translators.estimate_*`; prompt/response text only when
+`GatewaySettings.log_chat_content` is on). **Stream usage:** `start_openai_upstream` adds
+`stream_options.include_usage` on the client's behalf (`UpstreamStart.usage_injected`; retried without it if a
+strict server rejects the field), `_tracked_stream` reads the counts in any form (`translators.stream_usage`:
+OpenAI `usage`, Ollama `prompt_eval_count` / `eval_count`, llama.cpp `timings`) and withholds the usage-only chunk
+the client did not ask for. Without usage the fallback is `max(1, chars // 4)` over everything generated
+(`delta_chars`). Counts are stored and shown as non-negative integers; the UI never prefixes them (`formatTokens`). The log keeps `public_model_name` (requested), `upstream_model` (what
+answered) and `client_ip` (`v1_proxy.client_ip_of`: `request.client`); the key
+remembers `last_ip` / `recent_ips` (`ApiKey.remember_ip`). **Forwarded headers:** `ProxyHeadersMiddleware` (uvicorn's,
+added last in `create_app`, so it is the outermost layer and serves both listeners and the tests) resolves
+`X-Forwarded-For` / `X-Forwarded-Proto` only when the peer is in `FORWARDED_ALLOW_IPS` (`Settings.forwarded_allow_ips`,
+default `127.0.0.1,::1`; `*` in the k8s ConfigMap), taking the right-most untrusted hop; Uvicorn itself runs with
+`proxy_headers=False`. Never read `X-Forwarded-For` by hand: the login and kiosk rate limits (`auth.client_ip`) key on
+`request.client`, and a forged header must not buy a fresh bucket.
+
+**Requested vs. upstream model.** Events carry `model` = `requested_model` and `upstream_model`
+(`router_engine._models`): `ROUTE_DECISION` (published by `_attempt` before every upstream attempt: the request
+leg), `STREAM_STARTED` (first token: the response leg), `STREAM_FINISHED`, `REQUEST_COMPLETED`, `FALLBACK`.
+`STREAM_FINISHED` is published by `_tracked_stream` the moment `data: [DONE]` is handed to the client (at the
+latest when the stream ends), i.e. **before** the upstream socket is closed and the request log is written; only
+then follows `REQUEST_COMPLETED`. With
+`emulate_requested_model` on, the JSON body and every SSE `data:` line get `"model"` rewritten to the requested name
+(`_emulate_model_line`, so streams are forwarded line by line); off = byte-for-byte passthrough and translators are
+handed the upstream name. `X-RMT-Upstream-Model` / `X-RMT-Requested-Model` headers are always sent.
+
+**Live test request.** `POST /api/admin/routes/test` (`admin_routes.test_route`, any logged-in account, its ACLs
+apply) runs one real streamed chat request through `RouterEngine.handle` and answers with SSE: `route` (every bus
+event of that `request_id`), `delta` (answer text), `reasoning` (`reasoning_content` / `reasoning` / `thinking` of
+reasoning models) and a final `result`. No `max_tokens` is sent unless the caller sets one: a small cap ended
+reasoning models before they wrote any answer. The block shows reasoning (and inline `<think>` blocks,
+`splitThinking`) in a collapsible "Reasoning / Thought" section above the "Answer". An optional `route` body (a `RouteCreate`) makes
+the request follow that unsaved rule instead of the stored ones.
+
+### Upstream transport
+`proxy_stream.start_upstream` picks: Anthropic/Gemini → `start_translated_upstream` with the matching `Translator`
+(request builder, JSON response mapper, streaming state machine that emits OpenAI SSE chunks); Ollama → OpenAI
+passthrough with automatic fallback to the native `/api/*` translator on 404/405/501; everything else → byte-for-byte
+OpenAI passthrough. `UpstreamStart` represents a started response whose first chunk has already arrived (race mode
+cancels the losers by closing their responses).
+
+**Unread stream bodies.** `RoutedResponse.body_iter` is a `TrackedBody`; `v1_proxy.TrackedStreamingResponse`
+closes it when the response ends. A client that left before the body was read (the generator never started, so
+its own `finally` never runs) gets the upstream closed and a `REQUEST_COMPLETED` with status 499, so no topology
+keeps a ghost "in flight" request.
+
+### State shared via `app.state`
+`settings`, `db` (engine + session factory), `secret_box` (Fernet), `hardware` (`services/hardware.HardwareMonitor`), `gateway` (`GatewayRuntime`, in-memory mirror of
+the single `gateway_settings` row, updated by the settings API), `gateway_slug`, `router_engine`, `health_worker`,
+`wol_service`, `event_bus`, `metrics`, `api_key_limiter`.
+
+### Auth & RBAC
+Session cookie JWT (`deps.get_current_user`). `require_user` (any active account), `require_admin` (role admin),
+`require_permission("can_manage_routes" | "can_manage_backends")`. Standard users: `/api/admin/keys|logs|stats` are
+scoped to their `user_id`; `/api/admin/backends` lists only `allowed_backends`; the topology WebSocket forwards only
+events tagged with their `user_id` plus status of permitted servers (`ws.event_visible`). The frontend mirrors this
+with `isAdmin/canManage*` helpers, `LockedOverlay` / `LockedBadge` ("Contact admin to request access") and admin-only
+routes `/users` and `/settings`.
+
+### Kiosk display
+`/kioskTopology` (`pages/KioskTopology.tsx`, a top-level route outside `RequireAuth`) is OFF by default
+(`GatewaySettings.kiosk_enabled`; off = locked screen, and the header's TV icon is hidden). It is unlocked with the
+10-digit passcode only (`POST /api/admin/gateway/kiosk-passcode` returns it once and stores only its Argon2 hash;
+`POST /api/auth/kiosk-login`, rate limited per IP, accepts exactly 10 digits, nothing normalised). There is **no
+passcode-less path**: the old admin "Enter Kiosk Lock" (`/api/auth/kiosk-lock`) was removed, and without a stored
+passcode hash no kiosk token is valid. **Strict isolation:** an admin cookie never unlocks the kiosk; `_token_valid`
+treats a request or socket that also carries the admin session cookie as locked, and an admin login / setup
+(`auth.set_session_cookie`) deletes `<cookie_name>_kiosk`, so a signed-in admin always gets the keypad. Kiosk login **deletes the admin session cookie** and sets `<cookie_name>_kiosk`, a
+JWT of type `kiosk` (with `exp`) that `decode_session_token` rejects and that carries `pcv` (hash of the passcode
+hash): a new passcode or switching the kiosk off ends every kiosk session. The page checks `/api/kiosk/status` on
+mount and shows the keypad unless the server says the token is valid; when the live socket drops it re-checks at once. The kiosk token is accepted only by `app/api/kiosk.py`:
+`GET /api/kiosk/topology` (snapshot + stats) and the WebSocket `/api/kiosk/topology/stream`; `KioskPrivacy` strips
+users not in `GatewaySettings.kiosk_shown_users` ("Show Specific Users on Kiosk": ticked = shown, so new accounts
+stay hidden until ticked; migration 0010 filled it from the old `kiosk_hidden_users`, which is no longer read),
+hidden keys (and model names when `kiosk_show_models` is off, MAC addresses always) server side. The
+privacy switches live only in Settings → Kiosk Display Mode (users on, keys hidden by default). "Lock / Exit
+Kiosk" calls `/api/auth/kiosk-logout` and goes to `/login`. Every control and the cursor are hidden until the
+mouse moves and fade out `KIOSK_IDLE_MS` (5 s) later. `GET /api/kiosk/status` is public (enabled / unlocked only).
+
+### Frontend realtime
+`useRealtimeEvents` owns a WebSocket and a `useReducer` over `lib/events.ts`; a dropped socket is retried after
+`RECONNECT_BASE_MS` (500 ms), doubling per failure, never later than `RECONNECT_MAX_MS` (5 s; it was 15 s, which
+left the graph empty that long). A socket closed before it ever opened calls `onHandshakeFailed`: the browser hides the
+handshake status, so `RealtimeProvider` re-checks `/api/auth/me` and a 401 (session ended in another tab, expired,
+account deactivated) sends the page to `/login` instead of retrying a 403 forever. `tests/test_ws_handshake.py`
+makes the handshake through real Uvicorn listeners (HTTP and self-signed HTTPS), which TestClient skips.
+**Servers never wait for the socket:** the dashboard (`useTopologyData.refresh`,
+`api.backends.list()`) and the kiosk (`KioskDisplay.load`, `/api/kiosk/topology` `backends`) dispatch
+`{type: "backends"}` (`events.backendLive` maps both shapes), which adds the servers the socket has not named yet;
+what the socket reported wins, and a SNAPSHOT still replaces the whole map. In-flight streams are keyed by
+`request_id` from `STREAM_STARTED` to `STREAM_FINISHED`; their edges have `until: Infinity` and are removed by the
+reducer in the same step that handles `STREAM_FINISHED` / completion / failure (`releasePath`: no tail, no waiting
+for a tick). Release is kind-agnostic: every glow on the request's path (stream, race, winner, cancelled, fallback,
+wake) goes dark at once, for every server in `InFlightStream.touched` (asked, raced, fallen back to), unless another
+in-flight request still uses that wire. TTLs only decay signals that belong to no tracked request. `Dashboard` seeds all-time totals from `/api/admin/stats` via `dispatch({type: "seed"})`.
+In-flight entries start at `REQUEST_STARTED` (`phase: "request"`), get their server(s) from `ROUTE_DECISION` and
+switch to `phase: "response"` at `STREAM_STARTED`; they are dropped on completion, failure or socket disconnect.
+Ghosts are pruned too: every event refreshes `lastActivity`; `pruneGhosts` (each tick) drops request-phase entries
+silent for `GHOST_MS` (90 s) and streams silent for 10 min. A request held at the gateway for a free slot
+(`REQUEST_QUEUED`) gets `InFlightStream.queuedAt` (its server; cleared by `ROUTE_DECISION`): the gateway card's footer
+says `⏳ N waiting for a slot` (`heldAtGateway`), its server card shows a yellow `N queued` badge, and the backend
+tracker never ages it out (`_Entry.queued`). **Queued requests** (waiting in a busy upstream's queue)
+publish nothing while they wait, so both topology sockets send a HEARTBEAT at least every 20 s (also while other
+events flow, `ws.Heartbeat`) carrying `in_flight_ids` (`InFlightRequests.ids()`, filtered like the snapshot) and
+`events.keepAlive` refreshes every listed entry (unlisted ones are never dropped by it: the list is per replica);
+the backend tracker's `REQUEST_TTL_SECONDS` is 600 s, like streams; `syncOpenStreams` (HEARTBEAT, SNAPSHOT, stats seed)
+never shows more streaming entries than the gateway's `active_connections` (entries younger than 5 s excepted).
+Arm labels are **cable tags** (`CableTag`, `g.cable-tag`): physical clip-on markers, one per drawn lane, drawn as
+SVG inside the arm edge itself (no HTML box, no `EdgeLabelRenderer`), so the whole tag bends with the arc. Each part
+is a dash (`segmentDash`, `stroke-dasharray`) of a clone of that lane's own curve: outline, opaque sleeve (#0b1120
+dark / #f8fafc light, `.cable-tag-sleeve`) hiding the wire, two #1e293b zip-tie clips, a plate in the wire colour
+(yellow `#facc15` queued request, emerald response, amber fallback); the text is a `<textPath>` on the lane's `<path id>` (request
+leg `id`, response leg `${id}-response`; a wire running right ➔ left gets a hidden reversed twin `${id}-tag` so the
+text stays upright). `cableTagGeometry` centres the tag on the arc length of B(t) (`cubicLength`; every lane at the
+apex, t = `TAG_APEX_T` = 0.5, where lanes are farthest apart; no stagger: towards the nodes lanes pinch to < 64px), `cableTagText` sizes it from the monospace 20px text (`TAG_CHAR_WIDTH` 12, `TAG_INSET` 24; 40px sleeve, 42px outline) and cuts the
+model name with "…" to fit the gap; `cableTagPlacement` still gives the point, the upright tangent angle and the
+travel arrow. `events.capLanes(arms, max)` draws at most `max` lanes per hop ("Max Connection Visuals",
+`GatewaySettings.topology_max_lanes`, 1–20, default `MAX_LANES_PER_HOP` = 5, migration 0010; a slider in Settings →
+Kiosk Display Mode; the dashboard reads it from `/api/admin/gateway`, the kiosk from `max_lanes` in its snapshot,
+both pass it as `TopologyGraph`'s `maxLanes`); the outermost tag gets `+N more`. There is no grouped badge. Timers tick every `TICK_MS` (100 ms; an idle state skips re-renders) and
+`formatElapsed` shows hundredths below 10 s, tenths from 10 s (`12.4s`), minutes from 60 s; backend cards list at
+most `BACKEND_REQUESTS_SHOWN` (3) in-flight requests, one truncated line each, then `+N more`, so a busy card keeps a
+bounded height (`ROW_BACKEND` = `BACKEND_CARD_HEIGHT` 520 + 40px apart); the Models list shows at most `BACKEND_MODELS_SHOWN` (4) single-line chips
+(busy models first), then one static `+N more` chip, even while more models are answering. Neither the kiosk nor the dashboard caps the in-flight map itself: every
+request is tracked, and only `capLanes` limits the curves per hop. **Late joiners:** `RouterEngine._publish` feeds
+every engine event to `services/in_flight.InFlightRequests` (REQUEST_STARTED opens an entry, STREAM_FINISHED /
+REQUEST_COMPLETED / REQUEST_FAILED close it, the UI's ghost ages prune it; per replica). Both topology sockets
+(`/api/ws/events`, filtered by `event_visible`; `/api/kiosk/topology/stream`, through `KioskPrivacy`) send it as
+SNAPSHOT `in_flight` (`request_id`, `age_ms`, `events`) and `events.replayInFlight` replays it through the reducer,
+so a screen opened mid-request draws it at once with the right timer. The hook ignores frames and closes of a socket it already replaced (a late `disconnected` would wipe that replay) and sends `"snapshot"` (both sockets answer it) when no SNAPSHOT arrived within 1 s of opening. With `kiosk` the topology zooms
+on the wheel and pans on drag; the kiosk has no `<Controls/>` buttons. **Auto-Fit to Screen**
+(`GatewaySettings.kiosk_auto_fit`, default on, migration 0009, sent to the kiosk as `auto_fit`, `autoFit` prop; its
+"Show Cable Labels on Kiosk" sibling `kiosk_show_tags` arrives as `show_tags`, and "Show Hardware Metrics on Kiosk"
+`kiosk_show_hardware` (default off, migration 0012) as `show_hardware`)
+keeps the kiosk's camera following everything that has to be framed (see **Camera** below) and adds a forced re-frame every
+`KIOSK_REFIT_EVERY_MS` (10 s, skipped for `KIOSK_REFIT_IDLE_MS` after a zoom / pan / drag by hand); off = only the
+first fit and resizes. **Camera** (both views, `TopologyCanvas`): the single owner of the viewport is
+`useReactFlow().fitBounds(frame, { padding: fitPadding(kiosk, canvasHeight), duration, ease: CAMERA_EASE })`: the
+dashboard (nothing lies over its canvas) `FIT_BOUNDS.padding` (0.18) all round; the kiosk 0.18 at the sides and
+**safe zones in screen px** above and below (`KIOSK_SAFE_ZONE`: 130 for the clock and the toolbar, 150 for the live
+stats bar, each at most `SAFE_ZONE_MAX_SHARE` (20%) of the canvas height), so no card, arc or tag slides under the
+overlays at any zoom. They are padding, never a buffer in `frameBounds`: graph units shrink with the zoom (a tall
+graph on a 720p wall slid back under them), and the frame stays the exact content. React Flow 12.12 applies per-side
+px padding (`getViewportForBounds`) though `FitBoundsOptions.padding` is still typed `number` (one cast). There is no
+`fitView` prop and no `fitView` call (React Flow's bounds skip unmeasured nodes and know nothing of the arms). `frame` =
+`layoutFrame(layoutNodes, nodes, sizes, arms, draggedRef)` → `frameBounds`: positions from **this render's layout**
+(dragged nodes where they were dropped), the same render the arms come from; only the measured size is read from the
+`useNodesState` nodes, which are merged one commit later (framing their positions fitted a first burst's arcs around
+the previous layout, e.g. the gateway before its shift, and the camera moved twice). It is
+checked with `isValidRect` (finite, width and height > 0); the camera also needs a canvas with a size. It fits one
+animation frame later (React Flow's own `ResizeObserver` has stored the canvas size by then) and never twice for the
+same target (`frameKey`, the frame in whole pixels, plus the canvas size): the 100 ms tick rebuilds identical nodes, and
+restarting a move every tick froze the camera. All camera state lives in refs (no `useState`: the camera never
+re-renders anything). Triggers: the first fit is instant (`duration: 0`); a `ResizeObserver` on the container, created
+once per mount (its effect has no dependencies; `fitBounds` is read through `fitBoundsRef`) and disconnected on
+unmount, refits at once (`duration: 0`, always, also while held) when the reported size in whole pixels changed
+(`canvasSize`; the same size schedules nothing), so the graph follows the window and
+fullscreen; a changed `frameKey` (cards added / grown, gateway shift, column stretch, arms drawn) moves there over
+`FIT_BOUNDS.duration` (800 ms) with `CAMERA_EASE` (ease-out cubic: React Flow's default ease-in-out starts at rest,
+so a retargeted move crept along at < 1% per frame), unless a zoom / pan (`onMoveStart` with an event), a node drag or the
+Controls' zoom buttons happened within `KIOSK_REFIT_IDLE_MS` (20 s; the dashboard too). The dashboard's Controls hide
+React Flow's fit button and show their own "Fit view" `ControlButton` (forced fit, ends the hold). Zoom range
+`MIN_ZOOM` (0.05) to 2.5 (kiosk) / 2 (dashboard) in both views, so every server always fits. `TopologyGraph` has a single client column, so no wire ever crosses another: with "Show API Keys" and/or "Show
+Users" on it is the **User & Keys column** (`UserKeysNode`: one card per user with their keys as chips inside, the
+key carrying a request highlighted `in use` and sorted first, `+N more` beyond `KEYS_COLLAPSED`; keys without an
+owner share an "Unassigned keys" card), otherwise the aggregated ingress node. **"Anonymous clients"** is a permanent
+card in both layouts (also at 0 requests and next to signed-in users; hidden only by the admin's user filter); its
+count is the `anonymousRequests` bucket, seeded from `requests_anonymous` and never taken from a named user. Cards
+are stacked by `userCardHeight` so long key lists never overlap. Chain: card ➔ gateway ➔ server. On top of the dim base edges, `requestArms()` yields **one arm per in-flight
+request and hop** ("Slenderman arms"): the request arc always bows **up**, the response arc (emerald, chevrons
+moving left) always **down**, each by `armLiftFor(lane, showTags)`: with cable tags shown 46px + 64px per concurrent
+request (`ARM_TAG_BASE_LIFT` / `ARM_TAG_LANE_STEP`: a 42px tag outline plus ~22px air), with them hidden `armLift(lane)` = 28px +
+28px per request (flat, dense arcs for the tightly packed rows). The kiosk passes `compact`
+(`armLiftFor(index, showTags, lanes, true)`): a hop's drawn **bare** lanes share `KIOSK_STACK_BUDGET` (130px),
+never closer than `KIOSK_MIN_LANE_STEP` (10). Tagged lanes are **never** compressed (squeezed tags overlapped): they
+keep `ARM_TAG_LANE_STEP` and the kiosk fit zooms out instead. **Rebalancing:** the
+layout `useMemo` computes the arms first (they need only node ids), then `balanceLayout(hops, frame)` →
+`{ gatewayDy, clientShiftX, backendShiftX }`. **Bounded stretch:** the client and server columns slide outward
+(whole columns, cards left by `clientShiftX` ≤ 0, servers right by `backendShiftX` ≥ 0) by `HOP_STRETCH_PER_LANE`
+(120) per request beyond the first on their side's busiest hop, capped at `MAX_HOP_STRETCH` (1500 per side, reached at
+14 requests, enough to fill a 32:9 ultrawide); one request moves nothing. `HopLoad.requests` is `RequestArm.count`, every request on the hop, the
+"+N more" beyond the drawn lanes included, so the spread does not depend on Max Connection Visuals. The gateway's x
+never changes, so each hop widens on its own side. The camera frames the spread (`frameBounds` follows the nodes'
+real x), so it fills a widescreen canvas instead of cropping; the cap only keeps it bounded. The gateway moves vertically (`GATEWAY_SHIFT_STEP` 20, never out of the columns' span) to the shift where
+columns + arcs are shortest over the **widened** hops (each apex follows it by half, so a queued stack pushes it away
+from the overhang; a tagged sloped hop's slant is counted too, but on the ≥ 1000px hops leveling rarely wins). A dragged gateway gets `gatewayDy` 0 but the columns still slide. Idle = the plain `COL` layout. Nodes dragged by hand stay put
+(`mergeTopologyNodes`) and are measured where they were dropped (`draggedRef`, `onNodeDragStop`); a dragged gateway
+never shifts. **Framing:** `frameBounds(ids, rectOf, arms)` spans horizontally the nodes' actual laid-out x (slid-out columns and
+dragged nodes included, no static `COL` span), every `backend-*` card at least to `x + BACKEND_CARD_WIDTH` so a server's
+right edge is never cropped, and vertically every node's full rect (size = max of React
+Flow's measurement and the laid-out card size the layout memo returns as `sizes`, so a card just added, grown or moved
+by `gatewayDy` is never framed at height 0) ∪ `armExtents` (request arcs and their tags above, response arcs + tags
+below); rects with a NaN / Infinity / negative field are ignored, `null` when nothing valid remains. Only a real drag
+pins: `nodeDragThreshold` = `DRAG_PIN_DISTANCE` (8px), and a node dropped within 8px of its laid-out spot
+(`isRealDrag`) is unpinned and follows the layout again. A changed balance changes the frame, so the camera follows
+it (see **Camera**). Shifts are not CSS-animated: React Flow redraws wires from node positions at once, so a
+transform transition would detach them. The Dashboard's **"Show Cable Labels"** switch
+(`usePersistedToggle("rmt-topology-tags", true)`, `TopologyGraph` prop `showTags`, default on; the kiosk follows **"Show Cable Labels on Kiosk"**,
+`GatewaySettings.kiosk_show_tags`, default **off**, migration 0011, sent to the kiosk as `show_tags`)
+drives both: off = no `CableTag` at all, bare wires on the tight lanes. A request without its first token is **queued**: a dashed yellow wire with slow chevrons and a yellow
+tag `⏳ <elapsed> · Queued · <model>` while it sits at the gateway (only the client ➔ gateway arm exists), then
+`⏳ <elapsed> · <model>` on client ➔ gateway ➔ server once `ROUTE_DECISION` names its server (`routed`); backend cards
+list it as a yellow `⏳` line and user cards show an `N queued` chip. Once it streams, its request leg is a faint slate
+trace. Arc geometry (`armPath` builds the Bézier and the arrowhead angles: the request arrowhead sits on the receiving node, the
+response arrowhead on the client side; its handles reach `ARM_HANDLE_REACH` (⅓) of the gap, so the apex is only 1.5× as
+steep as the chord (½ made it 2×) and `apexSlant` lifts sloped tagged lanes less; the apex height itself is always the
+offset); labels are the cable tags above (z-index above the wires), lanes ≥ 64px
+apart at the apex while tags are shown (every tag sits at that apex, so they stack 64px apart), single line and capped to the gap between
+the two nodes. **Jumbo TV layout**: cards User & Keys / ingress / client 400px, gateway 450px (`GATEWAY_CARD_WIDTH`),
+backends 500px (`BACKEND_CARD_WIDTH`); titles `text-3xl`, stat values `text-4xl` (`formatCompact`, e.g. `1.2M`, full
+number in the tooltip), chips, request lines, badges and sublabels `text-xl`, section labels `text-lg`. Columns
+(`COL` 40 / 1440 / 2890, the idle positions; under load the outer two slide out, see **Rebalancing**; the gateway's x is computed as the exact centre between the other two columns) leave 1000px per hop, so the resting graph already suits 16:9 to 32:9 walls
+(on 16:9 with up to three servers the fit is width-bound) and the arcs stay flat. Rows are packed tight (`ROW_CLIENT` 120, `CARD_GAP` 40,
+`ROW_BACKEND` 560; gateway and backend cards centred by `GATEWAY_CARD_HEIGHT` / `BACKEND_CARD_HEIGHT`): arcs run in
+the gaps between columns, never across rows, so a small bounding box keeps the camera zoomed in. Remapped models are always written
+`bonsai-2:27b (requested) ➔ gemma4:e4b (gpu-node-1)`: `modelLabel(requested, upstream, server)` for plain text,
+`components/ModelRemap.tsx` for chips and table cells (Topology, Request Logs, Backends, Test Request block).
+Every client node needs a target handle or React Flow silently drops edges into it.
+
+**Hardware metrics.** `services/hardware.HardwareMonitor` reads the gateway host's CPU and memory with psutil on demand
+(cached `SAMPLE_TTL_SECONDS`, 1 s; no background loop; used memory = total - available). Both topology sockets send
+it per socket, never over the event bus (each replica measures its own machine): SNAPSHOT `hardware` and a `HARDWARE`
+frame every `HARDWARE_SECONDS` (2 s); the kiosk only while `kiosk_show_hardware` is on (re-read at each heartbeat).
+`events.hardwareOf` keeps the latest reading in `RealtimeState.hardware` (null after a disconnect; `HARDWARE` is a
+silent event, never in the activity feed). The Dashboard's **"Show Hardware Metrics"** switch
+(`usePersistedToggle("rmt-topology-hardware", true)`) and the kiosk's `show_hardware` drive `TopologyGraph`'s
+`showHardware` / `hardware`: CPU and memory meters (`HardwareMeters`: a fourth row of the stats' 2-column grid, each
+tile boxed and sized like `Stat` plus a usage bar and a detail line, tinted by `utils.usageTone`: emerald < 70 %,
+amber, red ≥ 90 %) under the gateway card's stats, whose height becomes `gatewayCardHeight(showHardware)`; the kiosk
+also shows `CPU n% · MEM n%` under its clock (`KioskHardware`). Tests replace psutil with `conftest.FakePsutil`.
+
+`/kioskTopology` renders the same graph full screen from its own read-only data (see **Kiosk display**); the
+dashboard loads its data in `hooks/useTopologyData.ts`. `PublicOnly` honours `state.from` after a login.
+
+**Themes.** `lib/theme.ts` sets `dark` / `light` classes and `data-theme` on `<html>`; both graphs pass
+`useAppTheme()` to React Flow as `colorMode` (never `"system"`: that followed the OS and put dark node cards with
+inherited dark text on a light page). Light mode uses slate tokens in `index.css` (#f8fafc page and canvas with
+#cbd5e1 dots, #ffffff cards, #e2e8f0 borders, #0f172a / #475569 text); accent text uses the `-600` shade with the
+light shade behind `dark:`.
+
+**Never hand React Flow brand-new node objects on every render.** A node without `measured` is hidden until it is
+re-measured, which is how the gateway (and unsaved builder blocks) used to vanish on a resize, an event or a poll.
+Both graphs keep nodes in `useNodesState` and fold each new layout in with `lib/graph.ts` `mergeNodes` (keeps
+`measured`, selection, the position of a node being dragged (`old.dragging`), finite coordinates); `mergeTopologyNodes` additionally
+keeps dragged nodes in place and can never drop the gateway. The topology's camera (see **Camera**) refits from a
+`ResizeObserver` on its container and whenever its frame changes. React Flow v12 has no
+`nodesDeletable` / `edgesDeletable` props: use `deletable: false` per element and `deleteKeyCode={null}`.
+
+### Visual builder
+`FlowCanvas` receives every flow and filters by the selected **workspace** tab (`ModelRoute.workspace`,
+`lib/flow.ts`: `workspaceOf`, `listWorkspaces`, `flowsInWorkspace`). Every save (canvas and `RuleBuilderModal`)
+sends `workspace` explicitly; the page-level "New Routing Rule" button and the form use the open tab
+(`onWorkspaceChange`), the form has its own Workspace select, and the Rule cards view has the same tab filter.
+**Palette blocks are independent**: Route to Server / Race Servers / Timeout Switch are dropped as a `standalone` flow
+(no trigger node, never saveable); wiring a trigger's `Route to ➔` (or another block's port) into a standalone block merges it
+into that flow where it stands (`connectAcross`), and a standalone flow whose last block is removed is discarded. Unsaved work is never lost to a refresh:
+`RoutesPage` persists drafts in localStorage (`rmt-flow-drafts`; a reload of the rules only drops edits of rules
+that no longer exist), every workspace that ever held a flow is remembered (`rmt-flow-workspaces`) until the user
+deletes its tab (the `×` on every tab but Default: an empty tab goes at once, otherwise after a confirmation
+`RoutesPage.deleteWorkspace` deletes the rules saved under it and drops its drafts), and the Test Request block is stored in `rmt-flow-test-block`. Wires
+carry no label chips: React Flow renders edge labels underneath nodes, where they looked like a stray dark bar. The 5th
+block, **Timeout Switch (If Slow ➔ Reroute)** (`Flow.timeout`, amber), is wired either as a gate (trigger ➔
+Timeout, `Try Primary ➔` / `If No Response in X sec ➔`) or as a chain (server 1's `If Offline / Timeout ➔` ➔
+Timeout ➔ server 2); a primary with a wired fallback also has an inline `Timeout (seconds)` input. All compile to
+`timeout_seconds`; how it was drawn is remembered per rule (`rememberTimeoutStyle`, `flowFromRoute(route, style)`).
+The race block (and the form) has a **Win Condition** select (`Flow.raceStrategy` ➔ `race_strategy`). The
+**Smart Auto-Routing** default rule is a card on the Default / All Flows canvas (`AUTO_NODE_ID`) and in Rule cards;
+deleting it switches `smart_auto_routing_enabled` off and the page banner offers "+ Restore Default Auto-Routing
+Rule" (admins only); it is listed (cards) and placed (canvas) below every rule, badged "lowest priority · runs
+last", and cards list exact rules before a custom `*` rule. Rule cards also list unsaved canvas drafts of every
+workspace (`draft-card`, with Save), and the page offers **Save all (N)** for every complete unsaved rule. The 6th
+palette block, **Group (Backup Servers)** (`Flow.group`, `kind: "group"` once the trigger is wired into
+it, purple; React Flow node type `groupBlock`, never `group`, whose built-in styles add padding, a border and a grey
+fill), is a lightweight collapsible container for the servers serving one model; a member whose model is not in its
+server's `discovered_models` shows an amber "Model not on server" (`modelMissingOnServer`, `ModelMissingHint`, also
+next to the server pickers of `RuleBuilderModal`): its servers are rows inside the block (`addGroupMember` /
+`updateGroupMember`), its `If All Busy / Offline ➔` port takes a backup server, and it compiles to `LOAD_BALANCE`
+(Edit on its rule card opens the canvas: the form does not edit groups). The 7th block, **Load Balancer**
+(`Flow.balancer` holds its position, `kind: "balancer"`, teal, node id `<flow>:balancer`) is an action block like
+the race block: dropped standalone, wired from a trigger's `Route to ➔` into its left input (`trigger->balancer`,
+`addBalancerBlock`; an existing direct target becomes its first backend), and its `BACKENDS ➔` source port fans out
+to any number of Route to Server blocks (`balancer:out`, `balancer->backend`, members kept in `Flow.race`). It has
+no model list and no backup port, and compiles to `BALANCER` with the members as `race_targets`.
+`ModelCombobox` never applies a suggestion while the user types: Enter keeps the typed text unless a suggestion was
+reached with the arrow keys, and the optional `onCommit` fires only on Enter or a click. The
+4th palette block, **Test Request**, is a real node (indigo; there is no drawer or toolbar button), and there can be
+any number of them (`test:<id>` nodes, `test-wire:<id>` wires, each with its own run; stored in
+`rmt-flow-test-blocks`). Its
+`Send Test ➔` output is wired into the `⬅ Test Input` handle of a trigger. `FlowSimulation.live` turns false on
+`STREAM_FINISHED` / `REQUEST_COMPLETED` / `REQUEST_FAILED` (and the canvas settles the simulation whenever the test
+is not running): every tone becomes `done` (static green) or `failed`, so no dot moves and no ring pulses after the
+request is over; later events never restart it. `planTestRun` decides what "Run Test"
+sends: wired = the trigger's model (free choice for `*`) plus the connected flow compiled as `route`, so the
+backend follows the draft as drawn (`ProxyRequest.route_override`, needs `can_manage_routes`, nothing is stored);
+unwired = a plain request, `matchFlow` finds the saved rule. `simulateFlow` turns the engine events into node /
+wire highlights and the result is shown inside the node (480px wide, one labelled section each: Requested Model,
+Prompt Input, Status, Actual Responding Server & Upstream Model, Performance Metrics, Full Response Text;
+Performance Metrics (closed by default) and Full Response Text fold to a one-line summary, remembered in
+`rmt-test-sections`; a folded body is unmounted, not `hidden`: Tailwind's `grid` overrides the `hidden` attribute). Unmeasured nodes are `visibility: hidden` in jsdom, so
+query them with `getByLabelText` / `getByTestId`, not by accessible name. Tailwind 3 cannot apply an
+opacity modifier to `currentColor` (`bg-current/15` compiles to a solid fill), so do not use it.
+
+**Canvas layout** (`lib/flow.ts` `layoutFlows`; `COLUMN_X` 520px apart, `ROW_GAP` 200): on All Flows
+(`bands: true`) every workspace gets its own band (`WORKSPACE_GAP`, a `band` label node): positions stay stored per
+workspace and a drag there stores `position - offsetByFlow[flow]`. Shared links are resolved over drafts and saved
+rules together (`applyLinks` in `RoutesPage`), so a rule wired into a draft's block never gets a copy. Every block sits at absolute canvas coordinates wherever the user
+put it (`positions` by node id, else the `pos` it was dropped at): nothing is pushed, clamped or snapped, wired or
+not. Only flows nobody placed yet (`isArranged`) are auto-spaced, one band each (`COLUMN_X`, 140px corridors)
+below everything else; blocks newly wired into an arranged flow appear next to its trigger. Dropped blocks land
+under the pointer, clicked ones in the middle of the visible canvas (small cascade). **Auto-Arrange** (canvas
+toolbar, `autoArrange`) tidies the open view on request. Saving a draft moves its positions to the saved rule's node
+ids (`migratePositions`; `onSave` resolves with the stored `Route`). A drag stop pins every block on screen
+(`pinPositions`), so moving one block never re-lays, pushes or overlaps the others.
+
+**Wires**: every wire has a `×` on its midpoint (`WireEdgeComponent` via `EdgeLabelRenderer`, `.wire-delete`) that
+removes that connection, same as selecting it and pressing Delete (`deleteEdge`). **Shared blocks**: wiring a
+trigger / timeout / backup port into a Route to Server block that belongs to *another* rule does not duplicate it:
+`linkBlock` gives the wiring rule its own step with `FlowStep.link` = the host block's node id, and `layoutFlows`
+(`shareBlocks`) draws that step as the host block (its wires end there). The host's server / model / wake are
+copied into every linked step (`syncLinked`, in the canvas `change`), removing the host block removes their wires
+(`unlinkRemoved`), and a linked step whose wire is deleted just goes (`dropLooseLinks`). The engine never sees links:
+each rule still stores its own backend. Links of saved rules persist in localStorage (`rmt-flow-links`,
+`rememberLinks` on save, `applyLinks` when the rules are loaded; a link is dropped if the host no longer runs the
+same server).
+
+**Kiosk lock screen**: one centered `max-w-md` card, stacked title ➔ 10 passcode dots (their own row; the real
+input is `sr-only` so typing and paste still work) ➔ 3x4 keypad (`1-9`, `⌫`, `0`, `OK`); no admin shortcut. The building blocks palette and the canvas share one height
+(`calc(100vh-16rem)`, min 520px) and the palette scrolls inside its column.
+
+### Forms
+**Wake-on-LAN** in `BackendModal` is one toggle: magic packet to 255.255.255.255:9, and a blank MAC is filled in by
+the server on save (`wol_service.detect_mac`: resolve host, bare TCP touch, read `/proc/net/arp`; needs the same LAN /
+host networking, else 422 telling the admin to open Advanced). MAC, broadcast IP, port, webhook, timeouts and the
+sleep-safe interval sit behind the **Advanced** button, which opens by itself for custom values or invalid fields.
+
+`components/FormHints.tsx` (`FormSection`, `FieldHint`, `SubmitBlockers`) is the pattern for modals: a pure
+`*FormProblems()` function lists every reason the form is invalid; the reasons are shown under the field and next to
+the submit button, which is never disabled without an explanation. `ChipPicker` is the chip-based ACL selector,
+`TokenSplit` the prompt / completion / total display. In the user and API key modals "Allowed models" follows
+"Allowed servers" (`lib/acl.ts`): `aclModelOptions` lists what the ticked servers host plus routing rules that
+target them (badged `route` / `custom route ➔ <server>`), `pruneAllowedModels` drops picks that became
+unreachable (hand-typed names are kept).
+
+## 3. Commands
+
+```bash
+# backend
+cd backend
+uv sync                              # creates .venv from uv.lock (Python 3.12)
+uv run pytest -q                     # all backend tests (SQLite in tmp dirs, fake upstreams in tests/fakes.py)
+uv run python -m app                 # run locally (TLS_ENABLED=false -> http://localhost:8080 + :8000)
+uv run alembic upgrade head          # migrations (create_all also runs at startup for empty databases)
+
+# frontend
+cd frontend
+npm ci
+npm test                             # vitest (jsdom)
+npx tsc --noEmit -p tsconfig.json    # typecheck
+npm run build                        # tsc + vite build -> frontend/dist (served by FastAPI / copied into the image)
+```
+
+Deploy manifests are tested by `backend/tests/test_deploy_manifests.py`; keep ports and env names in sync there.
+
+## 4. Conventions
+
+- **Tests first-class**: every backend feature gets a test in `backend/tests/` using the fixtures in `conftest.py`
+  (`client`, `admin_client`, `make_backend`, `make_api_key`, `make_route`, `set_online`, `fake_transport`, `events`).
+  `tests/fakes.py` hosts fake upstreams (`FakeBackend(kind="openai"|"anthropic"|"gemini"|"ollama_legacy")`).
+  Frontend logic that can be pure (`lib/flow.ts`, `lib/events.ts`, `lib/api.ts` helpers) is pure and unit-tested;
+  React Flow does not lay nodes out in jsdom, so test palettes/toolbars/readouts, not node internals.
+- **Schema changes**: edit `app/db/models.py`, add an idempotent `apply_NNNN(conn)` step to `app/db/schema_sync.py`
+  (run at startup after `create_all`, so existing databases gain the columns without Alembic) and an Alembic revision
+  in `backend/alembic/versions/` that calls it, extend `app/api/schemas.py` and the TypeScript types in
+  `frontend/src/lib/api.ts`.
+- **Tokens** are always reported as prompt, completion and total, never a single merged number.
+- **API keys**: `PATCH is_active` pauses, `DELETE /api/admin/keys/{id}` deletes permanently (there is no soft revoke).
+- **Privacy**: never add logging of prompt/response content outside the `log_chat_content` gate; never add outbound
+  calls that are not to a configured backend.
+- **Energy**: health checks must never wake servers; WoL backends are probed with `tcp_probe` only.
+- **Style**: Python 3.12, type hints, `from __future__ import annotations`; TypeScript strict; Tailwind utility
+  classes; shadcn-style UI primitives in `frontend/src/components/ui/`.
+
+## 5. Strict repository rules
+
+1. **Never add AI attribution**: no `Co-Authored-By` trailers, no "generated by" comments, no `CLAUDE.md`.
+2. **Never commit automatically**: do not run `git commit`, `git push`, `git init` or rewrite history unless the
+   user explicitly asks for that specific action.
+3. **Keep dependencies minimal and privacy-first**: no LiteLLM, no vendor SDKs, no analytics/telemetry libraries.
+   New Python dependencies go into `backend/pyproject.toml` (exact `==` pin) and `uv.lock` (`uv lock`); new frontend
+   dependencies are pinned to an exact version in `frontend/package.json` (`frontend/.npmrc` sets `save-exact`). See
+   §6 **Dependency Locking**.
+4. **Keep the dual-port contract**: anything that is not inference must stay unreachable on the inference port.
+5. **Run the checks before declaring work done**: `uv run pytest`, `npm test`, `npx tsc --noEmit`, `npm run build`.
+6. **No breaking changes, offline-first & privacy**: see §6 Strict constraints.
+
+## 6. Strict constraints
+
+RMT ships as a privacy-first, offline-first tool for isolated homelabs and air-gapped VLANs. These rules apply to
+every change, frontend and backend.
+
+1. **No breaking changes (RMT is at V1).** Never introduce breaking changes to the application architecture, database
+   schemas or API contracts. Maintain backward compatibility at all times. Do not drop database columns, rename
+   existing API endpoints or remove established frontend UI features unless explicitly commanded by the user.
+   Prioritize additive, non-destructive changes (a retired column stays and is stored empty, like
+   `ModelRoute.balanced_models`; schema additions follow §4).
+2. **Offline-first & privacy.** The application must remain fully functional without internet access. Never
+   introduce external CDNs, tracking, telemetry or unauthorized outbound network calls.
+   - **Frontend:** every font, icon, script and stylesheet ships in the Vite bundle (npm packages or files under
+     `src/` / `public/`): no `<link>` / `<script>` / `@import` / `url()` pointing at another host, no Google Fonts. The
+     font stacks in `tailwind.config.js` name locally installed fonts and fall back to system fonts; icons are
+     `lucide-react` components; `fetch` and the WebSocket only talk to the page's own origin. React Flow keeps
+     `proOptions={{ hideAttribution: true }}`. `src/test/offline-assets.test.ts` fails on any remote host in
+     `index.html`, `src/index.css` or `tailwind.config.js`.
+   - **API docs:** `/api/docs` is served by `main._mount_api_docs` from `app/vendor/swagger-ui/` (pinned
+     `swagger-ui-dist`, provenance and update steps in its README), never by FastAPI's `docs_url`, whose page loads
+     cdn.jsdelivr.net and fastapi.tiangolo.com. `validatorUrl` is `"none"`, so Swagger UI never contacts
+     validator.swagger.io. Keep `redoc_url=None` (ReDoc has no bundled copy). `tests/test_offline_assets.py` guards it.
+   - **Backend outbound traffic** goes only where the operator pointed it: the configured `BackendServer` base URLs
+     (proxying, health probes, model discovery; `proxy_stream.DEFAULT_CLOUD_BASES` only for a cloud backend an admin
+     added with an empty base URL), Wake-on-LAN magic packets and webhooks and the `detect_mac` TCP touch of a
+     backend host, `REDIS_URL` and `DATABASE_URL`. Nothing else: no update checks, crash reporting, analytics or remote
+     configuration. `tls.detect_local_ip` uses a UDP `connect()`, which sends no packet.
+   - **Dependencies:** no telemetry, analytics or crash-reporting packages (Sentry, PostHog, an OpenTelemetry SDK or
+     exporter, ...). FastAPI pulls in `opentelemetry-api` alone, which is a no-op without an SDK: never add
+     `opentelemetry-sdk` or an exporter.
+3. **Security by Default.** Always sanitize inputs, use parameterized queries, and validate file paths to prevent
+   XSS, SQLi, and traversal attacks.
+   - **SQL:** ORM expressions or `sa.text()` with bound parameters (`:name`) only; never format user input into SQL.
+     The one f-string, `schema_sync._add_columns`, splices hard-coded table names and SQLAlchemy-compiled DDL.
+   - **XSS:** React escapes text; never use `dangerouslySetInnerHTML`, `innerHTML` or an `href` / `src` built from
+     user data. Post-login redirects go through `lib/utils.safeRedirectPath` (same-origin paths only).
+   - **Paths:** a user-supplied path is resolved and must stay inside its root: the SPA fallback (`mount_frontend`,
+     `dist in candidate.parents`) and the setup wizard's SQLite URL (`urls.ensure_sqlite_inside`, data directory only).
+   - **Errors:** never return `str(exc)` of an unexpected exception or a traceback to a client: log it
+     (`log.exception`) and answer with a generic message. Unhandled errors give Starlette's plain
+     `Internal Server Error` (`FastAPI(debug=False)`). Upstream / driver messages the user acts on (connection refused,
+     authentication failed) may be shown, first line only.
+   - **Client identity:** see **Forwarded headers** in §2; `X-Forwarded-For` counts only from `FORWARDED_ALLOW_IPS`.
+   - `backend/tests/test_security_hardening.py` and `frontend/src/test/redirect.test.tsx` guard these rules.
+4. **Dependency Locking.** Core dependencies must remain strictly pinned. Do not introduce unpinned packages (`*` or `^`
+   ranges for critical libraries) that could risk supply chain hijacking.
+   - Backend: every direct dependency is `==`-pinned in `pyproject.toml`; `uv.lock` pins the whole tree with hashes and
+     the image installs with `uv sync --frozen`.
+   - Docker: `deploy/Dockerfile` pins every image it pulls by its multi-arch index digest: the `# syntax=` frontend,
+     both `FROM` images and the `COPY --from` uv binaries (`name:tag@sha256:…`; the tag only records the source).
+     Refresh with `docker buildx imagetools inspect <tag>` (first `Digest:`). `tests/test_deploy_manifests.py` fails on
+     an image without a digest (syntax, `FROM`, `COPY --from`, `RUN --mount from=`; build stages excepted) and on a
+     remote `ADD` without `--checksum`.
+   - Frontend: exact versions in `package.json` (no `^` / `~`), `package-lock.json` committed, the image installs with
+     `npm ci`. `@testing-library/dom` is listed explicitly: npm 10 crashes (`reading 'edgesOut'`) resolving vitest 4's
+     optional peers, so a lockfile refresh may need `npm install --legacy-peer-deps`, after which a plain `npm ci` must
+     still succeed.
+   - An upgrade is a deliberate change: bump the pin, re-lock, run `npm audit` (0 vulnerabilities at V1) and check the
+     Python lock against PyPI advisories, then run the §5 checks.

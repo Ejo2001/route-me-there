@@ -1,0 +1,390 @@
+"""SQLAlchemy 2.0 async ORM models."""
+from __future__ import annotations
+
+import enum
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class ProviderType(str, enum.Enum):
+    LLAMACPP = "llamacpp"
+    VLLM = "vllm"
+    OLLAMA = "ollama"
+    STRATA = "strata"
+    OPENAI_COMPAT = "openai_compat"
+    OPENAI = "openai"
+    ANTHROPIC = "anthropic"
+    GEMINI = "gemini"
+
+
+class BackendStatus(str, enum.Enum):
+    ONLINE = "ONLINE"
+    OFFLINE = "OFFLINE"
+    WAKING = "WAKING"
+    DEGRADED = "DEGRADED"
+
+
+class RoutingMode(str, enum.Enum):
+    PRIMARY_FALLBACK = "PRIMARY_FALLBACK"
+    RACE_FASTEST = "RACE_FASTEST"
+    # Group / intelligent load balancer: one member (stored as race targets) answers, picked by current load and
+    # recent responsiveness; the next one is tried if it fails.
+    LOAD_BALANCE = "LOAD_BALANCE"
+    # Load Balancer block: an action block between the Incoming Model Request and the servers wired to its
+    # BACKENDS port (stored as race targets); the least loaded, most responsive one answers.
+    BALANCER = "BALANCER"
+
+
+class OfflinePolicy(str, enum.Enum):
+    """What happens when the model's primary server is offline / unavailable."""
+
+    FAIL_IMMEDIATELY = "FAIL_IMMEDIATELY"  # return an error, do not wake, do not fall back
+    WAKE_ON_DEMAND = "WAKE_ON_DEMAND"  # send WoL, hold the request until online (or timeout -> error)
+    FALLBACK_MODEL = "FALLBACK_MODEL"  # answer from the fallback model/server (optionally waking primary)
+
+
+def _enum(enum_cls, name: str):
+    return Enum(enum_cls, name=name, native_enum=False, length=32, values_callable=lambda e: [m.value for m in e])
+
+
+class UserRole(str, enum.Enum):
+    ADMIN = "admin"
+    USER = "user"
+
+
+ALL = ["*"]  # resource ACL wildcard: every backend / every model
+MAX_RECENT_IPS = 20  # unique client addresses remembered per API key
+DEFAULT_WORKSPACE = "Default"  # flow rules live in a named workspace (visual builder tab)
+
+
+def acl_allows(acl: list[str] | None, value: str | int) -> bool:
+    """True when `acl` (JSON list of ids/names or ["*"]) grants `value`. An empty list grants nothing."""
+    if not acl:
+        return False
+    if "*" in acl:
+        return True
+    return str(value) in {str(v) for v in acl}
+
+
+class User(Base):
+    """Admin or standard user. Standard users manage their own API keys and see only their own traffic;
+    feature ACLs, resource ACLs and quotas are set by an admin."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
+    role: Mapped[UserRole] = mapped_column(_enum(UserRole, "user_role"), default=UserRole.ADMIN, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Feature ACLs
+    can_create_keys: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    can_manage_routes: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    can_manage_backends: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Resource ACLs: backend ids / model names, or ["*"]
+    allowed_backends: Mapped[list] = mapped_column(JSON, default=lambda: list(ALL), nullable=False)
+    allowed_models: Mapped[list] = mapped_column(JSON, default=lambda: list(ALL), nullable=False)
+    # Rate quotas (requests); NULL = unlimited
+    rate_limit_rpm: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rate_limit_rph: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rate_limit_rpd: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Token quotas (prompt + completion); NULL = unlimited
+    token_limit_hour: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    token_limit_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    token_limit_week: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    token_limit_month: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == UserRole.ADMIN
+
+    def backend_allowed(self, backend_id: int) -> bool:
+        return self.is_admin or acl_allows(self.allowed_backends, backend_id)
+
+    def model_allowed(self, model: str) -> bool:
+        return self.is_admin or acl_allows(self.allowed_models, model)
+
+
+class ApiKey(Base):
+    __tablename__ = "api_keys"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    key_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    # Owner. NULL for keys created before multi-user support (treated as admin-owned).
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Access scope: model names / backend ids, or ["*"] (full access within the owner's own ACL)
+    allowed_models: Mapped[list] = mapped_column(JSON, default=lambda: list(ALL), nullable=False)
+    allowed_backends: Mapped[list] = mapped_column(JSON, default=lambda: list(ALL), nullable=False)
+    # Limits & lifecycle (NULL = unlimited / never)
+    max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    uses_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rate_limit_rpm: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rate_limit_rpd: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    token_limit_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    token_limit_month: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Client addresses that used this key: the latest one plus a short list of
+    # {"ip": ..., "last_seen": ISO timestamp} entries (most recent first, unique per ip).
+    last_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    recent_ips: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+
+    user: Mapped[User | None] = relationship("User", lazy="selectin")
+
+    def remember_ip(self, ip: str | None, now: datetime) -> None:
+        """Move `ip` to the front of `recent_ips` (unique, capped at MAX_RECENT_IPS) and set `last_ip`."""
+        if not ip:
+            return
+        entries = [e for e in (self.recent_ips or []) if isinstance(e, dict) and e.get("ip") != ip]
+        self.recent_ips = [{"ip": ip, "last_seen": now.isoformat()}, *entries][:MAX_RECENT_IPS]
+        self.last_ip = ip
+
+    @property
+    def full_access(self) -> bool:
+        return "*" in (self.allowed_models or []) and "*" in (self.allowed_backends or [])
+
+    def backend_allowed(self, backend_id: int) -> bool:
+        return acl_allows(self.allowed_backends, backend_id)
+
+    def model_allowed(self, model: str) -> bool:
+        return acl_allows(self.allowed_models, model)
+
+
+class BackendServer(Base):
+    __tablename__ = "backend_servers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    provider_type: Mapped[ProviderType] = mapped_column(_enum(ProviderType, "provider_type"), nullable=False)
+    base_url: Mapped[str] = mapped_column(String(1024), nullable=False)
+    encrypted_api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    health_check_path: Mapped[str] = mapped_column(String(255), default="/v1/models", nullable=False)
+
+    status: Mapped[BackendStatus] = mapped_column(
+        _enum(BackendStatus, "backend_status"), default=BackendStatus.OFFLINE, nullable=False
+    )
+    last_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    waking_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    wol_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    mac_address: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    broadcast_ip: Mapped[str] = mapped_column(String(64), default="255.255.255.255", nullable=False)
+    wol_port: Mapped[int] = mapped_column(Integer, default=9, nullable=False)
+    wol_webhook_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    encrypted_wol_webhook_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    wol_timeout_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    # Sleep-safe health checks: WoL backends are probed with a bare TCP connect at most this often.
+    wol_check_interval_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+
+    # Disabled servers are skipped by smart auto-routing and never receive requests.
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Concurrency limit: with this many requests in flight on the server it counts as busy, and rules with a
+    # fallback (or a group / auto-routing pool) send the next request elsewhere; with nowhere else to go the request
+    # waits at the gateway until a slot frees, so the server never gets more than this at once. NULL = unlimited.
+    max_concurrent_requests: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Model ids this server reported on /v1/models (or /api/tags). Synced when the server is added, tested,
+    # discovered manually or comes online. This is what makes a model reachable at /v1 without any ModelRoute.
+    discovered_models: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    models_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    def hosts_model(self, model: str) -> bool:
+        return model in (self.discovered_models or [])
+
+
+RACE_STRATEGIES = ("complete", "token", "ping")
+
+
+class ModelRoute(Base):
+    __tablename__ = "model_routes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_model_name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    routing_mode: Mapped[RoutingMode] = mapped_column(
+        _enum(RoutingMode, "routing_mode"), default=RoutingMode.PRIMARY_FALLBACK, nullable=False
+    )
+    primary_backend_id: Mapped[int | None] = mapped_column(
+        ForeignKey("backend_servers.id", ondelete="SET NULL"), nullable=True
+    )
+    primary_upstream_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    fallback_backend_id: Mapped[int | None] = mapped_column(
+        ForeignKey("backend_servers.id", ondelete="SET NULL"), nullable=True
+    )
+    fallback_upstream_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    offline_policy: Mapped[OfflinePolicy] = mapped_column(
+        _enum(OfflinePolicy, "offline_policy"), default=OfflinePolicy.FAIL_IMMEDIATELY, nullable=False
+    )
+    # With FALLBACK_MODEL: also fire WoL for the primary in the background while the fallback answers.
+    fallback_wake_primary: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Fallback step "Wake via WoL & wait": if the fallback server itself is sleeping, wake it and hold the request.
+    fallback_wake_if_sleeping: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # RACE_FASTEST win condition: "complete" (first full answer), "token" (first generated text) or "ping"
+    # (first HTTP 2xx). See RACE_STRATEGIES.
+    race_strategy: Mapped[str] = mapped_column(String(16), default="complete", nullable=False)
+    # Primary step "Timeout switch": no response (first chunk) within this many seconds -> cancel and fail over.
+    timeout_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Legacy (the model-list Load Balancer was dropped): always empty, kept so old databases need no rewrite.
+    balanced_models: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Visual builder workspace / group tab this rule belongs to (purely organisational; routing ignores it).
+    workspace: Mapped[str] = mapped_column(String(64), default=DEFAULT_WORKSPACE, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    primary_backend: Mapped[BackendServer | None] = relationship(
+        "BackendServer", foreign_keys=[primary_backend_id], lazy="selectin"
+    )
+    fallback_backend: Mapped[BackendServer | None] = relationship(
+        "BackendServer", foreign_keys=[fallback_backend_id], lazy="selectin"
+    )
+    race_targets: Mapped[list["ModelRouteRaceTarget"]] = relationship(
+        "ModelRouteRaceTarget",
+        back_populates="route",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="selectin",
+        order_by="ModelRouteRaceTarget.id",
+    )
+
+
+class ModelRouteRaceTarget(Base):
+    __tablename__ = "model_route_race_targets"
+    __table_args__ = (UniqueConstraint("route_id", "backend_id", name="uq_race_target_route_backend"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    route_id: Mapped[int] = mapped_column(ForeignKey("model_routes.id", ondelete="CASCADE"), nullable=False, index=True)
+    backend_id: Mapped[int] = mapped_column(
+        ForeignKey("backend_servers.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    upstream_model_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    priority_weight: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    # Race step "Wake via WoL & wait": when no candidate is online, wake this one and hold the request for it.
+    wake_if_sleeping: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    route: Mapped[ModelRoute] = relationship("ModelRoute", back_populates="race_targets")
+    backend: Mapped[BackendServer] = relationship("BackendServer", lazy="selectin")
+
+
+class GatewaySettings(Base):
+    """Single-row table (id == 1): the friendly name and optional URL alias of this RMT endpoint."""
+
+    __tablename__ = "gateway_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    name: Mapped[str] = mapped_column(String(128), default="RMT Gateway", nullable=False)
+    # Optional alias: `/api/<endpoint_slug>/v1/*` is served exactly like `/v1/*`.
+    endpoint_slug: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Public base URL clients should use (e.g. http://192.168.1.10:8000). NULL = auto-detect in the browser.
+    public_base_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # Serve /v1 on the admin port too (otherwise /v1 is only reachable on the dedicated inference port).
+    # OFF by default: only the inference port is advertised (the admin port still serves /v1 when no
+    # dedicated inference listener is running).
+    allow_v1_on_admin_port: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # OFF (default) = friction-free homelab mode: /v1 accepts requests without an Authorization header.
+    require_api_keys: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # ON (default): responses carry the model name the client asked for, even when a rule remapped it to a
+    # different upstream model (strict OpenAI clients reject a mismatch). OFF: the upstream's name passes through.
+    emulate_requested_model: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Privacy: store prompts/completions in request_logs. OFF by default (metadata only).
+    log_chat_content: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # The default "Smart Auto-Routing" rule: models without a rule go to the fastest online server hosting them.
+    # OFF = strict mode, only models with an explicit rule (or a "*" rule) are routed.
+    smart_auto_routing_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Kiosk display (/kioskTopology): OFF by default; unlocked with a 10-digit passcode (only its hash is stored)
+    # into a read-only session that sees the topology with the privacy filters below applied server side.
+    kiosk_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    kiosk_show_users: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Ticked = shown on the kiosk; a user not listed here is hidden (replaces the old kiosk_hidden_users).
+    kiosk_shown_users: Mapped[list] = mapped_column(JSON, default=list, nullable=False)  # user ids
+    kiosk_show_keys: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    kiosk_hidden_keys: Mapped[list] = mapped_column(JSON, default=list, nullable=False)  # api key ids
+    kiosk_show_models: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # "Show Cable Labels on Kiosk": off = bare wires on the tight lanes (cleanest under heavy traffic).
+    kiosk_show_tags: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # "Show Hardware Metrics on Kiosk": the gateway host's CPU / memory on the kiosk (off: never sent to a kiosk).
+    kiosk_show_hardware: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # The wall display zooms itself to keep every node framed (on a node-count change and every 10 s).
+    kiosk_auto_fit: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Curved lanes drawn per hop on the admin topology and the kiosk; the outermost tag says "+N more" beyond it.
+    topology_max_lanes: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    kiosk_passcode_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    kiosk_passcode_set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class RequestLog(Base):
+    __tablename__ = "request_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    # The model name the client requested; `upstream_model` is the model that actually answered on the server.
+    public_model_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    upstream_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    routing_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    routed_backend_id: Mapped[int | None] = mapped_column(
+        ForeignKey("backend_servers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    routed_backend_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    fallback_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    race_candidates_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    wol_triggered: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    ttft_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    total_duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # True when token counts were estimated from the stream rather than reported by the upstream.
+    tokens_estimated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    client_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    endpoint: Mapped[str] = mapped_column(String(64), default="chat", nullable=False)
+    streamed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Only populated when the admin enables "Log chat prompts & responses" (off by default).
+    request_content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    response_content: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    api_key: Mapped[ApiKey | None] = relationship("ApiKey", lazy="selectin")
+    user: Mapped[User | None] = relationship("User", lazy="selectin")

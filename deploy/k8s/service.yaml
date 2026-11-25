@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: rmt
+  namespace: rmt
+  labels:
+    app.kubernetes.io/name: rmt
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rmt
+  ports:
+    # Admin Web UI + management API
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+    # Dedicated inference API (/v1 only). Expose it separately (second Ingress host / LoadBalancer) so the
+    # admin UI never has to be reachable from the clients' network.
+    - name: inference
+      port: 8000
+      targetPort: inference
+      protocol: TCP

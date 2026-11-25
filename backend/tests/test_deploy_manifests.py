@@ -1,0 +1,138 @@
+"""Phase 5: deployment artifacts are well-formed and internally consistent."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import yaml
+
+DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
+# registry[:port]/path:tag@sha256:<digest>; the tag documents the source, the digest is what gets pulled
+PINNED_IMAGE = r"[\w.-]+(?::\d+)?(?:/[\w.-]+)*:[\w.-]+@sha256:[0-9a-f]{64}"
+
+
+def _load_all(path: Path) -> list[dict]:
+    return [doc for doc in yaml.safe_load_all(path.read_text()) if doc]
+
+
+def test_dockerfile_is_multistage_and_runs_as_non_root():
+    text = (DEPLOY / "Dockerfile").read_text()
+    assert re.search(r"^FROM node:22-alpine@sha256:[0-9a-f]{64} AS frontend$", text, re.M) and "npm run build" in text
+    assert re.search(r"^FROM python:3.12-slim@sha256:[0-9a-f]{64} AS runtime$", text, re.M)
+    assert "uv sync --frozen --no-dev" in text
+    assert "COPY --from=frontend /build/dist /app/static" in text
+    assert "USER rmt" in text and 'VOLUME ["/data"]' in text
+    assert "EXPOSE 8443 8000" in text and 'CMD ["python", "-m", "app"]' in text
+    assert "API_PORT=8000" in text
+    assert "HEALTHCHECK" in text and (DEPLOY / "healthcheck.py").is_file()
+
+
+def test_dockerfile_pulls_only_digest_pinned_images():
+    """A tag can be re-pointed upstream, a digest cannot: every image the build pulls (the `# syntax=` frontend, FROM,
+    COPY --from, RUN --mount from=) carries one, and a remote ADD its checksum. Build stages are referenced by name."""
+    text = (DEPLOY / "Dockerfile").read_text()
+    syntax = re.match(r"#\s*syntax=(\S+)", text)
+    assert syntax and re.fullmatch(PINNED_IMAGE, syntax.group(1)), "pin the # syntax= frontend image by digest"
+    stages = {name.lower() for name in re.findall(r"^FROM\s.*\bAS\s+(\S+)\s*$", text, re.M | re.I)}
+    bases = re.findall(r"^FROM\s+(?:--platform=\S+\s+)?(\S+)", text, re.M | re.I)
+    copied = re.findall(r"^(?:COPY|ADD)\s.*?--from=(\S+)", text, re.M | re.I)
+    mounted = re.findall(r"^RUN\s.*?--mount=\S*?\bfrom=([^,\s]+)", text, re.M | re.I)
+    assert len(bases) >= 2 and "frontend" in copied, (bases, copied)
+    unpinned = [ref for ref in bases + copied + mounted if ref.lower() not in stages and not re.fullmatch(PINNED_IMAGE, ref)]
+    assert not unpinned, f"pin these images by digest: {unpinned}"
+    remote = [line for line in re.findall(r"^ADD\s.*$", text, re.M | re.I) if "://" in line and "--checksum=sha256:" not in line]
+    assert not remote, f"a remote ADD needs --checksum=sha256:...: {remote}"
+
+
+def test_docker_compose_is_zero_config():
+    text = (DEPLOY / "docker-compose.yml").read_text()
+    compose = yaml.safe_load(text)
+    svc = compose["services"]["rmt"]
+    assert svc["build"]["dockerfile"] == "deploy/Dockerfile" and svc["build"]["context"] == ".."
+    env = svc["environment"]
+    # No `${VAR:?error}` required variables anywhere: `docker compose up` must work with no .env file.
+    assert ":?" not in text
+    assert env["RMT_ADMIN_USER"] == "${RMT_ADMIN_USER:-}" and env["RMT_ADMIN_PASSWORD"] == "${RMT_ADMIN_PASSWORD:-}"
+    assert env["TLS_ENABLED"] == "${TLS_ENABLED:-true}"
+    assert env["PORT"] == "${PORT:-8443}" and env["API_PORT"] == "${API_PORT:-8000}"
+    assert svc["network_mode"] == "host" or {"8443:8443", "8000:8000"} <= set(svc.get("ports", []))
+    assert "8000:8000" in text  # documented port mapping for Docker Desktop
+    assert "rmt_data:/data" in svc["volumes"] and "rmt_data" in compose["volumes"]
+    assert svc["healthcheck"]["test"][-1] == "/app/healthcheck.py"
+    assert (DEPLOY / ".env.example").read_text().startswith("#")
+
+
+def test_empty_admin_env_does_not_bootstrap_user(tmp_path, monkeypatch):
+    """Compose passes empty strings; Settings must treat them as unset so the setup wizard is used."""
+    from app.core.config import Settings
+
+    for var in ("RMT_ADMIN_USER", "RMT_ADMIN_PASSWORD", "RMT_SECRET_KEY", "TLS_ENABLED", "PORT"):
+        monkeypatch.setenv(var, "")
+    s = Settings(RMT_DATA_DIR=str(tmp_path))
+    assert not s.rmt_admin_user and not s.rmt_admin_password and not s.rmt_secret_key
+    assert s.tls_enabled is True and s.effective_port == 8443
+    assert s.effective_api_port == 8000 and s.api_tls_enabled is False
+
+
+def test_api_port_can_be_disabled_or_collapsed(tmp_path, monkeypatch):
+    from app.core.config import Settings
+
+    monkeypatch.setenv("API_PORT", "0")
+    assert Settings(RMT_DATA_DIR=str(tmp_path)).effective_api_port is None
+    monkeypatch.setenv("API_PORT", "8443")  # same socket as the admin listener -> single listener
+    assert Settings(RMT_DATA_DIR=str(tmp_path)).effective_api_port is None
+    monkeypatch.setenv("API_PORT", "9000")
+    monkeypatch.setenv("API_ENABLED", "false")
+    assert Settings(RMT_DATA_DIR=str(tmp_path)).effective_api_port is None
+    monkeypatch.setenv("API_ENABLED", "true")
+    assert Settings(RMT_DATA_DIR=str(tmp_path)).effective_api_port == 9000
+
+
+def test_kubernetes_manifests_are_consistent():
+    k8s = DEPLOY / "k8s"
+    kustomization = yaml.safe_load((k8s / "kustomization.yaml").read_text())
+    docs = {}
+    for name in kustomization["resources"]:
+        for doc in _load_all(k8s / name):
+            docs[doc["kind"]] = doc
+    assert set(docs) == {"Namespace", "ConfigMap", "Secret", "Deployment", "Service", "Ingress"}
+    for kind in ("ConfigMap", "Secret", "Deployment", "Service", "Ingress"):
+        assert docs[kind]["metadata"]["namespace"] == docs["Namespace"]["metadata"]["name"] == "rmt"
+
+    config = docs["ConfigMap"]["data"]
+    secret = docs["Secret"]["stringData"]
+    assert config["TLS_ENABLED"] == "false" and config["PORT"] == "8080" and config["API_PORT"] == "8000"
+    assert {"RMT_SECRET_KEY", "RMT_ADMIN_USER", "RMT_ADMIN_PASSWORD", "DATABASE_URL", "REDIS_URL"} <= set(secret)
+    assert secret["DATABASE_URL"].startswith("postgresql+asyncpg://") and secret["REDIS_URL"].startswith("redis://")
+
+    deployment = docs["Deployment"]
+    assert deployment["spec"]["replicas"] >= 2
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    refs = {list(ref.values())[0]["name"] for ref in container["envFrom"]}
+    assert refs == {docs["ConfigMap"]["metadata"]["name"], docs["Secret"]["metadata"]["name"]}
+    assert container["ports"][0]["containerPort"] == int(config["PORT"])
+    ports_by_name = {p["name"]: p["containerPort"] for p in container["ports"]}
+    assert ports_by_name["inference"] == int(config["API_PORT"])
+    assert container["readinessProbe"]["httpGet"]["path"] == "/readyz"
+    assert container["livenessProbe"]["httpGet"]["path"] == "/healthz"
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    mounts = {m["mountPath"] for m in container["volumeMounts"]}
+    assert config["RMT_DATA_DIR"] in mounts
+    labels = deployment["spec"]["selector"]["matchLabels"]
+    assert deployment["spec"]["template"]["metadata"]["labels"] == labels
+
+    service = docs["Service"]
+    assert service["spec"]["selector"] == labels
+    assert service["spec"]["ports"][0]["targetPort"] == container["ports"][0]["name"]
+    service_ports = {p["name"]: p for p in service["spec"]["ports"]}
+    assert service_ports["inference"]["targetPort"] == "inference" and service_ports["inference"]["port"] == 8000
+
+    ingress = docs["Ingress"]
+    rules = ingress["spec"]["rules"]
+    backend = rules[0]["http"]["paths"][0]["backend"]["service"]
+    assert backend["name"] == service["metadata"]["name"]
+    assert backend["port"]["name"] == service["spec"]["ports"][0]["name"]
+    # The inference API gets its own host so the admin UI never has to be exposed alongside it.
+    api_rule = next(r for r in rules if r["http"]["paths"][0]["backend"]["service"]["port"]["name"] == "inference")
+    assert api_rule["host"] != rules[0]["host"] and api_rule["host"] in ingress["spec"]["tls"][0]["hosts"]
+    assert ingress["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-buffering"] == "off"

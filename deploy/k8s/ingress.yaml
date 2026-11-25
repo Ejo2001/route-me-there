@@ -1,0 +1,43 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rmt
+  namespace: rmt
+  annotations:
+    # Long-lived SSE streams and the topology WebSocket need generous timeouts.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-body-size: "32m"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - rmt.example.com
+        - api.rmt.example.com
+      secretName: rmt-tls
+  rules:
+    # Admin Web UI + management API (restrict with an allow-list / auth at the ingress if exposed publicly).
+    - host: rmt.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: rmt
+                port:
+                  name: http
+    # Dedicated inference host: only /v1, /api/<slug>/v1 and /healthz exist on this port; everything else is 404.
+    - host: api.rmt.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: rmt
+                port:
+                  name: inference

@@ -1,0 +1,87 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import App from "@/App";
+
+function mockApi(responses: Record<string, { status: number; body: unknown }>) {
+  const fn = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const match = Object.entries(responses).find(([path]) => url.startsWith(path));
+    if (!match) return new Response(JSON.stringify({ detail: "not found" }), { status: 404 });
+    return new Response(JSON.stringify(match[1].body), { status: match[1].status, headers: { "Content-Type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fn);
+  return fn;
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("Login page", () => {
+  it("shows an error and shakes on invalid credentials", async () => {
+    mockApi({
+      "/api/auth/setup-status": { status: 200, body: { needs_setup: false } },
+      "/api/auth/me": { status: 401, body: { detail: "Not authenticated" } },
+      "/api/auth/login": { status: 401, body: { detail: "Invalid username or password" } },
+    });
+    render(
+      <MemoryRouter initialEntries={["/login"]}>
+        <App />
+      </MemoryRouter>,
+    );
+    await screen.findByRole("heading", { name: /Sign in to RMT/ });
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "admin" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "wrong" } });
+    fireEvent.click(screen.getByRole("button", { name: /Sign in/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid username or password");
+  });
+});
+
+describe("First-run setup wizard", () => {
+  it("redirects every page to /setup while no admin exists, then creates the account", async () => {
+    const fetchMock = mockApi({
+      "/api/auth/setup-status": { status: 200, body: { needs_setup: true } },
+      "/api/auth/setup": { status: 201, body: { id: 1, username: "owner", created_at: "2025-01-01T00:00:00Z", last_login_at: null } },
+    });
+    render(
+      <MemoryRouter initialEntries={["/login"]}>
+        <App />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByRole("heading", { name: /Welcome to RMT/ })).toBeInTheDocument());
+    expect(screen.getByRole("radio", { name: /SQLite/ })).toHaveAttribute("aria-checked", "true");
+    // PostgreSQL / MySQL show connection inputs and require a successful connection test before continuing.
+    fireEvent.click(screen.getByRole("radio", { name: /PostgreSQL/ }));
+    expect(screen.getByLabelText("Port")).toHaveValue("5432");
+    expect(screen.getByRole("button", { name: /Test Database Connection/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Continue/ })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: /MySQL/ }));
+    expect(screen.getByLabelText("Port")).toHaveValue("3306");
+    fireEvent.click(screen.getByRole("radio", { name: /SQLite/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    await screen.findByRole("heading", { name: /Create the admin account/ });
+    fireEvent.change(screen.getByLabelText("Gateway display name"), { target: { value: "Homelab AI Gateway" } });
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "owner" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "short" } });
+    fireEvent.change(screen.getByLabelText("Confirm password"), { target: { value: "short" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create account/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("at least 8 characters");
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "longpassword1" } });
+    fireEvent.change(screen.getByLabelText("Confirm password"), { target: { value: "longpassword1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create account/ }));
+    await waitFor(() => {
+      const setupCall = fetchMock.mock.calls.find(([url]) => String(url) === "/api/auth/setup");
+      expect(setupCall).toBeDefined();
+      expect(JSON.parse(String(setupCall![1]?.body))).toEqual({ username: "owner", password: "longpassword1", gateway_name: "Homelab AI Gateway", database: { engine: "sqlite" } });
+    });
+  });
+
+  it("sends a visitor of the dashboard to the wizard as well", async () => {
+    mockApi({ "/api/auth/setup-status": { status: 200, body: { needs_setup: true } } });
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByRole("heading", { name: /Welcome to RMT/ })).toBeInTheDocument());
+  });
+});

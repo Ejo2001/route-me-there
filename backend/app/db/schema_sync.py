@@ -1,0 +1,140 @@
+"""Idempotent in-place schema upgrades for databases created by an older RMT.
+
+`Base.metadata.create_all` only creates missing tables, so an existing install would be missing the columns newer
+code expects. The steps here mirror the Alembic revisions from 0005 on; both the startup path
+(`Database.init_schema`) and `alembic upgrade head` call the same functions, and every step checks before it acts.
+"""
+from __future__ import annotations
+
+import json
+import logging
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+
+log = logging.getLogger("rmt.db")
+
+
+def _missing(conn: Connection, table: str, columns: list[sa.Column]) -> list[sa.Column]:
+    inspector = sa.inspect(conn)
+    if not inspector.has_table(table):
+        return []
+    existing = {c["name"] for c in inspector.get_columns(table)}
+    return [c for c in columns if c.name not in existing]
+
+
+def _add_columns(conn: Connection, table: str, columns: list[sa.Column]) -> list[str]:
+    added = []
+    for column in _missing(conn, table, columns):
+        ddl = sa.schema.CreateColumn(column).compile(dialect=conn.dialect)
+        conn.execute(sa.text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
+        added.append(column.name)
+    return added
+
+
+def apply_0005(conn: Connection) -> None:
+    """Revision 0005: model-name emulation, upstream model + client IP on logs, key IP history, flow workspaces.
+
+    Installs that predate it also get "/v1 on the admin port" switched off (the inference port is the one RMT
+    advertises). "Require API keys" is left as the admin had it: only new installs default to open."""
+    upgraded = _add_columns(
+        conn, "gateway_settings",
+        [sa.Column("emulate_requested_model", sa.Boolean(), nullable=False, server_default=sa.true())],
+    )
+    if upgraded and not _missing(conn, "gateway_settings", [sa.Column("allow_v1_on_admin_port", sa.Boolean())]):
+        conn.execute(sa.text("UPDATE gateway_settings SET allow_v1_on_admin_port = :off"), {"off": False})
+    _add_columns(
+        conn, "api_keys",
+        [sa.Column("last_ip", sa.String(length=64), nullable=True), sa.Column("recent_ips", sa.JSON(), nullable=False, server_default="[]")],
+    )
+    _add_columns(
+        conn, "request_logs",
+        [sa.Column("upstream_model", sa.String(length=255), nullable=True), sa.Column("client_ip", sa.String(length=64), nullable=True)],
+    )
+    _add_columns(conn, "model_routes", [sa.Column("workspace", sa.String(length=64), nullable=False, server_default="Default")])
+
+
+def apply_0006(conn: Connection) -> None:
+    """Revision 0006: race win condition + timeout switch on rules, Smart Auto-Routing switch, kiosk display."""
+    _add_columns(
+        conn, "model_routes",
+        [
+            sa.Column("race_strategy", sa.String(length=16), nullable=False, server_default="complete"),
+            sa.Column("timeout_seconds", sa.Float(), nullable=True),
+        ],
+    )
+    _add_columns(
+        conn, "gateway_settings",
+        [
+            sa.Column("smart_auto_routing_enabled", sa.Boolean(), nullable=False, server_default=sa.true()),
+            sa.Column("kiosk_enabled", sa.Boolean(), nullable=False, server_default=sa.false()),
+            sa.Column("kiosk_show_users", sa.Boolean(), nullable=False, server_default=sa.true()),
+            sa.Column("kiosk_hidden_users", sa.JSON(), nullable=False, server_default="[]"),
+            sa.Column("kiosk_show_keys", sa.Boolean(), nullable=False, server_default=sa.false()),
+            sa.Column("kiosk_hidden_keys", sa.JSON(), nullable=False, server_default="[]"),
+            sa.Column("kiosk_show_models", sa.Boolean(), nullable=False, server_default=sa.true()),
+            sa.Column("kiosk_passcode_hash", sa.String(length=255), nullable=True),
+            sa.Column("kiosk_passcode_set_at", sa.DateTime(timezone=True), nullable=True),
+        ],
+    )
+
+
+def apply_0007(conn: Connection) -> None:
+    """Revision 0007: per-server concurrency limit (busy-server overflow to fallbacks / other group members)."""
+    _add_columns(conn, "backend_servers", [sa.Column("max_concurrent_requests", sa.Integer(), nullable=True)])
+
+
+def apply_0008(conn: Connection) -> None:
+    """Revision 0008: Load Balancer block (BALANCER rules list the models they balance)."""
+    _add_columns(conn, "model_routes", [sa.Column("balanced_models", sa.JSON(), nullable=False, server_default="[]")])
+
+
+
+def apply_0009(conn: Connection) -> None:
+    """Revision 0009: kiosk Auto-Fit to Screen switch."""
+    _add_columns(conn, "gateway_settings", [sa.Column("kiosk_auto_fit", sa.Boolean(), nullable=False, server_default=sa.true())])
+
+
+def apply_0010(conn: Connection) -> None:
+    """Revision 0010: "Show specific users on kiosk" (inverted from the hidden list) and the topology lane cap."""
+    added = _add_columns(
+        conn, "gateway_settings",
+        [
+            sa.Column("kiosk_shown_users", sa.JSON(), nullable=False, server_default="[]"),
+            sa.Column("topology_max_lanes", sa.Integer(), nullable=False, server_default="5"),
+        ],
+    )
+    if "kiosk_shown_users" not in added:
+        return
+    # Keep what existing displays show: every user who was not hidden is now ticked as shown.
+    inspector = sa.inspect(conn)
+    if not inspector.has_table("users") or "kiosk_hidden_users" not in {c["name"] for c in inspector.get_columns("gateway_settings")}:
+        return
+    user_ids = [row[0] for row in conn.execute(sa.text("SELECT id FROM users ORDER BY id"))]
+    for settings_id, hidden in conn.execute(sa.text("SELECT id, kiosk_hidden_users FROM gateway_settings")).all():
+        if isinstance(hidden, str):
+            hidden = json.loads(hidden or "[]")
+        hidden_ids = {int(v) for v in hidden or []}
+        shown = [uid for uid in user_ids if uid not in hidden_ids]
+        conn.execute(sa.text("UPDATE gateway_settings SET kiosk_shown_users = :shown WHERE id = :id"), {"shown": json.dumps(shown), "id": settings_id})
+
+
+def apply_0011(conn: Connection) -> None:
+    """Revision 0011: "Show Cable Labels on Kiosk" switch (off by default)."""
+    _add_columns(conn, "gateway_settings", [sa.Column("kiosk_show_tags", sa.Boolean(), nullable=False, server_default=sa.false())])
+
+
+def apply_0012(conn: Connection) -> None:
+    """Revision 0012: "Show Hardware Metrics on Kiosk" switch (off by default)."""
+    _add_columns(conn, "gateway_settings", [sa.Column("kiosk_show_hardware", sa.Boolean(), nullable=False, server_default=sa.false())])
+
+
+def sync_schema(conn: Connection) -> None:
+    apply_0005(conn)
+    apply_0006(conn)
+    apply_0007(conn)
+    apply_0008(conn)
+    apply_0009(conn)
+    apply_0010(conn)
+    apply_0011(conn)
+    apply_0012(conn)

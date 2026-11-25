@@ -1,0 +1,144 @@
+"""Wiring of shared clients, background services and auxiliary routers into the FastAPI app."""
+from __future__ import annotations
+
+import logging
+
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.api import observability, v1_proxy, ws
+from app.api.v1_proxy import ApiKeyRateLimiter, ApiKeyRejected
+from app.core.config import Settings
+from app.services.event_bus import create_event_bus
+from app.services.gateway_state import GatewayRuntime
+from app.services.hardware import HardwareMonitor
+from app.services.health_worker import HealthWorker
+from app.services.metrics import Metrics
+from app.services.router_engine import RouterEngine, RoutingError
+from app.services.wol_service import WolService
+
+log = logging.getLogger("rmt.bootstrap")
+
+
+def build_http_client(settings: Settings, transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+    """Shared upstream client. Long read timeout so slow prefill on local LLMs does not abort before the first token."""
+    timeout = httpx.Timeout(
+        connect=settings.upstream_connect_timeout,
+        read=settings.upstream_read_timeout,
+        write=settings.upstream_write_timeout,
+        pool=settings.upstream_pool_timeout,
+    )
+    limits = httpx.Limits(max_connections=256, max_keepalive_connections=64, keepalive_expiry=60.0)
+    kwargs: dict = {"timeout": timeout, "limits": limits, "follow_redirects": False, "http2": False}
+    if transport is not None:
+        kwargs["transport"] = transport
+    return httpx.AsyncClient(**kwargs)
+
+
+async def start_services(app: FastAPI) -> None:
+    settings: Settings = app.state.settings
+    state = app.state
+    state.metrics = Metrics()
+    state.http_client = build_http_client(settings, getattr(state, "http_transport", None))
+    state.event_bus = create_event_bus(settings.redis_url)
+    await state.event_bus.start()
+    state.wol_service = WolService(state.http_client, state.secret_box, state.event_bus, state.metrics)
+    state.health_worker = HealthWorker(
+        settings, state.db.session_factory, state.http_client, state.secret_box, state.event_bus, state.metrics
+    )
+    state.router_engine = RouterEngine(
+        settings, state.db.session_factory, state.http_client, state.secret_box, state.event_bus, state.metrics,
+        state.wol_service, state.health_worker, gateway=state.gateway,
+    )
+    state.api_key_limiter = ApiKeyRateLimiter()
+    state.hardware = HardwareMonitor()
+    await load_gateway_state(app)
+    if not getattr(state, "disable_health_loop", False):
+        await state.health_worker.start()
+
+
+async def load_gateway_state(app: FastAPI) -> None:
+    """Mirror the gateway_settings row into app.state (alias slug, auth mode, privacy flags); the settings API keeps it current."""
+    from app.db.models import GatewaySettings
+
+    async with app.state.db.session_factory() as session:
+        row = await session.get(GatewaySettings, 1)
+    app.state.gateway_slug = row.endpoint_slug if row else None
+    if getattr(app.state, "gateway", None) is None:
+        app.state.gateway = GatewayRuntime()
+    app.state.gateway.update_from_row(row)
+
+
+async def swap_database(app: FastAPI, new_db) -> None:
+    """Re-point every service at `new_db` (first-run wizard chose PostgreSQL/MySQL) and dispose the old engine."""
+    old = app.state.db
+    app.state.db = new_db
+    state = app.state
+    if getattr(state, "health_worker", None):
+        state.health_worker.rebind_sessions(new_db.session_factory)
+    if getattr(state, "router_engine", None):
+        state.router_engine.rebind_sessions(new_db.session_factory)
+    await load_gateway_state(app)
+    log.info("switched database to %s", new_db.url.split("@")[-1] if "@" in new_db.url else new_db.url)
+    if old is not None and old is not new_db:
+        await old.dispose()
+
+
+async def stop_services(app: FastAPI) -> None:
+    state = app.state
+    if getattr(state, "health_worker", None):
+        await state.health_worker.stop()
+    if getattr(state, "wol_service", None):
+        await state.wol_service.shutdown()
+    if getattr(state, "event_bus", None):
+        await state.event_bus.stop()
+    if getattr(state, "http_client", None):
+        await state.http_client.aclose()
+
+
+def include_routers(app: FastAPI) -> None:
+    app.include_router(v1_proxy.router)
+    app.include_router(observability.router)
+    app.include_router(ws.router)
+
+    @app.exception_handler(RoutingError)
+    async def _routing_error(_: Request, exc: RoutingError):
+        return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
+
+    @app.exception_handler(ApiKeyRejected)
+    async def _key_rejected(_: Request, exc: ApiKeyRejected):
+        return exc.response
+
+
+RESERVED_PREFIXES = ("/api", "/v1", "/metrics", "/healthz", "/readyz", "/openapi.json")
+
+
+def mount_frontend(app: FastAPI, settings: Settings) -> None:
+    """Serve the built React UI (frontend/dist) with SPA fallback; API paths keep JSON 404s."""
+    dist = settings.effective_frontend_dist
+    if dist is None:
+        return
+    dist = Path(dist).resolve()
+    index = dist / "index.html"
+    if not index.is_file():
+        log.warning("FRONTEND_DIST=%s has no index.html; UI will not be served", dist)
+        return
+    assets = dist / "assets"
+    if assets.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
+    log.info("Serving web UI from %s", dist)
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa(full_path: str):
+        path = "/" + full_path
+        if path.startswith(RESERVED_PREFIXES):
+            raise HTTPException(status_code=404, detail="Not found")
+        if full_path:
+            candidate = (dist / full_path).resolve()
+            if candidate.is_file() and dist in candidate.parents:
+                return FileResponse(candidate)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})

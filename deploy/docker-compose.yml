@@ -1,0 +1,57 @@
+# Standalone deployment: zero configuration required.
+#   docker compose -f deploy/docker-compose.yml up -d
+# then open https://<host>:8443 and create the admin account in the first-run setup wizard.
+#
+# Two listeners (one process, one database):
+#   8443  Admin Web UI + management API (HTTPS, self-signed certificate generated on first start)
+#   8000  Dedicated inference API: ONLY /v1/*, /api/<slug>/v1/* and /healthz (plain HTTP by default).
+#         Expose this one on your LAN / through your firewall; keep 8443 private.
+#
+# SQLite, the encryption secret and the auto-generated self-signed TLS certificate live in the rmt_data volume.
+# Optional overrides can be placed in deploy/.env (see .env.example); nothing in it is required.
+services:
+  rmt:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      network: host
+    image: rmt:latest
+    container_name: rmt
+    restart: unless-stopped
+    # Host networking (default below) lets Layer-2 Wake-on-LAN magic packets reach your LAN and exposes
+    # RMT directly on the host's ports 8443 (admin UI) and 8000 (inference API). On Docker Desktop
+    # (macOS/Windows) host networking is not available: comment out `network_mode: host` and uncomment the
+    # `ports:` block instead (WoL then needs a webhook relay per backend).
+    network_mode: host
+    # ports:
+    #   - "8443:8443"   # Admin UI (HTTPS)
+    #   - "8000:8000"   # Inference API (/v1 only)
+    environment:
+      TLS_ENABLED: ${TLS_ENABLED:-true}
+      PORT: ${PORT:-8443}
+      API_PORT: ${API_PORT:-8000}
+      API_TLS_ENABLED: ${API_TLS_ENABLED:-false}
+      RMT_DATA_DIR: /data
+      # Leave both empty (default) to create the admin account from the web UI on first start.
+      RMT_ADMIN_USER: ${RMT_ADMIN_USER:-}
+      RMT_ADMIN_PASSWORD: ${RMT_ADMIN_PASSWORD:-}
+      # Leave empty to auto-generate and persist to /data/.secret_key
+      RMT_SECRET_KEY: ${RMT_SECRET_KEY:-}
+      HEALTH_CHECK_INTERVAL_SECONDS: ${HEALTH_CHECK_INTERVAL_SECONDS:-15}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Reverse proxies whose X-Forwarded-For is believed (empty = 127.0.0.1,::1, a proxy on this host)
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-}
+      # Optional: external PostgreSQL / MySQL / Redis
+      # DATABASE_URL: postgresql+asyncpg://rmt:password@postgres:5432/rmt   (or mysql+aiomysql://…; otherwise pick the engine in the /setup wizard)
+      # REDIS_URL: redis://redis:6379/0
+    volumes:
+      - rmt_data:/data
+    healthcheck:
+      test: ["CMD", "python", "/app/healthcheck.py"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  rmt_data: {}
