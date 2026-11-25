@@ -1,0 +1,101 @@
+name: ✨ Feature request
+description: Suggest an idea that makes RMT more useful for a private, self-hosted homelab.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! Route Me There is built for homelabs and isolated networks, and every feature has to keep four promises:
+
+        - 🧱 **No breaking changes:** existing installations, API clients and databases keep working.
+        - 📴 **Offline-first:** everything works without internet access.
+        - 🚫 **No external CDNs:** everything the browser loads ships with RMT.
+        - 🙈 **No telemetry:** nothing about RMT or its users is ever sent anywhere.
+
+        Ideas that need one of these to bend are still worth discussing; just say so below.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Start with your homelab situation, not the solution. What are you trying to do, and what gets in the way today?
+      placeholder: My GPU server sleeps at night and the first request of the morning times out in Open WebUI before the server is awake…
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: "How you imagine it working: settings, UI, API, routing behaviour. Mock-ups and examples welcome."
+    validations:
+      required: true
+
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Homelab use case
+      description: Who benefits and how. Describe the setup it is for (number of servers and users, hardware, inference engines, clients) so the feature can be designed for real installations.
+      placeholder: |
+        3 inference servers (2 sleep when idle), 4 family members using Open WebUI, one wall display in the office…
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of RMT would it touch?
+      multiple: true
+      options:
+        - Routing rules / fallback / race / load balancing
+        - Gateway queue (Max Concurrent Requests)
+        - Smart Auto-Routing / model discovery
+        - Wake-on-LAN / energy saving
+        - Live topology (dashboard)
+        - Kiosk mode / wall display
+        - Hardware metrics
+        - Visual routing builder
+        - API keys, users, quotas & ACLs
+        - New upstream provider or API endpoint
+        - Observability (Prometheus, status summary)
+        - Deployment (Docker, Compose, Kubernetes)
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: tenets
+    attributes:
+      label: Privacy & offline impact
+      description: Tick everything that is true for your proposal. An unticked box is not a rejection, but please explain it below.
+      options:
+        - label: It works fully offline / air-gapped (no internet access needed at runtime).
+        - label: It adds no outbound network connections beyond servers an administrator configures.
+        - label: It adds no telemetry, analytics, tracking or crash reporting.
+        - label: It loads nothing from external CDNs (fonts, scripts, styles, icons).
+        - label: It needs no breaking change to the API, the database schema or existing UI features.
+        - label: It needs no new third-party dependency (or the dependency is explained below).
+
+  - type: textarea
+    id: tenet-notes
+    attributes:
+      label: Notes on the boxes above
+      description: Explain any unticked box, and name any new dependency with its licence and why it is needed.
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+      description: Workarounds you use today, other tools, or other ways RMT could solve it.
+
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you like to work on it?
+      options:
+        - Yes, I would like to open a pull request
+        - Yes, with some guidance
+        - No, but I can help test it
+        - No

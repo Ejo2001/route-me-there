@@ -1,0 +1,87 @@
+# CI tests: the backend (pytest) and frontend (vitest, tsc, vite build) suites.
+#
+# The same commands as AGENT.md §5 and docs/DEVELOPMENT.md, so "green on my machine" and "green in CI" mean the same.
+# Every action is pinned to a full commit SHA with its release tag in the trailing comment; dependency-pin-check.yml
+# fails any pull request that adds an unpinned one.
+name: CI Tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main] # keeps the README badge and the dependency caches of main current
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Keep in step with deploy/Dockerfile (ghcr.io/astral-sh/uv:0.13.8, node:22-alpine).
+  UV_VERSION: "0.13.8"
+  NODE_VERSION: "22"
+
+jobs:
+  backend:
+    name: Backend · pytest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv ${{ env.UV_VERSION }}
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          working-directory: backend
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install the locked dependencies (Python 3.12 from .python-version)
+        # --locked stops with an error when uv.lock no longer matches pyproject.toml instead of re-resolving it.
+        run: uv sync --locked
+
+      - name: Run the test suite
+        # SQLite in temporary directories and the fake upstreams of tests/fakes.py: no services, no network.
+        run: uv run --locked pytest -q -ra
+
+  frontend:
+    name: Frontend · vitest, tsc, vite build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install the locked dependencies
+        # npm ci installs exactly package-lock.json, verifies every integrity hash and refuses a package.json that
+        # disagrees with the lockfile.
+        run: npm ci --no-audit --no-fund
+
+      - name: Run the test suite
+        run: npm test
+
+      - name: Type-check and build the production bundle
+        # tsc --noEmit + vite build: the same bundle deploy/Dockerfile copies into the image.
+        run: npm run build

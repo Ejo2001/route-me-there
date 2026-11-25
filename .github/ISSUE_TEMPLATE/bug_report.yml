@@ -1,0 +1,169 @@
+name: 🐛 Bug report
+description: Something in Route Me There does not work the way the documentation says it should.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem! The more of this form you fill in, the faster it can be reproduced.
+
+        > 🔒 **Security vulnerability?** Please do **not** open a public issue. Use [private vulnerability reporting](https://github.com/Ejo2001/route-me-there/security/advisories/new) instead.
+        >
+        > 🧹 **Before pasting logs or configuration:** remove API keys (`rmt-sk-…`), upstream provider keys, passwords, `RMT_SECRET_KEY`, and any prompt or response text.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear description of the bug. Include error messages, HTTP status codes and `X-RMT-*` response headers if you have them.
+      placeholder: Requests for `llama3:8b` stay queued on the topology even after the server finished the previous request…
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of steps that shows the problem. A `curl` command or a description of the routing rule helps a lot.
+      placeholder: |
+        1. Add an Ollama backend with Max Concurrent Requests = 1
+        2. Send two streamed requests at the same time:
+           curl http://rmt:8000/v1/chat/completions -H "Content-Type: application/json" -d '{"model":"llama3:8b","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+        3. …
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of RMT is affected?
+      multiple: true
+      options:
+        - Routing rules (primary / fallback, timeout switch)
+        - Race mode
+        - Groups / Load Balancer
+        - Gateway queue (Max Concurrent Requests)
+        - Smart Auto-Routing / model discovery
+        - Wake-on-LAN
+        - Live topology (dashboard)
+        - Kiosk mode / wall display
+        - Hardware metrics
+        - Visual routing builder
+        - API keys, users, quotas & ACLs
+        - Setup wizard / database
+        - Anthropic / Gemini / Ollama translation
+        - Streaming / token accounting
+        - Observability (Prometheus, status summary, health probes)
+        - Deployment (Docker, Compose, Kubernetes)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: RMT version or commit
+      description: The release, image tag / digest, or `git rev-parse --short HEAD` of your checkout.
+      placeholder: 1.0.0 · or · a1b2c3d
+    validations:
+      required: true
+
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How do you run RMT?
+      options:
+        - Docker Compose (deploy/docker-compose.yml)
+        - Docker (docker run, own command line)
+        - Kubernetes (deploy/k8s or my own manifests)
+        - Bare metal / from source (uv + npm)
+        - Other (describe below)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: database
+    attributes:
+      label: Database
+      options:
+        - SQLite (default)
+        - PostgreSQL
+        - MySQL / MariaDB
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Host operating system
+      description: Where the RMT container or process runs, including the CPU architecture.
+      placeholder: Ubuntu 24.04 x86_64 · Debian 12 on a Raspberry Pi 5 (arm64) · Proxmox LXC · TrueNAS SCALE · macOS 15 with Docker Desktop
+    validations:
+      required: true
+
+  - type: textarea
+    id: hardware
+    attributes:
+      label: GPU / hardware and inference servers
+      description: |
+        The machines involved in the problem. For each inference server: GPU model(s) and VRAM, the server software and version, the provider type configured in RMT, and whether Wake-on-LAN or a concurrency limit is enabled.
+      placeholder: |
+        - gateway host: Intel N100, 16 GB RAM, no GPU
+        - gpu-node-1: RTX 4090 24 GB · Ollama 0.x · provider "Ollama" · WoL on · Max Concurrent Requests 2
+        - closet-box: 2× RTX 3090 · llama.cpp server bXXXX (--parallel 4) · provider "llama.cpp"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: network
+    attributes:
+      label: How do clients reach RMT?
+      options:
+        - Directly on the LAN
+        - Through a reverse proxy (nginx, Traefik, Caddy, …)
+        - Through a Kubernetes Ingress
+        - Through a VPN / overlay network (WireGuard, Tailscale, …)
+        - Other / not relevant
+
+  - type: input
+    id: browser
+    attributes:
+      label: Browser (for problems in the web UI or kiosk)
+      placeholder: Firefox 133 · Chrome 131 · Safari 18 · Chromium --kiosk on a 32:9 display (5120×1440)
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: |
+        RMT's log around the problem: `docker logs rmt`, `kubectl -n rmt logs deploy/rmt`, or the terminal running `python -m app`. `LOG_LEVEL=debug` adds routing decisions. For UI problems, the browser console as well. **Redact keys, passwords and prompts.**
+      render: shell
+
+  - type: textarea
+    id: configuration
+    attributes:
+      label: Configuration
+      description: |
+        Environment variables you changed (for example `FORWARDED_ALLOW_IPS`, `API_PORT`, `TLS_ENABLED`, `REDIS_URL`), relevant switches on the Settings page, and the routing rule involved. **Never paste `RMT_SECRET_KEY`, passwords or API keys.**
+      render: shell
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
+        - label: I removed API keys, passwords, secrets and prompt / response content from everything above.
+          required: true
+        - label: This is not a security vulnerability (those go through private vulnerability reporting).
+          required: true

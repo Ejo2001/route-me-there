@@ -1,0 +1,53 @@
+# Dependency pin check: fails when a change lets a dependency, an image or an action float (AGENT.md §6.4).
+#
+# Fails on Python requirements that are not exact (==), npm versions with ^ ~ * x, ranges, dist-tags or URLs,
+# lockfiles that are missing or out of step with their manifest, npm lockfile entries resolved from anywhere but
+# registry.npmjs.org, Docker images without an @sha256 digest (Dockerfiles, compose, Kubernetes, workflow containers)
+# and actions not pinned to a full commit SHA. The rules live in .github/scripts/check_pins.py; run them locally with
+# the command of the last step.
+name: Dependency Pin Check
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.13.8" # keep in step with deploy/Dockerfile
+
+jobs:
+  pins:
+    name: Exact pins, image digests & lockfiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv ${{ env.UV_VERSION }}
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          working-directory: backend
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: backend/uv.lock matches backend/pyproject.toml
+        working-directory: backend
+        run: uv lock --check
+
+      - name: Scan manifests, lockfiles, Dockerfiles, Kubernetes manifests and workflows
+        # PyYAML comes from the backend's dev group, hash-verified from uv.lock; the application itself is not
+        # installed. Findings appear as annotations on the diff and in the run summary.
+        run: uv run --project backend --locked --only-group dev python .github/scripts/check_pins.py

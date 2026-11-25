@@ -1,0 +1,1307 @@
+# 🏗️ Route Me There: Architecture Deep-Dive
+
+> **Audience:** senior DevOps, SRE and platform engineers who deploy, operate, harden or extend RMT.
+> **Scope:** RMT V1 (`version = "1.0.0"` in `backend/pyproject.toml`). Everything described here is implemented in the
+> code; file and symbol names are given so every statement can be checked against the source.
+>
+> **Related:** [README](../README.md) · [Development guide](DEVELOPMENT.md) · [Deployment notes](../deploy/README.md) ·
+> [Contributing](../CONTRIBUTING.md) · [`AGENT.md`](../AGENT.md) (the most detailed map of the code, written for coding agents)
+
+## Contents
+
+1. [System Overview](#1-system-overview)
+   1. [The big picture](#11-the-big-picture)
+   2. [Process model: one event loop, two listeners](#12-process-model-one-event-loop-two-listeners)
+   3. [The ASGI stack](#13-the-asgi-stack)
+   4. [Startup, application state and background services](#14-startup-application-state-and-background-services)
+   5. [Life of a `/v1` request](#15-life-of-a-v1-request)
+   6. [Routing resolution and routing modes](#16-routing-resolution-and-routing-modes)
+   7. [Upstream transport](#17-upstream-transport)
+   8. [Health checks, model discovery and Wake-on-LAN](#18-health-checks-model-discovery-and-wake-on-lan)
+   9. [Frontend architecture](#19-frontend-architecture)
+   10. [Observability endpoints and metrics](#110-observability-endpoints-and-metrics)
+2. [Concurrency & Queuing](#2-concurrency--queuing)
+   1. [Design goals](#21-design-goals)
+   2. [Why not `asyncio.Semaphore`?](#22-why-not-asynciosemaphore)
+   3. [Data structures](#23-data-structures)
+   4. [Taking a slot: `acquire_slot`](#24-taking-a-slot-acquire_slot)
+   5. [Handing slots over: `_drain`](#25-handing-slots-over-_drain)
+   6. [Cancellation safety](#26-cancellation-safety)
+   7. [How streams are held](#27-how-streams-are-held)
+   8. [Clients that hang up](#28-clients-that-hang-up)
+   9. [Overflow before queuing](#29-overflow-before-queuing)
+   10. [Timeouts and the queue](#210-timeouts-and-the-queue)
+   11. [Changing a limit at runtime](#211-changing-a-limit-at-runtime)
+   12. [How RMT prevents backend overload: defence in depth](#212-how-rmt-prevents-backend-overload-defence-in-depth)
+   13. [Sizing limits for real inference engines](#213-sizing-limits-for-real-inference-engines)
+   14. [Event fan-out and back-pressure](#214-event-fan-out-and-back-pressure)
+3. [Data Layer](#3-data-layer)
+   1. [Supported engines](#31-supported-engines)
+   2. [The SQLite implementation](#32-the-sqlite-implementation)
+   3. [Schema management](#33-schema-management)
+   4. [Data model](#34-data-model)
+   5. [The data directory](#35-the-data-directory)
+   6. [Path-traversal protections](#36-path-traversal-protections)
+   7. [Secrets at rest](#37-secrets-at-rest)
+   8. [Why the SQLite deployment is single-replica](#38-why-the-sqlite-deployment-is-single-replica)
+   9. [Running several replicas](#39-running-several-replicas)
+   10. [Backup and restore](#310-backup-and-restore)
+4. [Security & Privacy](#4-security--privacy)
+   1. [Security posture at a glance](#41-security-posture-at-a-glance)
+   2. [Offline-first and air-gapped operation](#42-offline-first-and-air-gapped-operation)
+   3. [Vendored Swagger UI](#43-vendored-swagger-ui)
+   4. [Network segmentation: the dual-port contract](#44-network-segmentation-the-dual-port-contract)
+   5. [Client identity and X-Forwarded-For spoofing](#45-client-identity-and-x-forwarded-for-spoofing)
+   6. [Authentication, sessions and API keys](#46-authentication-sessions-and-api-keys)
+   7. [Privacy of prompts and responses](#47-privacy-of-prompts-and-responses)
+   8. [Application security rules](#48-application-security-rules)
+   9. [TLS](#49-tls)
+   10. [Container and Kubernetes hardening](#410-container-and-kubernetes-hardening)
+   11. [Supply chain](#411-supply-chain)
+   12. [Production hardening checklist](#412-production-hardening-checklist)
+5. [Frontend Scaling](#5-frontend-scaling)
+   1. [Real-time data flow](#51-real-time-data-flow)
+   2. [WebSocket endpoints and frames](#52-websocket-endpoints-and-frames)
+   3. [Late joiners, heartbeats and ghost requests](#53-late-joiners-heartbeats-and-ghost-requests)
+   4. [The browser side: socket lifecycle and the pure reducer](#54-the-browser-side-socket-lifecycle-and-the-pure-reducer)
+   5. [Several replicas behind one topology](#55-several-replicas-behind-one-topology)
+   6. [Rendering at scale](#56-rendering-at-scale)
+   7. [Layout engine: from a laptop to a 32:9 ultrawide](#57-layout-engine-from-a-laptop-to-a-329-ultrawide)
+   8. [Kiosk auto-fit: the camera](#58-kiosk-auto-fit-the-camera)
+   9. [Kiosk security model](#59-kiosk-security-model)
+   10. [Running a wall display](#510-running-a-wall-display)
+- [Appendix A: Event catalogue](#appendix-a-event-catalogue)
+- [Appendix B: Operational configuration reference](#appendix-b-operational-configuration-reference)
+- [Appendix C: Source map](#appendix-c-source-map)
+
+---
+
+## 1. System Overview
+
+RMT is **one Python process** running **one asyncio event loop** that serves **one FastAPI application** on **two
+sockets**. The FastAPI app (an ASGI application) is the gateway: it authenticates OpenAI-compatible requests, picks an
+upstream server, holds the request if that server is full or asleep, streams the answer back and publishes every
+step to an event bus. A **React + Vite** single-page application, compiled at build time and served by the same
+process, draws that event stream as a live topology.
+
+### 1.1 The big picture
+
+```mermaid
+flowchart LR
+    subgraph clients["Clients on your network"]
+        C1["Open WebUI · Cline · Continue<br/>OpenAI SDKs · curl"]
+        B1["Admin browser"]
+        K1["Wall display / TV<br/>kiosk mode"]
+    end
+    subgraph rmt["RMT: one process, one event loop, one FastAPI app"]
+        direction TB
+        L8000["Port 8000: inference listener<br/>InferenceApp allows /v1 and /healthz only"]
+        L8443["Port 8443: admin listener, HTTPS<br/>Web UI, /api, WebSockets, /metrics"]
+        MW["ASGI middleware<br/>ProxyHeaders, EndpointAlias, optional CORS"]
+        AUTH["v1_proxy<br/>API keys, quotas, ACLs"]
+        ENG["RouterEngine<br/>rules, fallback, race, balancer"]
+        LOAD["BackendLoad<br/>FIFO slots per server"]
+        UP["proxy_stream + translators<br/>shared httpx.AsyncClient"]
+        HW["HealthWorker<br/>HTTP and TCP probes"]
+        WOL["WolService<br/>magic packet, webhook"]
+        BUS["Event bus<br/>in-memory or Redis"]
+        DB[("SQLite, PostgreSQL or MySQL")]
+    end
+    subgraph servers["Inference servers"]
+        S1["llama.cpp"]
+        S2["vLLM, asleep, WoL"]
+        S3["Ollama"]
+        S4["Anthropic / Gemini, optional"]
+    end
+    C1 -->|"Bearer rmt-sk-..."| L8000
+    B1 --> L8443
+    K1 --> L8443
+    L8000 --> MW
+    L8443 --> MW
+    MW --> AUTH --> ENG
+    ENG <--> LOAD
+    ENG --> UP --> S1 & S2 & S3 & S4
+    ENG --> WOL
+    WOL -.->|wake| S2
+    HW --> DB
+    ENG --> DB
+    ENG --> BUS --> L8443
+```
+
+| Layer | Technology | Where |
+|---|---|---|
+| Process entrypoint | `python -m app`: two `uvicorn.Server`s in one loop | `backend/app/__main__.py` |
+| Web framework | FastAPI on Starlette (ASGI), `FastAPI(debug=False)` | `backend/app/main.py` |
+| Upstream HTTP | one shared `httpx.AsyncClient` (connection pool, streaming) | `backend/app/services/bootstrap.py`, `proxy_stream.py` |
+| Persistence | SQLAlchemy 2.0 async: `aiosqlite`, `asyncpg`, `aiomysql`; Alembic | `backend/app/db/` |
+| Real-time | in-memory pub/sub, optional Redis pub/sub; WebSockets | `services/event_bus.py`, `api/ws.py`, `api/kiosk.py` |
+| Web UI | React 18, TypeScript (strict), Vite 6, Tailwind CSS 3, React Flow 12 | `frontend/src/` |
+| Packaging | multi-stage Dockerfile, every image pinned by digest; Kustomize base | `deploy/` |
+
+### 1.2 Process model: one event loop, two listeners
+
+`app/__main__.py` builds one `uvicorn.Config` per listener and runs both servers with
+`asyncio.gather(server._serve() for server in servers)`:
+
+| Listener | Setting | Default | TLS | Lifespan | Serves |
+|---|---|---|---|---|---|
+| **Admin** | `PORT` | `8443` (`8080` when `TLS_ENABLED=false`) | self-signed certificate, generated on first start | **runs** startup and shutdown | everything: Web UI, `/api/*`, WebSockets, `/metrics`, `/healthz`, `/readyz`, `/api/docs` and (if allowed) `/v1` |
+| **Inference** | `API_PORT` | `8000` | off unless `API_TLS_ENABLED=true` | `lifespan="off"`; `InferenceApp` answers lifespan messages itself | **only** `/v1/*`, `/api/<slug>/v1/*` and `/healthz` |
+
+The inference listener is disabled (`Settings.effective_api_port is None`) when `API_PORT=0`, `API_ENABLED=false` or
+`API_PORT` equals the admin port; the admin listener then always serves `/v1`.
+
+What sharing one process and one loop means in practice:
+
+- **One set of shared state.** Both listeners reach the same database pool, the same `httpx` pool, the same
+  `RouterEngine` and the same `BackendLoad`. A concurrency limit is enforced across both ports, not per port.
+- **Cooperative scheduling.** A blocking call in any handler stalls both listeners. The request path is therefore
+  asynchronous end to end (async SQLAlchemy engines, `httpx.AsyncClient`, `redis.asyncio`), and the topology's CPU /
+  memory reading is cached for one second (`HardwareMonitor.SAMPLE_TTL_SECONDS`), so any number of open screens cost
+  one reading per second.
+- **One shutdown.** `SIGTERM` / `SIGINT` set `should_exit` on both servers. The Kubernetes Deployment allows
+  `terminationGracePeriodSeconds: 60` before the pod is killed.
+- **Forwarded headers are not Uvicorn's job.** Both `uvicorn.Config`s use `proxy_headers=False`; the application
+  resolves `X-Forwarded-*` itself (see [4.5](#45-client-identity-and-x-forwarded-for-spoofing)).
+
+### 1.3 The ASGI stack
+
+Starlette wraps middleware in reverse order of `add_middleware`, so the layer added last in `create_app()` runs first.
+The inference socket adds one more wrapper in front of everything:
+
+```text
+ inference socket (API_PORT)                     admin socket (PORT)
+          │                                              │
+   InferenceApp ─── 404 JSON / WebSocket close 1008      │
+          │         for anything but /v1, /api/<slug>/v1,│
+          │         /healthz; tags scope["rmt_inference_port"]
+          └──────────────────────┬───────────────────────┘
+                                 ▼
+             ProxyHeadersMiddleware     uvicorn's; trusted_hosts = FORWARDED_ALLOW_IPS
+                                 ▼
+             EndpointAliasMiddleware    /api/<slug>/v1/* → /v1/*; refuses /v1 on the admin
+                                 │      port while a dedicated inference listener exists
+                                 ▼      and "Allow /v1 on the admin port" is off
+             CORSMiddleware             only when CORS_ORIGINS is set
+                                 ▼
+             FastAPI routers            auth, admin_*, kiosk, v1_proxy, ws, observability,
+                                        /api/docs (vendored), SPA fallback
+```
+
+### 1.4 Startup, application state and background services
+
+The lifespan runs on the admin listener only (`main.create_app` → `lifespan`):
+
+1. `ensure_data_dir` creates `RMT_DATA_DIR` (default `/data`).
+2. The application secret is loaded from `RMT_SECRET_KEY`, else from `$RMT_DATA_DIR/.secret_key`, else generated
+   (`secrets.token_urlsafe(48)`) and written with mode `0600`.
+3. `SecretBox` derives a Fernet key from that secret (HKDF-SHA256, `info=b"rmt-fernet-v1"`).
+4. The login and kiosk rate limiters are created.
+5. `db_config.json` (the setup wizard's database choice, URL encrypted) is applied unless `DATABASE_URL` is set.
+6. `Database(...).init_schema()` runs `create_all` and `schema_sync` (see [3.3](#33-schema-management)).
+7. An admin account is created from `RMT_ADMIN_USER` / `RMT_ADMIN_PASSWORD` if both are set and no user exists.
+8. `bootstrap.start_services` wires the services below and starts the health loop.
+
+| `app.state` attribute | Type | Purpose |
+|---|---|---|
+| `settings` | `core.config.Settings` | environment configuration (pydantic-settings, `.env` in the working directory) |
+| `secret_box` | `core.security.SecretBox` | Fernet encryption of upstream API keys and `db_config.json` |
+| `db` | `db.session.Database` | async engine + session factory; hot-swapped by the setup wizard (`swap_database`) |
+| `http_client` | `httpx.AsyncClient` | the one upstream connection pool (timeouts in [1.7](#17-upstream-transport)) |
+| `event_bus` | `InMemoryEventBus` / `RedisEventBus` | pub/sub feeding the topology WebSockets |
+| `metrics` | `services.metrics.Metrics` | Prometheus registry |
+| `wol_service` | `services.wol_service.WolService` | magic packets, webhook relays, MAC detection |
+| `health_worker` | `services.health_worker.HealthWorker` | background probes and status transitions |
+| `router_engine` | `services.router_engine.RouterEngine` | routing; owns `load` (`BackendLoad`) and `in_flight` (`InFlightRequests`) |
+| `api_key_limiter` | `api.v1_proxy.ApiKeyRateLimiter` | per-key requests-per-minute window (in memory) |
+| `hardware` | `services.hardware.HardwareMonitor` | CPU / memory of the gateway host (psutil, on demand) |
+| `gateway`, `gateway_slug` | `GatewayRuntime`, `str` | in-memory mirror of the single `gateway_settings` row |
+| `login_limiter`, `kiosk_limiter` | `api.auth.LoginRateLimiter` | failed-attempt windows per client IP |
+
+### 1.5 Life of a `/v1` request
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant I as InferenceApp
+    participant P as v1_proxy
+    participant E as RouterEngine
+    participant L as BackendLoad
+    participant U as Upstream server
+    participant B as Event bus
+    C->>I: POST /v1/chat/completions, stream true
+    I->>P: path allowed, scope tagged as inference port
+    P->>P: authenticate_api_key: expiry, max uses, rpm,<br/>daily and token quotas, user quotas, model ACL
+    P->>E: handle(ProxyRequest), watched by _route_while_connected
+    E->>B: REQUEST_STARTED
+    E->>E: resolve: exact rule, then "*" rule, then Smart Auto-Routing, else 404
+    E->>L: acquire_slot(server)
+    alt every slot of the server is taken
+        L-->>B: REQUEST_QUEUED with position, active, limit
+        L-->>E: resumes when a slot is handed over, first come first served
+    end
+    E->>B: ROUTE_DECISION with server and upstream model
+    E->>U: start_upstream: passthrough or translated request
+    U-->>E: status and first chunk
+    E-->>C: 200 text/event-stream and X-RMT-* headers
+    E->>B: STREAM_STARTED
+    loop every chunk
+        U-->>E: SSE or NDJSON chunk
+        E-->>C: SSE line, model name rewritten when emulation is on
+    end
+    E->>B: STREAM_FINISHED as soon as data [DONE] is sent
+    E->>L: release the slot in _record
+    E->>B: REQUEST_COMPLETED with tokens and duration, RequestLog row written
+```
+
+Authorisation (`api/v1_proxy.py`) happens before any routing: a missing (when keys are required), unknown, paused or
+expired key, or one whose owner is disabled, is `401`; a used-up `max_uses` or an exhausted rate or token quota is
+`429` (time-window quotas add `Retry-After`); a model or server outside the key's or user's ACL is `403`. With
+*Require API keys* off (the default) requests without a key are accepted as `anonymous`; keys that are sent are still
+validated.
+
+### 1.6 Routing resolution and routing modes
+
+`RouterEngine.handle` resolves the requested `model` in a fixed order:
+
+1. an enabled **rule** whose public name equals the requested model;
+2. otherwise the **`*` catch-all rule**, if one exists (the requested name is passed through upstream);
+3. otherwise **Smart Auto-Routing** (`GatewaySettings.smart_auto_routing_enabled`, on by default): every enabled server
+   whose `discovered_models` contains the name, free servers first, then lowest probe latency, with failover; a
+   sleeping Wake-on-LAN candidate is woken when none is online;
+4. nothing matches: `404 model_not_found` (`404 model_not_routed` when Smart Auto-Routing is switched off).
+
+| Routing mode | Visual block | Behaviour |
+|---|---|---|
+| `PRIMARY_FALLBACK` | Route to Server → If Offline / Fails | primary, then a fallback server or model; offline policies (error, wake and wait, route elsewhere); optional **timeout switch** (`timeout_seconds`) |
+| `RACE_FASTEST` | Race Servers | concurrent attempts; the win condition `race_strategy` is `complete` (first full answer, default), `token` (first generated text) or `ping` (first 2xx status); losers are cancelled |
+| `LOAD_BALANCE` | Group (Backup Servers) | members ranked by load and responsiveness (`BackendLoad.rank_key`), member-by-member failover, then the rule's fallback |
+| `BALANCER` | Load Balancer | the same ranking over the servers wired to the block's `BACKENDS ➔` port |
+
+Before giving up on a server whose stored status is `OFFLINE` or `WAKING` and older than `RECHECK_AFTER_SECONDS`
+(5 s), the engine re-probes it (`_confirm_available`), so a server that came back since the last health round is used.
+
+### 1.7 Upstream transport
+
+- **One connection pool.** `bootstrap.build_http_client` creates a single `httpx.AsyncClient` with explicit
+  timeouts: connect **10 s**, read **300 s**, write **30 s**, pool **10 s** (`UPSTREAM_CONNECT_TIMEOUT`,
+  `UPSTREAM_READ_TIMEOUT`, `UPSTREAM_WRITE_TIMEOUT`, `UPSTREAM_POOL_TIMEOUT`). The read timeout is long on purpose:
+  a local model processing a long prompt can take minutes before its first token.
+- **OpenAI-compatible servers** (llama.cpp, vLLM, Ollama `/v1`, OpenAI itself, anything compatible) are proxied
+  byte for byte, or line by line when the model name is rewritten or a usage chunk RMT asked for is withheld.
+- **Anthropic and Gemini** go through small, auditable translators (`services/translators.py`) to `/v1/messages` and
+  `:generateContent` and back, streaming included. No vendor SDK is installed (LiteLLM was removed deliberately).
+- **Ollama** starts with its OpenAI endpoint and falls back to the native `/api/*` translator on `404`, `405` or `501`.
+- **Model name emulation** (`emulate_requested_model`, on by default) rewrites `"model"` in the JSON body and every
+  SSE `data:` line to the name the client asked for. `X-RMT-Requested-Model` and `X-RMT-Upstream-Model` are always
+  sent, next to `X-RMT-Routing-Mode`, `X-RMT-Routed-Backend`, `X-RMT-Fallback-Used` and `X-RMT-TTFT-Ms`.
+- **Token accounting.** For streams RMT adds `stream_options.include_usage` on the client's behalf (retrying without
+  it if a strict server rejects the field), reads OpenAI, Ollama and llama.cpp usage formats, and withholds the
+  usage-only chunk the client did not ask for. Without upstream usage, completion tokens are estimated at
+  `max(1, characters // 4)`. Counts are always stored as prompt, completion and total.
+
+### 1.8 Health checks, model discovery and Wake-on-LAN
+
+- `HealthWorker` probes every enabled server every `HEALTH_CHECK_INTERVAL_SECONDS` (15 s) with a
+  `HEALTH_PROBE_TIMEOUT_SECONDS` (5 s) timeout. A response slower than `HEALTH_DEGRADED_LATENCY_MS` (2000 ms), or an
+  upstream that rejects RMT's credentials, marks the server `DEGRADED`. Status changes are published as
+  `BACKEND_STATUS` / `BACKEND_LATENCY`; discovered model lists as `MODELS_SYNCED`.
+- **Energy safety:** a Wake-on-LAN server is only ever probed with a bare TCP connect (`tcp_probe`) at its own relaxed
+  interval, never with an HTTP request. Idle-shutdown timers on the server are not reset, and the health worker never
+  imports the WoL service, so a health check can never wake anything.
+- **Waking:** when a request needs a sleeping server, `WolService` sends a UDP magic packet (default
+  `255.255.255.255:9`) when the server has a MAC address and calls its webhook relay when one is configured,
+  `WOL_TRIGGERED` and `WAKING` are published, and the engine holds the request while polling every
+  `WOL_POLL_INTERVAL_SECONDS` (2 s) until the server answers or its wake timeout expires. Layer-2 broadcast needs host
+  networking, which is why `deploy/docker-compose.yml` uses `network_mode: host`; Kubernetes pods use the webhook
+  relay.
+
+### 1.9 Frontend architecture
+
+| Concern | Implementation |
+|---|---|
+| Build | Vite 6 compiles `frontend/src` into `frontend/dist`: `react`, `flow` (`@xyflow/react`) and `motion` (`framer-motion`) are split into their own chunks (`vite.config.ts`, `manualChunks`) |
+| Serving | FastAPI serves `dist` itself: `/assets` as static files and every other non-reserved path as `index.html` (`bootstrap.mount_frontend`, see [3.6](#36-path-traversal-protections)). In the image `dist` lives at `/app/static` (`FRONTEND_DIST`) |
+| Routing | React Router 7; `RequireAuth` / `RequireAdmin` wrappers; `/kioskTopology` sits outside `RequireAuth` and has its own passcode screen |
+| Auth | `AuthProvider` asks `/api/auth/me` who is signed in; the session JWT lives in an HttpOnly cookie that JavaScript never reads |
+| API client | `lib/api.ts`: typed fetch wrappers; `fetch` and the WebSocket only ever talk to the page's own origin |
+| Real-time | `hooks/useRealtimeEvents.ts` owns the WebSocket; `lib/events.ts` is a pure reducer over the event stream |
+| Canvas | React Flow 12 for the live topology (`components/TopologyGraph.tsx`) and the visual routing builder (`components/FlowCanvas.tsx`, model in `lib/flow.ts`) |
+| Styling | Tailwind CSS 3 with locally installed font stacks and bundled `lucide-react` icons; dark and light themes (`lib/theme.ts`) |
+| Development | `npm run dev` on port 5173 proxies `/api` (WebSockets included), `/v1`, `/metrics`, `/healthz` and `/readyz` to `RMT_DEV_BACKEND` (default `http://127.0.0.1:8080`) |
+
+### 1.10 Observability endpoints and metrics
+
+| Endpoint | Port | Auth | Use |
+|---|---|---|---|
+| `GET /healthz` | admin and inference | none | liveness: `{"status": "alive"}`, touches nothing else (container `HEALTHCHECK`, Kubernetes `livenessProbe`) |
+| `GET /readyz` | admin | none | readiness: pings the database, `503` with the exception class when it is unreachable (Kubernetes `readinessProbe`) |
+| `GET /metrics` | admin | **none** | Prometheus text format. Keep the admin port private or restrict this path at your proxy |
+| `GET /api/v1/status/summary` | admin | session, a client API key, or public with `STATUS_SUMMARY_PUBLIC=true` | Zabbix-friendly JSON summary |
+
+| Prometheus metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `rmt_requests_total` | counter | `model`, `backend`, `routing_mode`, `status_code`, `fallback_used` | proxied requests |
+| `rmt_active_connections` | gauge | `model`, `backend` | in-flight proxied requests |
+| `rmt_request_duration_seconds` | histogram | `model`, `backend` | end-to-end duration |
+| `rmt_time_to_first_token_seconds` | histogram | `model`, `backend` | time to the first token / payload |
+| `rmt_race_wins_total` | counter | `model`, `backend` | race winners |
+| `rmt_race_cancelled_total` | counter | `model`, `backend` | cancelled race losers |
+| `rmt_tokens_processed_total` | counter | `model`, `backend`, `direction` | tokens processed |
+| `rmt_backend_up` | gauge | `backend`, `provider_type` | `1` online, `0` offline, `2` waking |
+| `rmt_wol_triggers_total` | counter | `backend`, `result` | Wake-on-LAN triggers |
+
+---
+
+## 2. Concurrency & Queuing
+
+Local inference engines degrade badly when they are handed more parallel requests than they have slots for: Ollama
+and llama.cpp batch everything they accept, so ten parallel prompts can make every one of them slow instead of
+answering a few quickly. RMT therefore lets an administrator give each server a **Max Concurrent Requests** limit
+(`BackendServer.max_concurrent_requests`) and guarantees that the limit is **never exceeded upstream**. Whatever does
+not fit is first steered elsewhere and, when there is nowhere else to go, **held at the gateway** in a first-come,
+first-served line.
+
+The mechanism lives in `backend/app/services/backend_load.py` (`BackendLoad`, about 130 lines) and is used by
+`RouterEngine._attempt`.
+
+### 2.1 Design goals
+
+| Goal | How it is met |
+|---|---|
+| Hard limit | a request reaches a server only after it owns one of that server's slots |
+| Fairness | waiting requests are served strictly in arrival order; a newcomer can never overtake the line |
+| No polling | a waiting request sleeps on an `asyncio.Future`; it costs nothing until it is woken |
+| Live limits | editing a server's limit takes effect at once, including for requests already waiting |
+| Cancellation safety | a request that is cancelled while waiting (client gone, timeout switch) leaves the line without leaking a slot |
+| Observability | the waiting request learns its place in line, which is published as `REQUEST_QUEUED` and drawn on the topology |
+| Zero configuration | NULL or `0` means unlimited; nothing is held for servers without a limit |
+
+### 2.2 Why not `asyncio.Semaphore`?
+
+The gateway queue is often described as "a semaphore", and it behaves like one, but it is a **purpose-built FIFO
+semaphore made of `asyncio.Future`s**, not `asyncio.Semaphore`. On Python 3.12 the standard primitive is fair too (it
+wakes waiters in order and counts the slot at wake-up), so fairness alone would not justify a custom class. What it
+cannot do is follow an editable limit and explain itself:
+
+| Requirement | `asyncio.Semaphore` | `BackendLoad` |
+|---|---|---|
+| Capacity follows a value an administrator edits while requests are waiting | the value is fixed at construction; there is no public way to resize it (raising it means extra `release()` calls, lowering it is impossible) | `_limits[backend_id]` is re-read on every acquire, and `set_limit` re-applies it at once |
+| Report a waiter's place in line | the waiters are private (`_waiters`) | `queued(backend_id)`; `on_queued(position)` is awaited when a request starts waiting |
+| Unlimited servers on the same code path | needs a separate branch | `limit is None` means "always room" |
+| Load figures for routing decisions | `locked()` only | `active`, `queued`, `is_busy`, `utilisation`, `rank_key`, `snapshot` |
+| One line per upstream server, created on demand | one object per server to create, store and resize | dictionaries keyed by `BackendServer.id` |
+| FIFO hand-over, slot counted for the waiter before it resumes | yes (Python 3.12) | yes, explicitly in `_drain` |
+
+### 2.3 Data structures
+
+All state is in memory, per process, keyed by `BackendServer.id`:
+
+```python
+_active:  dict[int, int]                          # requests currently holding a slot (reaching the server)
+_waiters: dict[int, deque[asyncio.Future[None]]]  # requests held at the gateway, oldest first
+_limits:  dict[int, int | None]                   # last known max_concurrent_requests (None = unlimited)
+_ttft_ms: dict[int, float]                        # moving average of time to first token (alpha = 0.3)
+```
+
+Because everything runs on one event loop and none of these methods awaits between reading and writing the state,
+no lock is needed: each method body is atomic with respect to other coroutines.
+
+### 2.4 Taking a slot: `acquire_slot`
+
+```python
+async def acquire_slot(self, backend, on_queued=None) -> None:
+    self._limits[backend.id] = _limit_of(backend)  # NULL and 0 both mean unlimited
+    self._drain(backend.id)                        # a raised limit frees slots for those already waiting
+    if self._has_room(backend.id) and not self.queued(backend.id):
+        self._active[backend.id] += 1              # fast path: free slot and nobody waiting
+        return
+    waiter = loop.create_future()
+    self._waiters[backend.id].append(waiter)       # join the back of the line
+    try:
+        if on_queued is not None:
+            await on_queued(self.queued(backend.id))  # -> REQUEST_QUEUED (position, active, limit)
+        await waiter                               # sleeps until _drain hands over a slot
+    except BaseException:
+        ...                                        # see 2.6
+        raise
+```
+
+Two details make it fair:
+
+- The fast path requires **both** a free slot **and** an empty line. A request that arrives while others wait queues
+  behind them even if a slot happens to be free at that instant.
+- `_drain` runs before the fast-path check, so a limit that was raised since the last request is applied first, to the
+  requests that were already waiting.
+
+### 2.5 Handing slots over: `_drain`
+
+```python
+def _drain(self, backend_id: int) -> None:
+    line = self._waiters.get(backend_id)
+    while line and self._has_room(backend_id):
+        waiter = line.popleft()
+        if waiter.done():
+            continue                   # cancelled while waiting: skip it
+        self._active[backend_id] += 1  # the slot is counted for the waiter...
+        waiter.set_result(None)        # ...before it resumes
+```
+
+`_drain` is called from `release` (a request finished), `set_limit` (an administrator edited the limit) and
+`acquire_slot`. Because the slot is counted at the moment it is handed over, the "room" a newcomer sees already
+includes every waiter that has been woken but has not run yet.
+
+### 2.6 Cancellation safety
+
+A waiting request can be cancelled at any time: the client disconnects (see [2.8](#28-clients-that-hang-up)), a
+timeout switch fires (see [2.10](#210-timeouts-and-the-queue)) or the server shuts down. Two cases are handled:
+
+| Situation when the cancellation arrives | What `acquire_slot` does |
+|---|---|
+| Still waiting (future pending) | cancels its future and removes it from the line (`_forget`); nothing was counted |
+| A slot was handed over in the same loop iteration (future done, not cancelled) | calls `release`, which passes the slot straight on to the next waiter |
+
+Either way the counters stay exact, and the exception is re-raised so routing stops.
+
+### 2.7 How streams are held
+
+A slot is held for the **whole generation**, not only until the first byte. `RouterEngine` tracks the slots a request
+occupies in `RequestContext.held`:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Waiting: acquire_slot, all slots taken
+    [*] --> Holding: acquire_slot, free slot and empty line
+    Waiting --> Holding: _drain hands over a slot (FIFO)
+    Waiting --> [*]: cancelled (client gone, timeout switch)
+    Holding --> Streaming: ROUTE_DECISION, start_upstream, first chunk
+    Holding --> Released: upstream error before the first chunk
+    Streaming --> Released: last chunk sent, _record runs
+    Streaming --> Released: client gone, upstream closed, 499 recorded
+    Released --> [*]: release() and _drain() wake the next waiter
+```
+
+| Where the slot is taken or released | Code |
+|---|---|
+| Taken before anything is sent upstream; the `ROUTE_DECISION` event is published only once the slot is owned, so a queued request stays drawn at the gateway | `RouterEngine._attempt` → `BackendLoad.acquire_slot` |
+| Released at once if the attempt fails before an upstream response exists | `_attempt` (`except BaseException: self.load.release(...)`) |
+| Recorded as held once the upstream answered (`ctx.held.append(backend.id)`) | `_attempt` |
+| Released when a race loser is cancelled or an answer is discarded | `_release_one` (`_cancel_losers`, race and group paths) |
+| Released when the request is over: after the last streamed chunk (in the stream generator's `finally`), or after a non-streamed JSON body was received | `_record` → `_release_all` |
+| Released when routing is cancelled or crashes | `handle` → `_release_all` |
+| Released when the client left before the streamed body was ever read: the generator never started, so its `finally` would never run | `TrackedBody.close` → `abandoned()` → `_record`, called by `TrackedStreamingResponse` once the response is over |
+
+The upstream server therefore sees exactly as many concurrent requests as it has slots, for the full time it spends
+generating them. `is_busy` and `utilisation` count waiting requests as load as well, so a server with a line is never
+ranked as free.
+
+### 2.8 Clients that hang up
+
+`v1_proxy._route_while_connected` runs `RouterEngine.handle` next to a watcher on `request.receive()`. If the client
+disconnects before the response starts (while it is queued, while a server is waking, or while a slow model
+processes the prompt), the routing task is cancelled:
+
+- a queued request leaves the line and **never reaches the server**;
+- an upstream request already opened is closed;
+- `handle` records the request as `499` (`REQUEST_COMPLETED` and a `RequestLog` row) so no topology keeps a ghost.
+
+The watcher is always stopped before the response starts, so it never races Starlette's own disconnect handling
+during streaming. A client that disappears mid-stream ends the generator with `CancelledError`, which is recorded as
+`499` as well.
+
+### 2.9 Overflow before queuing
+
+Queuing is the last resort. While a server is busy (`active >= limit` or anything waiting), each routing mode first
+tries to avoid it:
+
+| Mode | Behaviour with a busy server |
+|---|---|
+| Primary + fallback | a busy primary with a free, available fallback overflows to the fallback and publishes `BACKEND_BUSY` with `overflow_backend` |
+| Race | busy candidates are left out of the race while at least one free candidate exists |
+| Group / Load Balancer | members are ranked by `rank_key` = (busy, utilisation + 1 if `DEGRADED`, recent TTFT, probe latency, id); failover walks that ranking |
+| Smart Auto-Routing | online candidates are sorted with busy servers last |
+
+Only when the busy server is the only choice left does the request wait in its line.
+
+### 2.10 Timeouts and the queue
+
+- **Timeout switch** (`ModelRoute.timeout_seconds`): the primary attempt, *including* its time in the line, runs
+  inside `asyncio.wait_for`. When it expires, the waiter is cancelled (and leaves the line cleanly, see
+  [2.6](#26-cancellation-safety)), `TIMEOUT` is published and the fallback answers; without a fallback the client gets
+  `504 upstream_timeout`.
+- **Upstream timeouts** (connect 10 s, read 300 s, write 30 s, pool 10 s) bound every attempt that reached the
+  server. The 300 s read timeout covers prompt processing before the first token.
+- **No timeout of its own.** Without a timeout switch a request waits in the line until a slot frees or the client
+  gives up. Most OpenAI clients have their own request timeout, and a client that gives up leaves the line
+  ([2.8](#28-clients-that-hang-up)).
+
+### 2.11 Changing a limit at runtime
+
+`PUT /api/admin/backends/{id}` stores the new `max_concurrent_requests` and calls `BackendLoad.set_limit`, which
+re-runs `_drain`. Raising or clearing a limit releases waiting requests **immediately**; lowering it never cancels
+anything already running, it only delays the next hand-over until the active count is below the new limit. `0` is
+accepted and stored as NULL (unlimited).
+
+### 2.12 How RMT prevents backend overload: defence in depth
+
+| Layer | Mechanism | Scope |
+|---|---|---|
+| Admission | per-key and per-user requests per minute (in-memory window), requests per day and token quotas (SQL aggregates over `request_logs`), `max_uses` | per key / per user |
+| Steering | busy-aware routing, overflow to fallbacks, ranking of groups and load balancers | per request |
+| Hard limit | `acquire_slot`: never more than `max_concurrent_requests` in flight on a server | per server, per replica |
+| Waiting | FIFO line at the gateway with position reporting | per server, per replica |
+| Abandonment | queued requests whose client left never reach the server; unread bodies close their upstream | per request |
+| Time bounds | timeout switch (fails over), upstream connect / read / write / pool timeouts | per attempt |
+| Health | `OFFLINE` servers are skipped; stale statuses are re-probed before a failover | per server |
+| Energy | sleeping servers are only probed with TCP and woken only by a request that needs them | per server |
+
+### 2.13 Sizing limits for real inference engines
+
+Set the RMT limit to what the server can run **in parallel without slowing every request down**, and never higher
+than the engine's own parallel capacity:
+
+| Engine | Engine-side setting | Suggested RMT limit |
+|---|---|---|
+| Ollama | `OLLAMA_NUM_PARALLEL` (parallel requests per loaded model) | equal to `OLLAMA_NUM_PARALLEL`, or lower on small GPUs |
+| llama.cpp `llama-server` | `--parallel` / `-np` (number of slots) | equal to the slot count |
+| vLLM | `--max-num-seqs` (batch size) | below `--max-num-seqs`, tuned to your latency target |
+| Cloud APIs | the provider's rate limits | usually unlimited in RMT; use per-key quotas instead |
+
+Watch `rmt_time_to_first_token_seconds` per server and the yellow **queued** badges on the topology: a permanently
+long line means the limit is right but the hardware is too small, or another server should join the group.
+
+> **Replicas multiply limits.** `BackendLoad` lives in each process. With N replicas behind a load balancer the
+> upstream can receive up to N × the limit. If a capacity-limited server sits behind several replicas, divide its
+> limit by the replica count or keep a single replica. See [3.9](#39-running-several-replicas).
+
+### 2.14 Event fan-out and back-pressure
+
+Every routing step is published (`RouterEngine._publish`) to the event bus and to `InFlightRequests`. The bus is
+built so that a slow viewer can never slow down a request:
+
+- **In memory** (default): `publish` calls `_deliver`, which pushes the event into every subscriber's own
+  `asyncio.Queue(maxsize=1000)`. A full queue drops its **oldest** event (`Subscription.dropped` counts them), so
+  publishing never blocks. Each WebSocket's writer task drains its own queue.
+- **Redis** (`REDIS_URL` set): `publish` sends JSON to the `rmt:events` channel; a listener task in every replica
+  delivers what it receives to local subscribers and reconnects every 2 s after an error. If a publish to Redis fails,
+  the event is delivered locally so that replica's viewers still see it.
+
+---
+
+## 3. Data Layer
+
+RMT keeps its configuration (servers, routing rules, users, API keys, gateway settings) and its request log in one
+relational database, accessed only through SQLAlchemy 2.0's async engine. Everything else that changes per request
+(queues, in-flight requests, rate-limit windows) is deliberately kept in memory, see [3.8](#38-why-the-sqlite-deployment-is-single-replica).
+
+### 3.1 Supported engines
+
+| Engine | Driver (pinned in `pyproject.toml`) | Chosen by | Typical deployment |
+|---|---|---|---|
+| **SQLite** (default) | `aiosqlite` | nothing to configure: `$RMT_DATA_DIR/rmt.db` | single host, Docker Compose, homelab |
+| **PostgreSQL** | `asyncpg` | `DATABASE_URL=postgresql+asyncpg://…` or the setup wizard | Kubernetes, several replicas |
+| **MySQL / MariaDB** | `aiomysql` | `DATABASE_URL=mysql+aiomysql://…` or the setup wizard | existing MySQL estates |
+
+`db/urls.normalize_database_url` accepts the usual synchronous or alias schemes (`postgres://`,
+`postgresql+psycopg2://`, `mysql://`, `mariadb://`, `sqlite://` …) and rewrites them to the async driver RMT ships.
+Precedence: `DATABASE_URL` from the environment (which also hides the wizard's database step) → the wizard's
+encrypted choice in `db_config.json` → the default SQLite file.
+
+### 3.2 The SQLite implementation
+
+`db/session.Database` configures every SQLite connection the same way:
+
+| Setting | Value | Why |
+|---|---|---|
+| URL | `sqlite+aiosqlite:///$RMT_DATA_DIR/rmt.db` | one file in the data directory (the container's `/data` volume) |
+| `PRAGMA journal_mode` | `WAL` | readers (dashboards, the request log page) never block the writer that records requests |
+| `PRAGMA synchronous` | `NORMAL` | the usual pairing with WAL: durable at checkpoints, far fewer fsyncs per request log row |
+| `PRAGMA foreign_keys` | `ON` | SQLite does not enforce foreign keys unless asked |
+| `connect_args.timeout` | `30` seconds | a writer waits for the lock instead of failing at once with `database is locked` |
+| `check_same_thread` | `False` | `aiosqlite` runs each connection on its own worker thread |
+| `pool_pre_ping` | `True` | stale connections are replaced transparently (all engines) |
+
+WAL mode adds two companion files next to the database, `rmt.db-wal` and `rmt.db-shm`. They are part of the
+database: copy all three or use an online backup ([3.10](#310-backup-and-restore)). The repository's `.gitignore`
+excludes every SQLite file and companion at any depth (`*.db`, `*.db-wal`, `*.db-shm`, …) because they contain user
+accounts and password hashes.
+
+### 3.3 Schema management
+
+Schema changes are **additive only** (RMT is at V1, see [CONTRIBUTING.md](../CONTRIBUTING.md)), and they reach
+existing databases two ways:
+
+1. **At startup**, `Database.init_schema` runs `Base.metadata.create_all` (creates missing tables) and then
+   `schema_sync.sync_schema`, a sequence of idempotent `apply_NNNN(conn)` steps (`apply_0005` … `apply_0012`) that add
+   missing columns and flip defaults. A database created by any older RMT version is brought up to date without
+   Alembic.
+2. **With Alembic** (`backend/alembic/versions/0001` … `0012`), for operators who manage migrations explicitly:
+   `uv run alembic upgrade head`. Each revision calls the same `apply_NNNN` step, so both paths produce the same schema.
+
+Retired columns stay in place and are stored empty (for example `model_routes.balanced_models`, retired by
+revision 0008): dropping a column would break a rollback to an older RMT.
+
+### 3.4 Data model
+
+| Table (`app/db/models.py`) | Holds | Notes |
+|---|---|---|
+| `users` | accounts, role (admin / user), feature permissions, allowed servers and models, quotas | passwords as Argon2 hashes |
+| `api_keys` | client keys: owner, ACL, limits (rpm, rpd, tokens per day / month, max uses), expiry, last and recent client IPs | only the SHA-256 of the key and an 8-character display prefix are stored |
+| `backend_servers` | upstream servers: provider type, base URL, encrypted upstream API key, health status and latency, discovered models, Wake-on-LAN settings, `max_concurrent_requests` | upstream keys are Fernet-encrypted |
+| `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace | `*` is the catch-all rule |
+| `model_route_race_targets` | members of race, group and load-balancer rules | unique per (`route_id`, `backend_id`) |
+| `gateway_settings` | one row: API access mode, model emulation, chat-content logging, endpoint alias slug, Smart Auto-Routing, kiosk options, topology lane cap | mirrored in memory by `GatewayRuntime` |
+| `request_logs` | one row per request: requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP | prompt and response text only when *Log chat prompts & responses* is on |
+
+### 3.5 The data directory
+
+`RMT_DATA_DIR` (default `/data`; `./.data` in the root `.env.example` for source checkouts) must be writable by the
+RMT process. It holds everything that is not in an external database:
+
+| Path | Created | Mode | Contents |
+|---|---|---|---|
+| `rmt.db`, `rmt.db-wal`, `rmt.db-shm` | first start with SQLite | default | the SQLite database |
+| `.secret_key` | first start, unless `RMT_SECRET_KEY` is set | `0600` | the application secret (JWT signing, Fernet key derivation) |
+| `certs/cert.pem`, `certs/key.pem` | first start with TLS (unless `TLS_CERT_DIR` points elsewhere) | default | the self-signed certificate and its private key |
+| `db_config.json` | when the setup wizard picks PostgreSQL / MySQL | `0600` | `database_url_encrypted` (Fernet) plus engine, host, port, database and user in clear for display |
+
+In the container the directory is the `VOLUME ["/data"]`, owned by the unprivileged `rmt` user. The Kubernetes
+Deployment mounts an `emptyDir` there: with PostgreSQL and `RMT_SECRET_KEY` coming from the Secret, nothing durable
+lives in it.
+
+### 3.6 Path-traversal protections
+
+Two places turn user-influenced input into a filesystem path. Both resolve the path first (`Path.resolve()` follows
+`..` and symbolic links) and then require **strict containment** in a fixed root:
+
+**1. The setup wizard's SQLite URL** (`db/urls.ensure_sqlite_inside`, called by `api/auth._database_url_for`)
+
+The first-run wizard is reachable **before any account exists**, that is, without authentication. Without a guard,
+anyone who reached a fresh instance first could point the SQLite engine at an arbitrary file the process can write.
+The guard refuses:
+
+| Input | Result |
+|---|---|
+| `sqlite+aiosqlite:////etc/passwd`, `sqlite:///../../elsewhere.db` | `422`: the file must be inside the data directory |
+| `sqlite://` (no file), `sqlite:///:memory:` | `422`: an in-memory database would lose everything on restart |
+| `sqlite:///file:x.db?mode=rwc&uri=true`, any `file:` name or `uri` query flag | `422`: SQLite URI filenames could re-open arbitrary paths |
+| a path inside `RMT_DATA_DIR` | accepted |
+
+The check is `root in target.parents` with both sides resolved, so a symbolic link inside the data directory that
+points elsewhere is refused as well, and the data directory itself is not a valid database file.
+
+**2. The SPA fallback** (`services/bootstrap.mount_frontend`)
+
+Every non-API path returns `index.html` unless it names a real file of the built UI:
+
+```python
+candidate = (dist / full_path).resolve()
+if candidate.is_file() and dist in candidate.parents:
+    return FileResponse(candidate)
+return FileResponse(index, headers={"Cache-Control": "no-cache"})
+```
+
+`GET /..%2F..%2Fetc%2Fpasswd` and friends resolve outside `dist` and get `index.html`. Paths under the reserved prefixes
+(`/api`, `/v1`, `/metrics`, `/healthz`, `/readyz`, `/openapi.json`) never fall through to the UI: they answer with a
+JSON `404`, so an API typo is never mistaken for a page.
+
+Other paths (`RMT_DATA_DIR`, `TLS_CERT_DIR`, `FRONTEND_DIST`) come only from the operator's environment, never from a
+request. `backend/tests/test_security_hardening.py` guards these rules.
+
+### 3.7 Secrets at rest
+
+| Secret | Stored as | Where |
+|---|---|---|
+| User and admin passwords | Argon2 hash (`argon2-cffi`) | `users.password_hash` |
+| Kiosk passcode (10 digits) | Argon2 hash; the plain passcode is shown once | `gateway_settings` |
+| Client API keys (`rmt-sk-` + 40 random characters) | SHA-256 hex digest plus an 8-character display prefix | `api_keys` |
+| Upstream provider API keys | Fernet ciphertext; key derived from the application secret with HKDF-SHA256 | `backend_servers` |
+| Database URL chosen in the wizard | Fernet ciphertext | `db_config.json` |
+| Session tokens | not stored: HS256 JWTs signed with the application secret, carried in an HttpOnly cookie | browser |
+
+**Rotating `RMT_SECRET_KEY`** signs everyone out (old JWTs no longer verify) **and makes every stored upstream API key
+and `db_config.json` undecryptable** (`unable to decrypt stored secret (RMT_SECRET_KEY changed?)`). Plan a rotation as
+"rotate, then re-enter upstream keys and re-run the database step", and back the secret up with the database.
+
+### 3.8 Why the SQLite deployment is single-replica
+
+The default deployment (Docker Compose, one container, SQLite in a volume) runs **exactly one RMT process**, and that
+is a design decision, not an omission:
+
+1. **SQLite is a local file with a single-writer lock.** Several processes on one host can share it, but WAL mode
+   coordinates them through the shared-memory file `rmt.db-shm`, which only works for processes on the **same host**.
+2. **Network filesystems break SQLite's locking.** Putting `rmt.db` on NFS, SMB or a network-backed persistent volume
+   so that pods on different nodes can open it risks silent corruption, because POSIX advisory locks are unreliable
+   there. SQLite's own documentation warns against it.
+3. **Per-request state is in memory, per process.** Even with a shared database, several processes would each have
+   their own copy of:
+
+   | In-memory state | Effect with N processes |
+   |---|---|
+   | `BackendLoad` (concurrency slots, the gateway queue, TTFT averages) | each process admits up to the limit: N × `max_concurrent_requests` upstream |
+   | `ApiKeyRateLimiter` (per-key and per-user requests per minute) | each process counts its own minute: up to N × the rpm limit |
+   | `LoginRateLimiter` (login and kiosk failures per IP) | N × the allowed failures per minute |
+   | `InFlightRequests` (late-joiner snapshots, heartbeat ids) | a topology sees only the in-flight requests of the process it is connected to |
+   | `HardwareMonitor` | each process reports its own host |
+   | `HealthWorker` | every process probes every server: N × the probe traffic |
+   | `InMemoryEventBus` | without Redis, viewers only see the traffic of their own process |
+
+Requests per day and token quotas are SQL aggregates over `request_logs`, so they stay exact with any number of
+processes.
+
+**Operational rule:** with SQLite, run one replica. In Kubernetes that means `replicas: 1`, a `ReadWriteOnce`
+PersistentVolumeClaim for `/data` instead of the `emptyDir`, and `strategy: Recreate` so the old pod releases the file
+before the new one opens it.
+
+### 3.9 Running several replicas
+
+The shipped Kustomize base (`deploy/k8s`) runs **two** stateless replicas, which is supported with:
+
+| Requirement | Why | Shipped in |
+|---|---|---|
+| PostgreSQL (or MySQL) via `DATABASE_URL` | every replica sees the same servers, rules, users and keys | `secret.yaml` |
+| `REDIS_URL` | events fan out to every replica's WebSockets, so any topology shows all traffic | `secret.yaml` |
+| A fixed `RMT_SECRET_KEY` | **required**: with an `emptyDir` each pod would otherwise generate its own secret, so a session cookie from one pod is rejected by the other and upstream keys encrypted by one pod cannot be decrypted by the other | `secret.yaml` |
+| Readiness on `/readyz` | a pod that cannot reach the database receives no traffic | `deployment.yaml` |
+
+Keep the per-process caveats of [3.8](#38-why-the-sqlite-deployment-is-single-replica) in mind: divide
+`max_concurrent_requests` and rpm limits by the replica count (or route capacity-limited servers through one replica),
+and expect each replica to probe every server.
+
+### 3.10 Backup and restore
+
+**SQLite, online** (consistent while RMT is running, uses SQLite's backup API from Python's standard library):
+
+```bash
+docker exec rmt python -c "import sqlite3; src = sqlite3.connect('/data/rmt.db'); dst = sqlite3.connect('/data/rmt-backup.db'); src.backup(dst); dst.close(); src.close()"
+docker cp rmt:/data/rmt-backup.db ./rmt-backup.db
+docker cp rmt:/data/.secret_key ./rmt-secret_key   # without it, stored upstream API keys cannot be decrypted
+```
+
+**SQLite, offline:** stop the container (`docker compose -f deploy/docker-compose.yml stop`) and copy `rmt.db`, plus
+`rmt.db-wal` / `rmt.db-shm` if present, `.secret_key` and `db_config.json` from the `rmt_data` volume.
+
+**Restore:** stop RMT, put `rmt.db` (remove stale `-wal` / `-shm` files) and the matching `.secret_key` back into the
+data directory, start RMT. `schema_sync` upgrades an older backup on start.
+
+**PostgreSQL / MySQL:** use the engine's own tools (`pg_dump`, `mysqldump`) and back up `RMT_SECRET_KEY` with them.
+
+---
+
+## 4. Security & Privacy
+
+RMT is built for isolated homelabs and air-gapped VLANs: it has to keep working with no internet access at all, it
+must never send anything anywhere the operator did not point it, and it sits in front of machines that hold private
+prompts. This section documents how the code enforces that.
+
+### 4.1 Security posture at a glance
+
+| Property | Default | Enforced by |
+|---|---|---|
+| No outbound traffic except configured backends | always | code review rule + `test_offline_assets.py`, `src/test/offline-assets.test.ts` |
+| No telemetry, analytics, crash reporting or update checks | always | no such dependency exists; [CONTRIBUTING.md](../CONTRIBUTING.md) forbids adding one |
+| Web UI and API docs fully self-hosted | always | Vite bundle; vendored Swagger UI |
+| Admin surface separated from inference | inference port serves `/v1` only; `/v1` off on the admin port | `InferenceApp`, `EndpointAliasMiddleware` |
+| Prompts and responses not stored | *Log chat prompts & responses* **off** | `GatewaySettings.log_chat_content` |
+| Forged client IPs ignored | trust only `127.0.0.1,::1` | `ProxyHeadersMiddleware` + `FORWARDED_ALLOW_IPS` |
+| Passwords and passcodes | Argon2 | `core/security.py` |
+| Sessions | HttpOnly, `SameSite=Strict`, `Secure` with TLS | `api/auth.set_session_cookie` |
+| Admin UI over TLS | self-signed RSA-4096 certificate on first start | `core/tls.py` |
+| Kiosk wall display | **off**; 10-digit passcode; read-only token | `api/kiosk.py` |
+| Supply chain | exact pins, hashed lockfiles, digest-pinned images, SHA-pinned actions | `uv.lock`, `package-lock.json`, `deploy/Dockerfile`, CI |
+
+Two defaults favour friction-free single-user setups and **should be revisited before exposing the inference port
+beyond a trusted network**: *Require API keys for /v1 requests* is **off**, and the admin certificate is self-signed.
+
+### 4.2 Offline-first and air-gapped operation
+
+**Outbound traffic inventory.** At runtime RMT opens connections only to:
+
+| Destination | When | Configured by |
+|---|---|---|
+| Each `BackendServer` base URL | proxying, health probes, model discovery | an admin, per server |
+| `https://api.anthropic.com`, `https://generativelanguage.googleapis.com`, `https://api.openai.com` (`proxy_stream.DEFAULT_CLOUD_BASES`) | **only** for an Anthropic, Gemini or OpenAI backend an admin added with an empty base URL | an admin, per server |
+| UDP broadcast (default `255.255.255.255:9`) | Wake-on-LAN magic packets | an admin, per server |
+| A backend's webhook relay URL | Wake-on-LAN through a relay | an admin, per server |
+| A backend host, bare TCP connect | Wake-on-LAN probes; MAC detection on save (`detect_mac`, which then reads `/proc/net/arp`) | an admin, per server |
+| `DATABASE_URL` | PostgreSQL / MySQL | operator environment or setup wizard |
+| `REDIS_URL` | multi-replica event fan-out | operator environment |
+
+Nothing else: no update checks, no crash reporting, no analytics, no remote configuration, no font or script CDNs.
+`tls.detect_local_ip` (used to put the LAN address into the self-signed certificate) calls `connect()` on a UDP
+socket, which selects a route but **sends no packet**.
+
+**The browser side is self-contained too.** Every font, icon, script and stylesheet ships in the Vite bundle: font
+stacks in `tailwind.config.js` name locally installed fonts with system fallbacks, icons are `lucide-react`
+components, React Flow runs with `proOptions={{ hideAttribution: true }}` (no outbound attribution link), and `fetch`
+and the WebSocket only talk to the page's own origin. `frontend/src/test/offline-assets.test.ts` fails on any remote
+host in `index.html`, `src/index.css` or `tailwind.config.js`.
+
+**Installing on an air-gapped network.** Building the image needs the internet (base images, npm registry, PyPI);
+running it does not:
+
+```bash
+# on a connected machine
+docker build -f deploy/Dockerfile -t rmt:latest .
+docker save rmt:latest | gzip > rmt-image.tar.gz
+
+# copy rmt-image.tar.gz and the repository's deploy/ folder across, then on the isolated host
+docker load < rmt-image.tar.gz
+docker compose -f deploy/docker-compose.yml up -d --no-build
+```
+
+On an air-gapped Kubernetes cluster, push the image to the internal registry (pinned by digest) and replace the
+sample Ingress's `cert-manager.io/cluster-issuer: letsencrypt-prod` annotation with an issuer for your internal CA:
+Let's Encrypt cannot reach an isolated cluster.
+
+### 4.3 Vendored Swagger UI
+
+FastAPI's built-in documentation page (`docs_url`) loads its JavaScript and CSS from `cdn.jsdelivr.net` and its favicon
+from `fastapi.tiangolo.com`; on an isolated network it renders blank, and on a connected one it tells a third party
+that someone opened your API docs. RMT therefore:
+
+- creates the app with `docs_url=None` and `redoc_url=None` (ReDoc has no bundled copy, so it is off entirely);
+- serves its own page at **`/api/docs`** (`main._mount_api_docs`) with `swagger-ui-bundle.js`, `swagger-ui.css` and
+  `favicon-32x32.png` from `backend/app/vendor/swagger-ui/`, mounted at `/api/docs/static/`;
+- sets Swagger UI's `validatorUrl` to `"none"`, so the spec URL is never sent to `validator.swagger.io`;
+- keeps FastAPI's OAuth2 redirect route, also self-hosted.
+
+The vendored files are **byte-identical** to `swagger-ui-dist@5.34.1` from npm (Apache-2.0; `LICENSE`, `NOTICE` and
+the bundle's licence file ship alongside), and the tarball's `sha512` integrity is recorded in
+`backend/app/vendor/swagger-ui/README.md` together with the update procedure. `backend/tests/test_offline_assets.py`
+fails if the page references anything outside the app. The docs are reachable on the admin port only.
+
+### 4.4 Network segmentation: the dual-port contract
+
+| | Admin listener (`PORT`, 8443) | Inference listener (`API_PORT`, 8000) |
+|---|---|---|
+| Intended audience | administrators, on a management network | every client that calls models, on the LAN |
+| Web UI, `/api/*`, WebSockets, `/metrics`, `/api/docs` | yes | **404** (WebSockets closed with code 1008) |
+| `/v1/*`, `/api/<slug>/v1/*` | only with *Allow /v1 on the admin port*, or when no inference listener exists | yes |
+| `/healthz` | yes | yes |
+
+The rule "anything that is not inference must stay unreachable on the inference port" is a project invariant
+(AGENT.md §5.4) and is covered by `backend/tests/test_dual_port.py`; the Docker CI workflow re-checks it against the
+built image. Expose `8000` to clients and keep `8443` on a management network or behind an authenticating proxy.
+
+### 4.5 Client identity and X-Forwarded-For spoofing
+
+RMT uses the client's IP address for security decisions: the login and kiosk brute-force limits are keyed on it
+(`auth.client_ip`), and it is stored in request logs and on API keys (`ApiKey.last_ip`, `recent_ips`). A client that
+could choose its own IP could reset its brute-force bucket with every attempt, or plant a false address in the logs.
+
+**The attack.** `X-Forwarded-For` is an ordinary request header, so anyone can send:
+
+```http
+POST /api/auth/login HTTP/1.1
+X-Forwarded-For: 203.0.113.77
+```
+
+An application that reads that header directly believes it, and a fresh value per request means a fresh rate-limit
+bucket per guess.
+
+**The defence.**
+
+1. Uvicorn runs with `proxy_headers=False` on both listeners, so the server itself never rewrites the client address.
+2. `create_app()` adds Uvicorn's `ProxyHeadersMiddleware` **last**, which makes it the **outermost** layer of the app
+   on both listeners, with `trusted_hosts = FORWARDED_ALLOW_IPS` (default `127.0.0.1,::1`).
+3. The middleware applies `X-Forwarded-For` / `X-Forwarded-Proto` **only when the TCP peer is trusted**. It then
+   walks the header from the right and takes the **right-most address that is not itself a trusted proxy**: entries
+   a client prepended to the left are never reached.
+4. Application code never reads the header by hand. `auth.client_ip` and `v1_proxy.client_ip_of` both use
+   `request.client`, the address the middleware settled on.
+
+| Peer | `X-Forwarded-For` sent | `request.client.host` |
+|---|---|---|
+| `192.168.1.50` (direct client) | `203.0.113.77` (forged) | `192.168.1.50`: the header is ignored |
+| `127.0.0.1` (nginx on the same host) | `192.168.1.50` (added by nginx) | `192.168.1.50` |
+| `127.0.0.1` (nginx) | `203.0.113.77, 192.168.1.50` (forged entry + nginx's) | `192.168.1.50`: the right-most untrusted hop |
+
+**Configuring it.** Behind a reverse proxy on another host, add that proxy's address (IPs or CIDRs) to
+`FORWARDED_ALLOW_IPS`, for example `127.0.0.1,::1,192.168.1.10`, and make the proxy append the real peer
+(`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` in nginx). The Kubernetes ConfigMap sets `*` because
+the pods are reachable only through the ClusterIP Service and ingress-nginx; narrow it to the ingress controller's pod
+CIDR when other workloads share the cluster, and **never keep `*` once a Service exposes the pods directly**
+(LoadBalancer, NodePort): any client could then forge its address.
+
+### 4.6 Authentication, sessions and API keys
+
+- **Accounts.** Passwords are hashed with Argon2 (`argon2-cffi`'s `PasswordHasher`, Argon2id). The first account is
+  created in the setup wizard or from `RMT_ADMIN_USER` / `RMT_ADMIN_PASSWORD`.
+- **Brute force.** `LOGIN_MAX_FAILURES_PER_MINUTE` (5) failed logins per client IP in a sliding one-minute window; the
+  kiosk passcode endpoint has its own limiter with the same budget.
+- **Sessions.** An HS256 JWT signed with the application secret, expiring after `JWT_EXPIRE_MINUTES` (720), in a cookie
+  that is `HttpOnly`, `SameSite=Strict`, `Path=/` and `Secure` whenever TLS is on (`COOKIE_SECURE` overrides it for TLS
+  terminated at a proxy). `SameSite=Strict` keeps the cookie off cross-site requests, which is RMT's CSRF defence.
+- **Authorisation.** `require_user`, `require_admin` and `require_permission("can_manage_routes" | "can_manage_backends")`
+  guard the admin API. Standard users see only their own keys, logs and statistics, only their permitted servers,
+  and only their own traffic on the topology socket (`ws.event_visible`).
+- **API keys.** `rmt-sk-` followed by 40 random URL-safe characters; only the SHA-256 digest and an 8-character prefix
+  are stored. Each key can carry an ACL (servers, models), rpm / rpd limits, daily and monthly token quotas, a maximum
+  number of uses and an expiry date, on top of its owner's quotas. *Enabled* pauses a key; deleting it is permanent.
+
+### 4.7 Privacy of prompts and responses
+
+- **Metadata-only logging by default.** A request log row records model names, server, status, timings, token
+  counts, key, user and client IP. Prompt and response text are captured only while an admin has switched on
+  *Log chat prompts & responses* (`log_chat_content`), and never written to the application log.
+- **Kiosk privacy is enforced server-side.** The kiosk receives users only if they are ticked in *Show Specific Users
+  on Kiosk* (new accounts stay hidden), keys are hidden by default, model names can be hidden, and MAC addresses are
+  always removed (`kiosk.KioskPrivacy`), so hiding something never depends on the browser.
+- **Hardware metrics stay local.** CPU and memory readings go only to the gateway's own topology sockets (see
+  [5.2](#52-websocket-endpoints-and-frames)); they are never sent off the machine. "No telemetry" means nothing about
+  RMT or its users leaves your network.
+
+### 4.8 Application security rules
+
+These are project rules (AGENT.md §6.3), guarded by `backend/tests/test_security_hardening.py` and
+`frontend/src/test/redirect.test.tsx`:
+
+| Class | Rule |
+|---|---|
+| SQL injection | ORM expressions or `sa.text()` with bound parameters only; the one f-string (`schema_sync._add_columns`) splices hard-coded table names and SQLAlchemy-compiled DDL |
+| XSS | React escaping only: no `dangerouslySetInnerHTML`, `innerHTML` or `href` / `src` built from user data |
+| Open redirects | post-login redirects go through `lib/utils.safeRedirectPath` (same-origin paths only) |
+| Path traversal | resolve, then require containment ([3.6](#36-path-traversal-protections)) |
+| Information leaks | `FastAPI(debug=False)`; unexpected exceptions are logged with `log.exception` and answered with a generic message, never `str(exc)` or a traceback; upstream messages a user can act on are shown, first line only |
+
+### 4.9 TLS
+
+On first start with `TLS_ENABLED=true` (the default), `core/tls.ensure_self_signed_cert` creates an **RSA-4096**
+certificate valid for **10 years** in `$RMT_DATA_DIR/certs` (or `TLS_CERT_DIR`), with subject alternative names for
+`localhost`, `127.0.0.1`, the host name, its FQDN and the detected LAN address. To use your own certificate, put
+`cert.pem` and `key.pem` into `TLS_CERT_DIR`, or terminate TLS at a reverse proxy and run RMT with
+`TLS_ENABLED=false` and `COOKIE_SECURE=true`. The inference listener speaks plain HTTP unless `API_TLS_ENABLED=true`,
+in which case it uses the same certificate.
+
+### 4.10 Container and Kubernetes hardening
+
+| Control | Docker image (`deploy/Dockerfile`) | Kubernetes (`deploy/k8s/deployment.yaml`) |
+|---|---|---|
+| Non-root | `USER rmt` (system user, no login shell) | `runAsNonRoot: true` |
+| Privilege escalation | n/a | `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]` |
+| Seccomp | runtime default | `seccompProfile: RuntimeDefault` |
+| Filesystem | writable `/data` volume only needed | `readOnlyRootFilesystem: true`; `emptyDir` for `/data` and `/tmp` |
+| Health | `HEALTHCHECK` → `deploy/healthcheck.py` → `/healthz` | `livenessProbe` `/healthz`, `readinessProbe` `/readyz` |
+| Resources | n/a | requests 250m CPU / 384Mi, limits 2 CPU / 1Gi |
+| Image | multi-stage; no build tools in the runtime stage; dependencies from `uv.lock` with `--frozen` | pin your published image by digest |
+
+Docker Compose uses `network_mode: host` so magic packets can reach the LAN. That shares the host's network
+namespace with the container; if you do not need Wake-on-LAN broadcasts, use the commented `ports:` block instead and
+wake servers through webhook relays.
+
+### 4.11 Supply chain
+
+| Ecosystem | Pinning | Verification |
+|---|---|---|
+| Python | every direct dependency `==` in `backend/pyproject.toml`; `uv.lock` pins the full tree with hashes; the image runs `uv sync --frozen` | `pip-audit` against the hashed export (weekly and per pull request) |
+| npm | exact versions in `frontend/package.json` (`.npmrc`: `save-exact=true`); `package-lock.json` committed; installs with `npm ci` | `npm audit` (0 vulnerabilities at V1), `npm audit signatures` |
+| Docker | the `# syntax=` frontend, both `FROM` images and the `COPY --from` uv binaries pinned as `name:tag@sha256:…` | `tests/test_deploy_manifests.py`; the CI pin check |
+| GitHub Actions | every `uses:` pinned to a full commit SHA, release tag in a comment | the CI pin check |
+| Vendored Swagger UI | byte-identical copy of `swagger-ui-dist@5.34.1`, `sha512` recorded | README in `backend/app/vendor/swagger-ui/` |
+
+The CI pipelines that enforce this are described in [DEVELOPMENT.md](DEVELOPMENT.md#9-continuous-integration).
+
+**The build toolchain is pinned as well.** `uv.lock` pins the dependency tree but not the build backend, and uv
+builds this project whenever it installs it (for example during the image's final `uv sync --frozen --no-dev`).
+`backend/pyproject.toml` therefore pins the backend, `[build-system] requires = ["hatchling==1.33.0"]`, and every
+package hatchling needs through `[tool.uv] build-constraint-dependencies` (`packaging`, `pathspec`, `pluggy`,
+`tomlkit`, `trove-classifiers`, each `==`). uv records those constraints in the `[manifest]` section of `uv.lock`, so
+`uv lock --check` fails if the two drift apart. Unlike the locked tree, build packages are pinned by version only,
+not by hash. PyPI never lets a published file be replaced, so the files behind these versions cannot change, although
+a maintainer could still add a new file to an existing version.
+
+### 4.12 Production hardening checklist
+
+| ✅ | Action | Why |
+|---|---|---|
+| ☐ | Turn **Require API keys for /v1 requests** on before the inference port is reachable by anything you do not fully trust | anonymous access is the friction-free default |
+| ☐ | Keep port `8443` on a management network, VPN or behind an authenticating proxy | it serves the admin UI, `/metrics` and the API docs |
+| ☐ | Replace the self-signed certificate (or terminate TLS at a proxy with `COOKIE_SECURE=true`) | browsers warn about self-signed certificates and users learn to click through warnings |
+| ☐ | Set `FORWARDED_ALLOW_IPS` to exactly your reverse proxies | otherwise rate limits and logs see the proxy's address, or trust too much |
+| ☐ | Set a fixed `RMT_SECRET_KEY` from a secret store and back it up | required for several replicas; needed to decrypt stored upstream keys after a restore |
+| ☐ | Give users and API keys the narrowest ACLs and quotas that work | limits the damage of a leaked key |
+| ☐ | Leave *Log chat prompts & responses* off unless you are debugging | prompts often contain private data |
+| ☐ | Restrict `/metrics` (and `STATUS_SUMMARY_PUBLIC=false`) to your monitoring hosts | operational data about your models and users |
+| ☐ | Back up the database and the secret ([3.10](#310-backup-and-restore)) | recovery |
+| ☐ | Watch the weekly **Security Scan** workflow | advisories published after a dependency was locked |
+
+---
+
+## 5. Frontend Scaling
+
+The live topology must stay correct and smooth from a phone-sized browser to a 32:9 ultrawide on a wall, with
+requests appearing, queuing, streaming and finishing many times a second, and with viewers that connect in the
+middle of it all. It is built from three pieces: an event stream from the gateway, a **pure reducer** in the browser
+that turns events into state, and a React Flow canvas with a single **camera** that keeps everything in frame.
+
+### 5.1 Real-time data flow
+
+```mermaid
+flowchart LR
+    ENG["RouterEngine._publish"] --> IF["InFlightRequests<br/>per process"]
+    ENG --> BUS["Event bus<br/>in-memory or Redis"]
+    HWK["HealthWorker / WolService"] --> BUS
+    BUS --> Q1["Subscription queue<br/>max 1000, drop oldest"]
+    BUS --> Q2["Subscription queue"]
+    Q1 --> WS1["/api/ws/events<br/>filtered by event_visible"]
+    Q2 --> WS2["/api/kiosk/topology/stream<br/>filtered by KioskPrivacy"]
+    IF -. SNAPSHOT and HEARTBEAT .-> WS1
+    IF -. SNAPSHOT and HEARTBEAT .-> WS2
+    HWM["HardwareMonitor"] -. HARDWARE every 2 s .-> WS1
+    HWM -. only with kiosk_show_hardware .-> WS2
+    WS1 --> R1["useRealtimeEvents<br/>pure reducer lib/events.ts"]
+    WS2 --> R2["KioskTopology<br/>same reducer"]
+    R1 --> G1["TopologyGraph<br/>dashboard"]
+    R2 --> G2["TopologyGraph<br/>kiosk"]
+```
+
+### 5.2 WebSocket endpoints and frames
+
+| Endpoint | Credential | Who sees what |
+|---|---|---|
+| `/api/ws/events` | session cookie (any signed-in account) | admins see every event; standard users see events tagged with their own `user_id` plus status changes of the servers they may use (`ws.event_visible`) |
+| `/api/kiosk/topology/stream` | kiosk token only | everything, passed through `KioskPrivacy` (users, keys, model names, MAC addresses) |
+
+Neither socket exists on the inference port: `InferenceApp` closes every WebSocket there with code 1008.
+
+| Frame | Sent | Contents |
+|---|---|---|
+| `SNAPSHOT` | on connect, and whenever the client sends the text `snapshot` | servers (status, latency, Wake-on-LAN), `active_connections`, `in_flight` (requests already running), `hardware`, the viewer's identity |
+| engine and health events | as they happen | see [Appendix A](#appendix-a-event-catalogue) |
+| `HEARTBEAT` | at least every 20 s (`HEARTBEAT_SECONDS`), also while other events flow | `active_connections`, `in_flight_ids` |
+| `HARDWARE` | every 2 s (`HARDWARE_SECONDS`); on the kiosk only while *Show Hardware Metrics on Kiosk* is on | CPU %, core count, memory % and bytes of the gateway host |
+
+Every event carries a `type` and a `ts`, and every engine event carries the request's identity tags (`request_id`,
+key, user, `anonymous`), so the UI attributes traffic without another lookup. `HARDWARE` is read **per socket** from
+the local host, never through the event bus: with several replicas each one reports its own machine.
+
+### 5.3 Late joiners, heartbeats and ghost requests
+
+Three mechanisms keep every open screen consistent with the gateway, whenever it connected:
+
+- **Late joiners.** `InFlightRequests` follows every request from `REQUEST_STARTED` to `STREAM_FINISHED` /
+  `REQUEST_COMPLETED` / `REQUEST_FAILED` and keeps its events. A new socket receives them in its `SNAPSHOT`
+  (`in_flight`: `request_id`, `age_ms`, `events`), and `events.replayInFlight` replays them through the reducer, so a
+  screen opened in the middle of a long generation draws it at once with the right elapsed time.
+- **Silent requests.** A request waiting in a busy server's queue publishes nothing. Every `HEARTBEAT` lists the ids
+  still open on the gateway (`in_flight_ids`), and `events.keepAlive` refreshes those entries so the UI never ages
+  them out. The gateway itself only forgets an entry whose end it never saw (a crash) after 600 s of silence
+  (`REQUEST_TTL_SECONDS` / `STREAM_TTL_SECONDS`); a request held at the gateway for a slot is never aged out, and each
+  entry keeps at most 64 events (`MAX_EVENTS_PER_REQUEST`), so a snapshot stays bounded.
+- **Ghosts.** An entry whose end the browser missed (a dropped socket, another replica) is pruned on the client:
+  request-phase entries after `GHOST_MS` (90 s) of silence, streams after 10 minutes. `syncOpenStreams` additionally
+  never shows more streaming entries than the gateway's `active_connections` (entries younger than 5 s excepted).
+
+### 5.4 The browser side: socket lifecycle and the pure reducer
+
+`hooks/useRealtimeEvents.ts` owns one WebSocket per view:
+
+| Situation | Behaviour |
+|---|---|
+| Socket opens | dispatches `connected`; if no `SNAPSHOT` arrives within 1 s (a proxy held it back), it sends `snapshot` |
+| Socket drops | reconnects after 500 ms (`RECONNECT_BASE_MS`), doubling per failure, never later than 5 s (`RECONNECT_MAX_MS`) |
+| Socket closes before it ever opened | calls `onHandshakeFailed`: the browser hides a 403 handshake, so `RealtimeProvider` re-checks `/api/auth/me` and sends an expired session to `/login` instead of retrying forever |
+| A replaced socket still delivers frames | ignored: a late `disconnected` from an old socket would wipe the state the new socket just replayed |
+| Clock | a `tick` every 100 ms (`TICK_MS`) drives elapsed timers and decay; an idle state skips re-renders |
+
+All interpretation happens in `lib/events.ts`, a **pure reducer** with no I/O, timers or DOM access: given the same
+events it always produces the same state, which is why most of the topology's behaviour is unit-tested in jsdom
+(`frontend/src/test/events.test.ts`, `arms.test.ts`, `topology-*.test.tsx`). In-flight requests are keyed by
+`request_id`; they start at `REQUEST_STARTED` (`phase: "request"`), get their servers from `ROUTE_DECISION`, switch
+to `phase: "response"` at `STREAM_STARTED`, and are released in the same step that handles their end. Release is
+immediate and kind-agnostic: every glow on the request's path (stream, race, fallback, wake) goes dark at once unless
+another in-flight request still uses that wire.
+
+### 5.5 Several replicas behind one topology
+
+With `REDIS_URL` set, every replica publishes to and listens on the `rmt:events` channel, so a topology connected to
+any replica shows the traffic of all of them. The parts that stay per replica are listed in
+[3.8](#38-why-the-sqlite-deployment-is-single-replica); for the topology that means the late-joiner snapshot and the
+heartbeat ids cover only the replica the browser is connected to (unlisted entries are therefore never dropped by a
+heartbeat), and hardware meters show that replica's host.
+
+Long-lived connections need a proxy that does not buffer or time them out. The sample Ingress sets
+`proxy-read-timeout` / `proxy-send-timeout` to 3600 s and `proxy-buffering: "off"` for SSE streams and WebSockets;
+apply the same to any reverse proxy in front of RMT.
+
+### 5.6 Rendering at scale
+
+The browser tracks **every** in-flight request (the map itself is never capped), but what it draws is bounded:
+
+| Bound | Default | Configurable |
+|---|---|---|
+| Request lanes drawn per hop (`events.capLanes`), the outermost tag reads `+N more` | 5 (`MAX_LANES_PER_HOP`) | *Max Connection Visuals*, 1–20 (Settings → Kiosk Display Mode), used by dashboard and kiosk |
+| In-flight request lines per server card | 3 (`BACKEND_REQUESTS_SHOWN`), then `+N more` | no |
+| Model chips per server card | 4 (`BACKEND_MODELS_SHOWN`), busy models first, then `+N more` | no |
+| Key chips per user card before collapsing | 3 (`KEYS_COLLAPSED`) | no |
+
+Other rules that keep the canvas cheap and stable:
+
+- **Stable node objects.** React Flow hides a node until it has been measured. Both graphs keep nodes in
+  `useNodesState` and fold each new layout in with `lib/graph.mergeNodes` (keeps `measured`, selection, positions of
+  dragged nodes), so a poll or an event never makes cards flicker or vanish.
+- **Arms are drawn inside the edges.** Each request lane ("arm") is an SVG path with its cable tag drawn on the same
+  curve (`<textPath>`), so there is no HTML overlay to reposition on every frame.
+- **Timers tick at 10 Hz,** with hundredths of a second below 10 s, tenths from 10 s and minutes from 60 s.
+
+### 5.7 Layout engine: from a laptop to a 32:9 ultrawide
+
+The topology has three columns: clients (or the **User & Keys** column), the gateway, and the servers.
+
+| Parameter | Value | Effect |
+|---|---|---|
+| Resting columns (`COL`) | x = 40 / 1440 / 2890 | 1000 px of free space per hop, suits 16:9 to 32:9 walls at rest |
+| Card widths | clients 400 px, gateway 450 px, servers 500 px | "jumbo TV" cards: titles `text-3xl`, stat values `text-4xl` |
+| Column stretch per request beyond the first on a hop (`HOP_STRETCH_PER_LANE`) | 120 px | busy hops widen so parallel arcs stay apart |
+| Maximum stretch per side (`MAX_HOP_STRETCH`) | 1500 px, reached at 14 requests | wide enough to fill a 32:9 canvas, bounded so the graph never runs away |
+| Gateway vertical shift step (`GATEWAY_SHIFT_STEP`) | 20 px | the gateway moves to where columns and arcs are shortest, in steps so a 100 ms tick never jiggles it |
+| Drag threshold (`DRAG_PIN_DISTANCE`) | 8 px | a real drag pins a card; a jittery click does not |
+
+`balanceLayout` computes the stretch and the gateway shift from the arms of the current render; only the outer columns
+move, so each hop widens on its own side, and the camera (below) frames the result instead of cropping it.
+
+### 5.8 Kiosk auto-fit: the camera
+
+`TopologyCanvas` has **one** owner of the viewport, a camera that calls React Flow's
+`fitBounds(frame, { padding, duration, ease })`. Nothing else moves the view: there is no `fitView` prop and no
+`fitView` call, because React Flow's own bounds skip unmeasured nodes and know nothing about the request arcs.
+
+**What is framed.** `layoutFrame` → `frameBounds` computes the exact rectangle from **this render's layout**: every
+card at the larger of its measured and its laid-out size (a card added a moment ago is never framed at height 0),
+server cards at least to `x + BACKEND_CARD_WIDTH`, plus the extents of every arc and cable tag above and below the
+baseline (`armExtents`). Rectangles with a NaN, infinite or negative field are ignored (`isValidRect`).
+
+**Padding and safe zones.** The dashboard uses 18 % padding all round (`FIT_BOUNDS.padding = 0.18`). The kiosk keeps
+18 % at the sides and reserves **screen-pixel safe zones** above and below for its overlays: 130 px at the top (clock,
+toolbar) and 150 px at the bottom (live stats bar), each capped at 20 % of the canvas height (`KIOSK_SAFE_ZONE`,
+`SAFE_ZONE_MAX_SHARE`). Safe zones are padding, not extra graph units, because graph units shrink with the zoom and a
+tall graph on a 720p wall would slide back under the overlays.
+
+**When the camera moves.**
+
+| Trigger | Move |
+|---|---|
+| First fit | instant (`duration: 0`), so the page opens framed |
+| The canvas changed size (window, fullscreen, rotation) | instant, from a `ResizeObserver` created once per mount, only when the size in whole pixels changed |
+| What has to be framed changed (cards added or grown, gateway shift, column stretch, arcs drawn) | animated over 800 ms with an **ease-out cubic** curve (`CAMERA_EASE`), unless a person zoomed, panned or dragged within the last **20 s** (`KIOSK_REFIT_IDLE_MS`) |
+| Kiosk **Auto-Fit to Screen** (on by default) | additionally a forced re-frame every **10 s** (`KIOSK_REFIT_EVERY_MS`), skipped within 20 s of a manual interaction |
+| Dashboard **Fit view** button | forced re-frame; ends any hold |
+
+Engineering details that make it robust:
+
+- **Deduplicated targets.** The camera remembers the last target as the frame in whole pixels plus the canvas size
+  (`frameKey@WIDTHxHEIGHT`). The 100 ms tick rebuilds identical nodes, and restarting the same move every tick would
+  freeze the camera, so an identical target schedules nothing.
+- **One frame later.** Each move runs in a `requestAnimationFrame`, after React Flow's own `ResizeObserver` has stored
+  the canvas size `fitBounds` reads.
+- **Ease-out, not ease-in-out.** React Flow's default curve starts at rest; a move retargeted before it ended crept
+  along at under 1 % per frame and never arrived. Ease-out moves at once.
+- **No re-renders.** All camera state lives in refs; the camera never triggers a React render.
+- **Zoom range** 0.05 (`MIN_ZOOM`) to 2.5 on the kiosk and 2 on the dashboard, so every server always fits.
+
+With Auto-Fit off, the kiosk frames itself on load and on resize only and otherwise keeps the zoom a person chose.
+
+### 5.9 Kiosk security model
+
+| Property | Implementation |
+|---|---|
+| Off by default | `GatewaySettings.kiosk_enabled`; while off, `/kioskTopology` shows a locked screen and the header's TV icon is hidden |
+| Unlock | a 10-digit passcode generated by an admin (`POST /api/admin/gateway/kiosk-passcode` returns it once, only its Argon2 hash is stored); `POST /api/auth/kiosk-login` accepts exactly 10 digits and is rate limited per IP |
+| Token | a JWT of type `kiosk` with an expiry and `pcv` (a hash of the passcode hash): generating a new passcode or switching the kiosk off ends every kiosk session |
+| Least privilege | the kiosk token is accepted only by `app/api/kiosk.py` (`/api/kiosk/topology` and the kiosk stream); `decode_session_token` rejects it everywhere else |
+| Isolation from admin sessions | a request that also carries the admin cookie is treated as locked; an admin login deletes the kiosk cookie and a kiosk login deletes the admin cookie, so a wall display never holds admin rights |
+| Privacy | `KioskPrivacy` filters users, keys, model names and MAC addresses server-side ([4.7](#47-privacy-of-prompts-and-responses)) |
+| Leaving | "Lock / Exit Kiosk" calls `/api/auth/kiosk-logout`; a dropped socket triggers an immediate status re-check |
+
+Display options in Settings → Kiosk Display Mode: **Auto-Fit to Screen** (on), **Show Cable Labels on Kiosk** (off;
+bare wires suit dense walls), **Show Hardware Metrics on Kiosk** (off), *Show Specific Users on Kiosk*, key and model
+visibility, and **Max Connection Visuals**. Controls and the cursor fade out 5 s after the last mouse movement
+(`KIOSK_IDLE_MS`), and the kiosk re-fetches `/api/kiosk/topology` every 15 s next to its live socket.
+
+### 5.10 Running a wall display
+
+- Point a browser in kiosk mode at `https://<rmt-host>:8443/kioskTopology` (for example Chromium's `--kiosk` flag) and
+  enter the passcode once; the kiosk cookie keeps the session until the passcode changes or the kiosk is switched off.
+- Install your CA (or the self-signed certificate) on the display device, or the browser will stop at a warning page
+  after every reboot.
+- Disable screen blanking and power saving on the display device.
+- For a 32:9 ultrawide, leave **Auto-Fit** on and **Show Cable Labels on Kiosk** off: the bounded column stretch fills
+  the width, and bare lanes stay readable at a distance.
+- If the wall shows a "+N more" tag often, raise **Max Connection Visuals**; the counts are always exact either way.
+
+---
+
+## Appendix A: Event catalogue
+
+| Event | Published by | Meaning |
+|---|---|---|
+| `REQUEST_STARTED` | `RouterEngine.handle` | a request was accepted and is being routed (`model`, `routing_mode`, `endpoint`, `stream`) |
+| `REQUEST_QUEUED` | `RouterEngine._queued_event` | the request waits at the gateway for a slot (`backend`, `position`, `active`, `limit`) |
+| `BACKEND_BUSY` | `RouterEngine._busy_event` | a server was skipped because it is at its limit (`active`, `limit`, `overflow_backend`) |
+| `ROUTE_DECISION` | `RouterEngine._attempt` | a slot is owned and the request is being sent (`backend`, `model`, `upstream_model`, `fallback_used`) |
+| `STREAM_STARTED` | `_tracked_stream` | the first chunk is on its way to the client |
+| `STREAM_FINISHED` | `_tracked_stream` | `data: [DONE]` (or the end of the stream) reached the client |
+| `REQUEST_COMPLETED` | `_record` | the request is over and logged: status (`499` = client gone), tokens, duration |
+| `REQUEST_FAILED` | `handle` | routing failed with an error status and message |
+| `FALLBACK` | engine | the request moved to a fallback server or model |
+| `TIMEOUT` | engine | a timeout switch expired; the fallback answers |
+| `RACE_STARTED`, `RACE_WINNER`, `RACE_CANCELLED`, `RACE_FAILED` | engine | race lifecycle |
+| `GROUP_SELECTED` | `_route_group` | a group or load-balancer member was chosen (`balancer: true` for the Load Balancer block) |
+| `WOL_TRIGGERED`, `WAKING` | `WolService`, engine | a wake-up was sent; a server is waking and the request is held |
+| `BACKEND_STATUS`, `BACKEND_LATENCY` | `HealthWorker` | health transitions and probe latency |
+| `MODELS_SYNCED` | `HealthWorker`, admin API | a server's discovered model list changed |
+| `SNAPSHOT`, `HEARTBEAT`, `HARDWARE` | the WebSocket endpoints | see [5.2](#52-websocket-endpoints-and-frames) |
+
+## Appendix B: Operational configuration reference
+
+The complete list with defaults is in [`.env.example`](../.env.example) (source checkouts) and
+[`deploy/.env.example`](../deploy/.env.example) (Docker Compose). The settings that matter most for operations:
+
+| Variable | Default | Section |
+|---|---|---|
+| `RMT_DATA_DIR` | `/data` | [3.5](#35-the-data-directory) |
+| `DATABASE_URL` | SQLite in the data directory | [3.1](#31-supported-engines) |
+| `REDIS_URL` | unset (in-memory bus) | [2.14](#214-event-fan-out-and-back-pressure), [5.5](#55-several-replicas-behind-one-topology) |
+| `RMT_SECRET_KEY` | generated into `.secret_key` | [3.7](#37-secrets-at-rest) |
+| `TLS_ENABLED`, `TLS_CERT_DIR`, `COOKIE_SECURE` | `true`, `$RMT_DATA_DIR/certs`, follows TLS | [4.9](#49-tls) |
+| `PORT`, `API_PORT`, `API_ENABLED`, `API_TLS_ENABLED` | `8443`, `8000`, `true`, `false` | [1.2](#12-process-model-one-event-loop-two-listeners) |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1` | [4.5](#45-client-identity-and-x-forwarded-for-spoofing) |
+| `LOGIN_MAX_FAILURES_PER_MINUTE`, `JWT_EXPIRE_MINUTES` | `5`, `720` | [4.6](#46-authentication-sessions-and-api-keys) |
+| `STATUS_SUMMARY_PUBLIC` | `false` | [1.10](#110-observability-endpoints-and-metrics) |
+| `HEALTH_CHECK_INTERVAL_SECONDS`, `HEALTH_PROBE_TIMEOUT_SECONDS`, `HEALTH_DEGRADED_LATENCY_MS` | `15`, `5`, `2000` | [1.8](#18-health-checks-model-discovery-and-wake-on-lan) |
+| `WOL_POLL_INTERVAL_SECONDS` | `2` | [1.8](#18-health-checks-model-discovery-and-wake-on-lan) |
+| `UPSTREAM_CONNECT_TIMEOUT`, `UPSTREAM_READ_TIMEOUT`, `UPSTREAM_WRITE_TIMEOUT`, `UPSTREAM_POOL_TIMEOUT` | `10`, `300`, `30`, `10` | [1.7](#17-upstream-transport) |
+| `CORS_ORIGINS` | none | [1.3](#13-the-asgi-stack) |
+| `FRONTEND_DIST` | auto (`/app/static` or `frontend/dist`) | [1.9](#19-frontend-architecture) |
+
+## Appendix C: Source map
+
+| Path | Responsibility |
+|---|---|
+| `backend/app/__main__.py` | entrypoint; builds and runs the two Uvicorn servers |
+| `backend/app/main.py` | `create_app()`: lifespan, routers, vendored API docs, middleware order |
+| `backend/app/core/config.py` | `Settings` (environment), data directory, wizard database config |
+| `backend/app/core/security.py` | Argon2, JWT, Fernet (`SecretBox`), API key generation and hashing |
+| `backend/app/core/tls.py` | self-signed certificate generation |
+| `backend/app/db/` | models, async engine (`session.py`), URL handling and SQLite containment (`urls.py`), `schema_sync.py` |
+| `backend/app/api/v1_proxy.py` | `/v1` endpoints, API key authentication, quotas, ACLs, client-disconnect watcher |
+| `backend/app/api/ws.py`, `kiosk.py` | topology WebSockets, kiosk API and privacy filter |
+| `backend/app/api/auth.py` | login, setup wizard, kiosk login, rate limiting |
+| `backend/app/api/admin_*.py` | management API (servers, routes, keys, users, gateway settings) |
+| `backend/app/api/observability.py` | `/metrics`, `/healthz`, `/readyz`, status summary |
+| `backend/app/services/router_engine.py` | routing, fallback, race, groups, timeout switch, stream tracking, request logging |
+| `backend/app/services/backend_load.py` | concurrency slots, the gateway queue, load ranking |
+| `backend/app/services/proxy_stream.py`, `translators.py` | upstream transport and protocol translation |
+| `backend/app/services/health_worker.py`, `wol_service.py`, `model_sync.py` | probes, wake-ups, model discovery |
+| `backend/app/services/event_bus.py`, `in_flight.py`, `hardware.py` | event fan-out, late-joiner state, host metrics |
+| `backend/app/services/ports.py`, `alias.py` | inference-port wrapper, endpoint alias and admin-port guard |
+| `backend/app/services/bootstrap.py` | service wiring, SPA serving |
+| `backend/app/vendor/swagger-ui/` | vendored Swagger UI |
+| `frontend/src/hooks/useRealtimeEvents.ts` | WebSocket lifecycle |
+| `frontend/src/lib/events.ts` | pure real-time reducer, lane capping, arm geometry helpers |
+| `frontend/src/components/TopologyGraph.tsx` | topology layout, camera, cards and arms |
+| `frontend/src/pages/KioskTopology.tsx` | kiosk page, passcode screen, overlays |
+| `frontend/src/components/FlowCanvas.tsx`, `lib/flow.ts` | visual routing builder |
+| `deploy/` | Dockerfile, Compose, Kubernetes manifests, container health check |

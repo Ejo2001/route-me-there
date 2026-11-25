@@ -1,0 +1,142 @@
+# Security scan: static analysis (CodeQL) plus known-vulnerability checks of every locked dependency.
+#
+# Runs on pull requests to main, on main itself and once a week, so an advisory published after a dependency was
+# locked is still noticed. CodeQL uploads and dependency review need GitHub code scanning and the dependency graph:
+# free on public repositories, GitHub Code Security on private ones.
+name: Security Scan
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1" # Mondays 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Keep in step with deploy/Dockerfile (ghcr.io/astral-sh/uv:0.13.8, node:22-alpine).
+  UV_VERSION: "0.13.8"
+  NODE_VERSION: "22"
+  # pip-audit is a CI tool, not an RMT dependency: an exact version, and its own dependencies resolved as of a
+  # fixed day, so the auditor cannot change under us either. Bump both together.
+  PIP_AUDIT_VERSION: "2.10.1"
+  PIP_AUDIT_EXCLUDE_NEWER: "2026-11-11T00:00:00Z"
+
+jobs:
+  codeql:
+    name: CodeQL · ${{ matrix.language }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read # workflow run metadata, needed by CodeQL on private repositories
+      contents: read
+      security-events: write # upload the results to the Security → Code scanning tab
+    strategy:
+      fail-fast: false
+      matrix:
+        # actions = the workflow files themselves (script injection, over-broad permissions, ...)
+        language: [python, javascript-typescript, actions]
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise CodeQL
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none # Python, TypeScript and workflow YAML are analysed from source, nothing is compiled
+          queries: security-extended
+          config: |
+            paths-ignore:
+              - backend/app/vendor/** # swagger-ui-dist, byte-identical to the npm tarball (see its README)
+              - backend/tests/**
+              - frontend/src/test/**
+
+      - name: Analyse
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: /language:${{ matrix.language }}
+
+  dependency-review:
+    name: Dependency review · new dependencies in this pull request
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fail on known-vulnerable dependencies this pull request adds or upgrades to
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        with:
+          fail-on-severity: low
+          show-patched-versions: true
+
+  npm-audit:
+    name: npm audit · frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Known vulnerabilities in package-lock.json
+        # Any advisory, dev dependencies included, fails the job: V1 shipped with 0 (AGENT.md §6.4).
+        run: npm audit --audit-level=low
+
+      - name: Install the locked dependencies (no install scripts)
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Registry signatures and provenance attestations
+        run: npm audit signatures
+
+  pip-audit:
+    name: pip-audit · backend (uv.lock)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv ${{ env.UV_VERSION }}
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          working-directory: backend
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Export the locked dependency tree with hashes
+        # Runtime and dev groups: everything the image and the test suite install.
+        run: uv export --locked --all-groups --no-emit-project --format requirements-txt --output-file "$RUNNER_TEMP/requirements.txt"
+
+      - name: Known vulnerabilities (PyPI and OSV advisories)
+        # --disable-pip + --require-hashes audits exactly the hashed pins of uv.lock without installing anything.
+        run: >-
+          uvx --exclude-newer "$PIP_AUDIT_EXCLUDE_NEWER" --from "pip-audit==$PIP_AUDIT_VERSION"
+          pip-audit --strict --disable-pip --require-hashes --progress-spinner off
+          --requirement "$RUNNER_TEMP/requirements.txt"

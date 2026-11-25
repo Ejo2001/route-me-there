@@ -1,0 +1,166 @@
+# Docker build: proves deploy/Dockerfile still builds, and that the image boots and keeps its dual-port contract.
+#
+# Nothing is pushed anywhere: the image is loaded into the runner's Docker daemon, started with TLS off and probed
+# over plain HTTP. A disabled Docker Hub publish job waits at the bottom of this file.
+name: Docker Build
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main] # fills the BuildKit layer cache that pull requests read from
+    # tags: ["v*.*.*"] # uncomment together with the publish job below
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build & smoke-test the image (linux/amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      IMAGE: rmt:ci
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build deploy/Dockerfile
+        # Every image the Dockerfile pulls is pinned by digest (tests/test_deploy_manifests.py and
+        # dependency-pin-check.yml enforce it); Python and npm dependencies come from their lockfiles, and the
+        # build backend and its dependencies are pinned in backend/pyproject.toml (docs/ARCHITECTURE.md §4.11).
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true # hand the image to the local Docker daemon for the smoke test below
+          tags: ${{ env.IMAGE }}
+          provenance: false # nothing is pushed, so there is nothing to attest
+          cache-from: type=gha,scope=rmt-image
+          cache-to: type=gha,scope=rmt-image,mode=max
+
+      - name: The image runs as a non-root user
+        run: |
+          uid=$(docker run --rm --entrypoint id "$IMAGE" -u)
+          echo "uid=$uid"
+          test "$uid" != "0"
+
+      - name: Smoke-test both listeners
+        run: |
+          set -euo pipefail
+          docker run --detach --name rmt-smoke --env TLS_ENABLED=false \
+            --publish 127.0.0.1:8080:8080 --publish 127.0.0.1:8000:8000 "$IMAGE"
+
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail --output /dev/null http://127.0.0.1:8080/healthz; then break; fi
+            if [ "$attempt" -eq 30 ]; then echo "::error::RMT did not answer /healthz within 60 seconds"; exit 1; fi
+            sleep 2
+          done
+
+          expect() { # expect <status> <url>
+            local code
+            code=$(curl --silent --output /dev/null --write-out '%{http_code}' "$2")
+            echo "GET $2 -> $code"
+            if [ "$code" != "$1" ]; then echo "::error::GET $2 answered $code, expected $1"; exit 1; fi
+          }
+          # admin listener (TLS_ENABLED=false -> port 8080)
+          expect 200 http://127.0.0.1:8080/healthz
+          expect 200 http://127.0.0.1:8080/readyz                  # SQLite in the /data volume answers
+          expect 200 http://127.0.0.1:8080/                        # the web UI is baked into the image
+          expect 200 http://127.0.0.1:8080/api/docs                # vendored Swagger UI, no CDN
+          expect 200 http://127.0.0.1:8080/api/auth/setup-status
+          expect 404 http://127.0.0.1:8080/v1/models               # /v1 stays off the admin port by default
+          # inference listener (API_PORT=8000): /v1 and /healthz only
+          expect 200 http://127.0.0.1:8000/healthz
+          expect 200 http://127.0.0.1:8000/v1/models
+          expect 404 http://127.0.0.1:8000/api/auth/setup-status   # no admin API on the inference port
+          expect 404 http://127.0.0.1:8000/                        # no web UI either
+
+      - name: Container logs
+        if: always()
+        run: |
+          docker logs rmt-smoke 2>&1 || true
+          docker rm --force rmt-smoke >/dev/null 2>&1 || true
+
+      - name: Image size
+        run: docker image ls "$IMAGE"
+
+  # ------------------------------------------------------------------------------------------------------------------
+  # Publish to Docker Hub: a disabled placeholder. To turn it on:
+  #   1. Create a Docker Hub access token with Read & Write scope (Docker Hub → Account settings → Personal access
+  #      tokens).
+  #   2. Add the repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN and the repository variable
+  #      DOCKERHUB_REPOSITORY, e.g. yourname/route-me-there (Settings → Secrets and variables → Actions).
+  #   3. Uncomment `tags: ["v*.*.*"]` under `push:` at the top of this file.
+  #   4. Uncomment the job below. It runs only for pushed version tags, never for pull requests, so the token never
+  #      reaches code from a fork. Add `environment: release` to the job to require a manual approval as well.
+  #   5. Deploy what it pushed by digest (deploy/k8s, compose): <repository>:<tag>@sha256:<digest>, as printed in the
+  #      run summary. dependency-pin-check.yml rejects manifests that reference the image by tag only.
+  #
+  # publish:
+  #   name: Publish the multi-arch image to Docker Hub
+  #   needs: build
+  #   if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  #   runs-on: ubuntu-24.04
+  #   timeout-minutes: 90
+  #   permissions:
+  #     contents: read
+  #   steps:
+  #     - name: Check out the repository
+  #       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  #       with:
+  #         persist-credentials: false
+  #
+  #     - name: Set up QEMU (arm64 builds on an amd64 runner)
+  #       uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+  #
+  #     - name: Set up Docker Buildx
+  #       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+  #
+  #     - name: Log in to Docker Hub
+  #       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+  #       with:
+  #         username: ${{ secrets.DOCKERHUB_USERNAME }}
+  #         password: ${{ secrets.DOCKERHUB_TOKEN }}
+  #
+  #     - name: Image tags and OCI labels
+  #       id: meta
+  #       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+  #       with:
+  #         images: docker.io/${{ vars.DOCKERHUB_REPOSITORY }}
+  #         tags: |
+  #           type=semver,pattern={{version}}
+  #           type=semver,pattern={{major}}.{{minor}}
+  #
+  #     - name: Build and push linux/amd64 + linux/arm64
+  #       id: push
+  #       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+  #       with:
+  #         context: .
+  #         file: deploy/Dockerfile
+  #         platforms: linux/amd64,linux/arm64
+  #         push: true
+  #         tags: ${{ steps.meta.outputs.tags }}
+  #         labels: ${{ steps.meta.outputs.labels }}
+  #         provenance: mode=max
+  #         sbom: true
+  #         cache-from: type=gha,scope=rmt-image
+  #
+  #     - name: Print the digest to deploy
+  #       env:
+  #         REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+  #         DIGEST: ${{ steps.push.outputs.digest }}
+  #         VERSION: ${{ steps.meta.outputs.version }}
+  #       run: echo "Deploy as \`docker.io/$REPOSITORY:$VERSION@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"

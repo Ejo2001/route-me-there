@@ -1,236 +1,277 @@
-![Route_Me_There Topology on a 32:9 Ultrawide](docs/screenshot.png)
+<div align="center">
 
-# Route Me There (RMT)
+# 🛰️ Route Me There
 
-**A privacy-first, self-hosted, OpenAI-compatible gateway for your own LLM servers, with a live topology view built
-for the wall.**
+### One OpenAI-compatible endpoint for every LLM in your homelab.<br/>Private by design, offline by default, gorgeous on the wall.
 
-RMT sits between your OpenAI-compatible clients (Open WebUI, Cline, Continue, the OpenAI SDKs, `curl`) and the
-machines that actually run models: a llama.cpp box in the closet, a vLLM GPU rig that sleeps most of the day, an
-Ollama laptop and, if you want them, Anthropic or Google Gemini in the cloud. Clients see **one** endpoint and ask for
-models by name. RMT finds the right server, wakes it if it is asleep, queues requests when it is full, races several
-servers if you tell it to, and falls back when something is offline.
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![CI Tests](https://github.com/Ejo2001/route-me-there/actions/workflows/ci-tests.yml/badge.svg?branch=main)](https://github.com/Ejo2001/route-me-there/actions/workflows/ci-tests.yml)
+[![Docker Build](https://github.com/Ejo2001/route-me-there/actions/workflows/docker-build.yml/badge.svg?branch=main)](https://github.com/Ejo2001/route-me-there/actions/workflows/docker-build.yml)
+[![Security Scan](https://github.com/Ejo2001/route-me-there/actions/workflows/security-scan.yml/badge.svg?branch=main)](https://github.com/Ejo2001/route-me-there/actions/workflows/security-scan.yml)
+[![Dependency Pin Check](https://github.com/Ejo2001/route-me-there/actions/workflows/dependency-pin-check.yml/badge.svg?branch=main)](https://github.com/Ejo2001/route-me-there/actions/workflows/dependency-pin-check.yml)
 
-- **No LiteLLM, no telemetry, no phone-home.** Every upstream is called with plain `httpx`. The Anthropic, Gemini and
-  native Ollama translators are small, auditable standard-library Python.
-- **Metadata-only logging by default.** Prompts and completions are never stored unless an admin turns that on.
-- **AGPLv3.** Run it at home, run it for a team, run it on Kubernetes.
+![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
+![React 18](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
+![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
+![Telemetry: none](https://img.shields.io/badge/telemetry-none-brightgreen)
+![Offline-first](https://img.shields.io/badge/offline--first-air--gap%20ready-brightgreen)
 
----
+[**Quickstart**](#-quickstart) · [**Features**](#-features) · [**Screenshots**](#-screenshots) · [**Docs**](#-documentation) · [**Contributing**](CONTRIBUTING.md)
 
-## Highlights
+</div>
 
-### Real-time React Flow topology
-A live graph of **clients ➔ gateway ➔ servers**, built on React Flow. Every in-flight request gets its own arc on
-every hop: yellow while it is queued, emerald while the response streams, amber on a fallback. Cable-tag labels show
-the elapsed time and model (`bonsai-2:27b (requested) ➔ gemma4:e4b (gpu-node-1)` when a rule remaps a model). Busy
-columns spread out and the camera re-frames itself to keep everything on screen, from a laptop up to a 32:9
-ultrawide. Users and API keys can be shown as their own cards, and request and token counters update live over a
-WebSocket. The same canvas technology powers the **visual routing builder**: drag in a trigger, servers, races,
-timeout switches, groups and load balancers, wire them together, then test the draft with a real request before
-you save it.
+![Topology Setup](docs/images/topology.png)
 
-### Hardware telemetry (CPU / RAM)
-*Show Hardware Metrics* adds CPU and memory meters for the gateway host to the gateway card. The meters turn amber
-at 70 % and red at 90 %. Readings come from `psutil` on the host itself, are pushed to open topology screens every
-2 seconds, and never leave your network. The kiosk shows them only when an admin enables it.
-
-### Dynamic concurrency queuing (semaphore-based limits)
-Engines such as Ollama slow down badly under heavy parallel batching. Give a server a **Max Concurrent Requests**
-limit and RMT never sends it more than that:
-
-1. Each server gets a FIFO semaphore whose size follows the stored limit.
-2. A request that finds its server full first overflows to a fallback, another group member or another
-   load-balancer member.
-3. With nowhere else to go, it **waits at the gateway**, first come first served. The topology marks it as queued,
-   with its place in line.
-4. Raising or clearing the limit releases waiting requests immediately. A client that hangs up leaves the queue and
-   never reaches the server.
-5. Time spent waiting counts toward a rule's timeout switch, so a slow queue can still fail over.
-
-### Kiosk mode for wall displays
-`/kioskTopology` renders the live topology full screen for a TV or a status wall. It is **off by default** and
-unlocked only with a 10-digit passcode generated by an admin; RMT stores only its Argon2 hash. A kiosk session can
-only read the topology and never sees the admin UI. Privacy switches decide which users, API keys and model names
-appear on screen, and MAC addresses are never shown. Controls and the cursor fade out after 5 seconds of idle, and
-*Auto-Fit to Screen* keeps the whole graph in frame as traffic comes and goes.
-
-### Multimodal-ready
-V1 focuses on **text models**: it routes `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` and
-`/v1/models`. Routing follows the standard OpenAI API (the `model` field, plain OpenAI-compatible HTTP upstreams),
-and image inputs inside chat messages already pass straight through. Dedicated audio and image-generation
-endpoints, such as `/v1/audio/*` for Whisper or `/v1/images/*` for Stable Diffusion behind an OpenAI-compatible
-server, are **not routed in V1 yet**. They follow the same conventions, so they can extend the existing proxy path
-without a redesign.
+<p align="center"><em>The live topology: every request is its own lane, yellow while it waits in line, emerald while it streams.</em></p>
 
 ---
 
-## All features
+## 👋 What is Route Me There?
+
+You have a llama.cpp box in the closet, a vLLM GPU rig that sleeps most of the day, Ollama on a laptop and maybe a
+cloud API key or two. Every app you use wants **one** OpenAI-style URL.
+
+**Route Me There (RMT)** is that URL. It sits between your apps (Open WebUI, Cline, Continue, the OpenAI SDKs,
+`curl`) and your model servers, and for every request it:
+
+1. 🔎 **finds** a server that hosts the requested model, with no configuration needed,
+2. 💤 **wakes** that server with Wake-on-LAN if it is asleep, and holds the request until it is up,
+3. 🚦 **queues** the request at the gateway if the server is already busy, first come first served,
+4. 🏁 **races** several servers against each other, or **falls back** to another one, when you tell it to,
+5. 📺 **shows** all of it, live, on a topology map built for a wall-mounted screen.
+
+```mermaid
+flowchart LR
+    A["💻 Your apps<br/>Open WebUI · Cline · SDKs · curl"] -->|"one URL: :8000/v1"| R{{"🛰️ Route Me There"}}
+    R -->|"model: llama3"| S1["🦙 llama.cpp"]
+    R -->|"wake + wait"| S2["💤 vLLM GPU rig"]
+    R -->|"queue when busy"| S3["🐑 Ollama"]
+    R -.->|"optional"| S4["☁️ Anthropic / Gemini"]
+    R ==>|"live events"| T["📺 Topology & kiosk"]
+```
+
+No LiteLLM, no vendor SDKs, no telemetry, no phone-home: just a small, auditable FastAPI gateway and a React UI,
+licensed under the AGPL-3.0.
+
+---
+
+## ✨ Features
+
+### 🔒 Offline-first security
+
+- 📴 **Works with the internet unplugged.** Built for isolated homelabs and air-gapped VLANs: nothing is downloaded at
+  runtime, and the only outbound connections go to servers *you* configured.
+- 🙈 **Zero telemetry.** No analytics, no crash reporting, no update checks, no phone-home. Ever.
+- 📦 **No CDNs.** Every font, icon and script ships inside the app, and even the Swagger API docs at `/api/docs` are
+  served from a vendored copy instead of a CDN.
+- 🚪 **Two ports, two audiences.** `8000` serves *only* the inference API (`/v1`), so you can expose it to your LAN
+  while the admin UI on `8443` stays private.
+- 🕵️ **Spoof-proof client IPs.** `X-Forwarded-For` is only believed from reverse proxies you list, so nobody can dodge
+  the login rate limit by inventing an address.
+- 🔐 **Sensible secrets.** Argon2 password hashes, HttpOnly `SameSite=Strict` session cookies, hashed API keys,
+  encrypted upstream keys, and a self-signed TLS certificate generated on first start.
+- 🧾 **Metadata-only logs by default.** Prompts and completions are never stored unless an admin switches it on.
+
+### 🚦 Real-time queuing
+
+- 🎚️ **Max Concurrent Requests per server.** Engines like Ollama slow down for everyone when they get too many
+  parallel requests. Set a limit and RMT **never** sends a server more than that.
+- ↪️ **Overflow first.** A busy server's requests go to its fallback, another group member or another load-balancer
+  member when one is free.
+- 🎟️ **Fair waiting line.** With nowhere else to go, a request **waits at the gateway**, first come first served,
+  and the topology shows its place in line.
+- ⚡ **Live limits.** Raise or clear a limit and waiting requests go immediately.
+- 👋 **No ghosts.** A client that hangs up leaves the line and never reaches the server.
+- ⏱️ **Timeouts still work.** Time spent waiting counts toward a rule's timeout switch, so a slow line can fail over.
+
+### 📊 Hardware telemetry (local only)
+
+- 🧠 **CPU and memory meters** for the gateway host on the gateway card: green, amber from 70 %, red from 90 %.
+- 🔄 **Pushed every 2 seconds** to open topology screens over the same WebSocket as the traffic.
+- 🏠 **Never leaves your network.** Readings come from `psutil` on the host and go only to your own screens. (This is
+  the *only* kind of telemetry RMT has: yours, on your wall.)
+- 📈 **Prometheus & Zabbix friendly:** `/metrics`, `/api/v1/status/summary`, plus `/healthz` and `/readyz` probes.
+
+### 🖥️ Ultrawide kiosk mode
+
+- 📺 **`/kioskTopology`** turns any screen into a live status wall, from a 16:9 TV to a **32:9 ultrawide**.
+- 🎥 **Auto-Fit to Screen.** A smart camera keeps every server, request lane and label in frame as traffic comes and
+  goes, and stays clear of the clock and stats overlays.
+- ↔️ **Made for wide walls.** Busy hops stretch the columns outward (up to a fixed cap) so parallel requests stay
+  readable, and the camera frames the whole spread instead of cropping it.
+- 🔢 **Locked by default.** It is off until an admin enables it, and is unlocked with a **10-digit passcode** (stored
+  only as an Argon2 hash). A kiosk session can only *read* the topology and never holds admin rights.
+- 🫥 **Privacy switches.** Choose which users, API keys and model names appear on the wall; MAC addresses never do.
+- 🖱️ **Clean screen.** Controls and the cursor fade out after 5 seconds without mouse movement.
+
+### 🧰 And everything else
 
 | | |
 |---|---|
-| **Smart Auto-Routing** | Every model a server reports on `/v1/models` (or `/api/tags`) is reachable by name with no configuration. Several servers hosting the same model form a pool: servers with free capacity first, then lowest latency, with automatic failover. |
-| **Visual routing & fallback builder** | Incoming Model Request ➔ Route to Server ➔ If Offline / Fails ➔ another server, plus Race, Timeout Switch, Group and Load Balancer blocks. Free 2-D canvas, workspaces, and a plain-English readout of every rule. |
-| **Multi-server race** | Send one request to several servers; the first to finish (or to answer, or to produce a token) wins and the rest are cancelled. |
-| **Energy-saving Wake-on-LAN** | Sleeping servers are probed with a bare TCP connect (never an HTTP request that would reset idle timers), woken with a magic packet or a webhook relay, and the request is held until they are up. |
-| **Dual-port separation** | `8443` serves the HTTPS admin UI and management API. `8000` serves **only** `/v1/*`, `/api/<slug>/v1/*` and `/healthz`; everything else is `404`. Expose `8000` on the LAN and keep `8443` private. |
-| **Multi-user RBAC, ACLs & quotas** | Users with feature permissions, allowed servers and models, and request / token quotas per minute, hour, day, week and month. Users see only their own keys, logs and traffic. |
-| **Fine-grained API keys** | Full access or a custom ACL, max total uses, requests per minute / day, tokens per day / month, expiry dates. Enforced on every `/v1` request (`401` / `403` / `429`). |
-| **Anthropic & Gemini without vendor SDKs** | Native translators turn OpenAI requests into `/v1/messages` and `:generateContent` calls (tools, images and streaming included) and back. Ollama's native API is used automatically for old builds without `/v1`. |
-| **Model name emulation** | A rule that routes `bonsai-2:27b` to `gemma4:e4b` still answers with `"model": "bonsai-2:27b"`, so strict OpenAI clients do not break. `X-RMT-Upstream-Model` always names the model that really answered. |
-| **Observability** | Prometheus `/metrics`, a Zabbix-friendly `/api/v1/status/summary`, Kubernetes `/healthz` and `/readyz`, and a request log with prompt / completion / total tokens. |
+| 🧭 **Smart Auto-Routing** | Every model a server reports on `/v1/models` (or Ollama's `/api/tags`) is reachable by name with zero configuration. Several servers with the same model form a pool: free servers first, then the lowest latency, with automatic failover. |
+| 🧩 **Visual routing builder** | Drag-and-drop canvas: *Incoming Model Request ➔ Route to Server ➔ If Offline / Fails ➔ another server*, plus Race, Timeout Switch, Group and Load Balancer blocks, workspaces, and a Test Request block that sends a real request through your unsaved draft. |
+| 🏁 **Multi-server race** | Send one request to several servers; the first to finish (or to answer, or to produce a token) wins, the rest are cancelled. |
+| 💤 **Energy-saving Wake-on-LAN** | Sleeping servers are checked with a bare TCP connect (never an HTTP request that resets idle timers), woken with a magic packet or a webhook relay, and the request is held until they are up. |
+| 👥 **Multi-user RBAC & quotas** | Users with feature permissions, allowed servers and models, and request / token quotas per minute, hour, day, week and month. Users only see their own keys, logs and traffic. |
+| 🔑 **Fine-grained API keys** | Full access or a custom ACL, max uses, requests per minute / day, tokens per day / month, expiry dates. |
+| 🔁 **Anthropic & Gemini without SDKs** | Small, auditable translators turn OpenAI requests into Anthropic `/v1/messages` and Gemini `:generateContent` calls (tools, images and streaming included). Old Ollama builds without `/v1` use its native API automatically. |
+| 🎭 **Model name emulation** | A rule that routes `bonsai-2:27b` to `gemma4:e4b` still answers with `"model": "bonsai-2:27b"`; `X-RMT-Upstream-Model` names the model that really answered. |
+| 🧮 **Honest token accounting** | Always split into prompt, completion and total; streamed usage is read from OpenAI, Ollama and llama.cpp formats. |
+| ☸️ **Docker & Kubernetes** | A digest-pinned multi-stage image, a zero-config Compose file, and a Kustomize base with PostgreSQL and Redis for several replicas. |
 
 ---
 
-## Quickstart
+## 📸 Screenshots
 
-**Requirements:** [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you) and Node.js 20 or newer.
+<table>
+<tr>
+<td width="50%">
+
+![Backend Example](docs/images/backend.png)
+
+**Backends:** add a server, test the connection, enable Wake-on-LAN and set its concurrency limit. Models are
+discovered automatically.
+
+</td>
+<td width="50%">
+
+![Route Example](docs/images/route.png)
+
+**Model Routes:** wire triggers, servers, races, timeout switches, groups and load balancers on the canvas, then
+test the draft with a real request before saving.
+
+</td>
+</tr>
+</table>
+
+---
+
+## 🚀 Quickstart
+
+### 🐳 Option A: Docker Compose (recommended)
+
+You need Docker with Compose v2. Nothing else: no `.env` file, no environment variables.
 
 ```bash
-git clone https://github.com/<owner>/Route_Me_There.git
-cd Route_Me_There
+git clone https://github.com/Ejo2001/route-me-there.git
+cd route-me-there
+docker compose -f deploy/docker-compose.yml up -d --build
+```
+
+Then open **`https://<your-host>:8443`**. The certificate is self-signed, so your browser will warn once; accept it
+to continue.
+
+<details>
+<summary>🍏 <b>Docker Desktop (macOS / Windows)?</b></summary>
+
+The Compose file uses `network_mode: host` so Wake-on-LAN magic packets can reach your LAN. Docker Desktop does not
+support host networking: in `deploy/docker-compose.yml`, comment out `network_mode: host` and uncomment the `ports:`
+block. Wake-on-LAN then needs a per-server **webhook relay** (a small service on your LAN that sends the packet).
+
+</details>
+
+<details>
+<summary>⚙️ <b>Optional settings</b></summary>
+
+Everything has a working default. To change something (pre-create the admin account, pin the secret, use
+PostgreSQL, trust a reverse proxy), copy [`deploy/.env.example`](deploy/.env.example) to `deploy/.env` and edit it.
+SQLite, the generated secret and the TLS certificate live in the `rmt_data` Docker volume.
+See [`deploy/README.md`](deploy/README.md) for the full reference.
+
+</details>
+
+### 💻 Option B: Run from source
+
+You need [**uv**](https://docs.astral.sh/uv/) (it installs Python 3.12 for you) and **Node.js 22** (20 and 24 work
+too).
+
+```bash
+git clone https://github.com/Ejo2001/route-me-there.git
+cd route-me-there
 
 # 1. Build the web UI (the backend serves frontend/dist)
 cd frontend
-npm install
+npm ci
 npm run build
 cd ..
 
 # 2. Install the backend and start both listeners
 cd backend
-uv sync
-cp ../.env.example .env        # optional: every value has a working default
+uv sync                      # Python 3.12 + exact, hash-checked dependencies from uv.lock
+cp ../.env.example .env      # keeps data in backend/.data (the default /data needs root)
 uv run python -m app
 ```
 
-Open **https://localhost:8443**. The certificate is self-signed, so accept the browser warning. Then walk through
-the **first-run setup wizard**:
+Open **`https://localhost:8443`**. Want hot reload while you hack on it? See the
+[development guide](docs/DEVELOPMENT.md#5-running-rmt-locally).
 
-1. **Database:** SQLite (the default, one file in the data directory), **PostgreSQL** or **MySQL / MariaDB**. The
-   connection is tested before you continue, and the choice is stored encrypted.
-2. **Admin account:** pick a username and password. You are signed in right away.
-3. **Gateway name:** shown on the Unified API Endpoint banner.
+### 🎉 Your first five minutes
 
-Add your first server under **Backends** (use **Test Connection** before saving), then point any OpenAI-compatible
-client at the inference port. No API key is needed out of the box (see [Defaults](#defaults)):
+1. **Run the setup wizard.** On the first visit, pick a database (SQLite is the default and needs nothing; PostgreSQL
+   and MySQL / MariaDB are tested before you continue), create your admin account, and name your gateway.
+2. **Add a server.** Go to **Backends → Add backend**, choose a preset (Ollama, llama.cpp, vLLM, OpenAI-compatible,
+   Anthropic, Gemini …), enter its URL and click **Test Connection**. Its models appear automatically.
+3. **Send a request.** No API key is required out of the box:
 
-```bash
-curl http://localhost:8000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model": "llama3:8b", "messages": [{"role": "user", "content": "Hello"}], "stream": true}'
-```
+   ```bash
+   curl http://localhost:8000/v1/chat/completions \
+     -H "Content-Type: application/json" \
+     -d '{"model": "llama3:8b", "messages": [{"role": "user", "content": "Hello!"}], "stream": true}'
+   ```
 
-### Docker Compose
+4. **Watch it happen** on the **Topology** page: the request travels client ➔ gateway ➔ server and streams back.
+5. **Connect your apps.** Use `http://<your-host>:8000/v1` as the OpenAI base URL. The banner on the Topology page
+   shows the exact URLs with copy-paste snippets.
 
-```bash
-docker compose -f deploy/docker-compose.yml up -d --build
-```
+> 💡 **Most apps insist on an API key.** Create one under **API Keys & Logs** (it starts with `rmt-sk-`) and paste it
+> into the app. A made-up placeholder such as `sk-anything` is rejected with `401`, because every key that *is* sent
+> gets validated, even while keys are optional.
 
-Then open `https://<host>:8443`. SQLite, the generated secret and the TLS certificate live in the `rmt_data` volume.
-Optional overrides go in `deploy/.env` (see [`deploy/.env.example`](deploy/.env.example) and
-[`deploy/README.md`](deploy/README.md)).
+```python
+from openai import OpenAI
 
-### Development mode (hot reload)
-
-```bash
-# terminal 1: backend over plain HTTP on :8080 (+ the inference API on :8000)
-cd backend
-TLS_ENABLED=false uv run python -m app
-
-# terminal 2: Vite dev server on http://localhost:5173, proxying /api and /v1 to :8080
-cd frontend
-npm run dev
-```
-
-### Run the checks
-
-```bash
-cd backend && uv run pytest
-cd frontend && npm test && npx tsc --noEmit && npm run build
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="rmt-sk-...")  # a key from API Keys & Logs
+reply = client.chat.completions.create(model="llama3:8b", messages=[{"role": "user", "content": "Hi!"}])
+print(reply.choices[0].message.content)
 ```
 
 ---
 
-## Configuration
+## ⚙️ Configuration at a glance
 
-No `.env` file is required. [`.env.example`](.env.example) lists every environment variable with its default or a
-dummy example: data directory, `DATABASE_URL`, `REDIS_URL`, `RMT_SECRET_KEY` (signs session JWTs and encrypts stored
-upstream API keys; generated and persisted on first start when blank), admin bootstrap, ports, TLS, trusted reverse proxies
-(`FORWARDED_ALLOW_IPS`), health-check intervals and upstream timeouts. Settings are read from the environment or from
-`.env` in the working directory.
+No configuration file is required. [`.env.example`](.env.example) lists every environment variable with its default:
+data directory, `DATABASE_URL`, `REDIS_URL`, `RMT_SECRET_KEY`, admin bootstrap, ports, TLS, trusted reverse proxies
+(`FORWARDED_ALLOW_IPS`), health-check intervals and upstream timeouts.
 
-### Defaults
-
-| Setting (Settings page) | Default | Meaning |
-|---|---|---|
-| Require API keys for /v1 requests | **OFF** | Friction-free single-user mode: `/v1` answers without an `Authorization` header (keys that are sent are still validated). Turn it ON for multi-user ACLs and quotas, and before exposing the inference port beyond a trusted network. |
-| Allow /v1 on the admin port | **OFF** | Inference is served only on the dedicated port (`:8000`). Without a dedicated listener (`API_PORT=0`) the admin port always serves `/v1`. |
-| Emulate requested model name in API responses | **ON** | Clients see the model name they asked for; `X-RMT-Upstream-Model` carries the real one. |
-| Log chat prompts & responses | **OFF** | Metadata only. |
-| Kiosk mode | **OFF** | `/kioskTopology` shows a locked screen until an admin enables it and generates a passcode. |
-
-### Ports
+### 🔌 Ports
 
 | Port | Listener | Serves |
 |---|---|---|
-| `8443` (`PORT`) | Admin UI + management, HTTPS | Web UI, `/api/*`, WebSockets, `/metrics`, and `/v1` for local testing (can be switched on in **Settings**) |
-| `8000` (`API_PORT`) | Dedicated inference API, HTTP (TLS optional via `API_TLS_ENABLED`) | **Only** `/v1/*`, `/api/<slug>/v1/*` and `/healthz`; everything else answers `404` |
+| `8443` (`PORT`) | Admin UI + management API, HTTPS | Web UI, `/api/*`, WebSockets, `/metrics`, `/api/docs`, and `/v1` only if you allow it in **Settings** |
+| `8000` (`API_PORT`) | Inference API, HTTP (HTTPS with `API_TLS_ENABLED=true`) | **only** `/v1/*`, `/api/<slug>/v1/*` and `/healthz`; everything else is `404` |
 
-With `TLS_ENABLED=false` the admin listener defaults to `8080`. Set `API_PORT=0` to run a single listener.
+With `TLS_ENABLED=false` the admin listener moves to `8080`. Set `API_PORT=0` to run a single listener.
 
----
+### 🎛️ Defaults worth knowing
 
-## Architecture
-
-```mermaid
-flowchart LR
-    subgraph Clients
-        A[Open WebUI / Cline / SDKs / curl]
-    end
-    subgraph RMT["RMT (one process, one FastAPI app)"]
-        direction TB
-        P8000[":8000 inference listener<br/>/v1 only"]
-        P8443[":8443 admin listener<br/>Web UI + /api"]
-        AUTH["authorize_request<br/>API key · expiry · max uses<br/>rate & token quotas · ACLs"]
-        RE["RouterEngine<br/>rule → catch-all → auto-pool<br/>fallback · race · balancer · queue"]
-        TR["proxy_stream + translators<br/>OpenAI passthrough · Anthropic · Gemini · Ollama"]
-        HW["HealthWorker<br/>HTTP probes · sleep-safe TCP probes"]
-        WOL["WolService<br/>magic packet · webhook relay"]
-        BUS["Event bus → WebSocket topology + kiosk"]
-        DB[("SQLite / PostgreSQL / MySQL")]
-    end
-    subgraph Servers
-        S1[llama.cpp]
-        S2[vLLM 💤 WoL]
-        S3[Ollama]
-        S4[Anthropic / Gemini]
-    end
-    A -->|Bearer rmt-sk-…| P8000 --> AUTH --> RE --> TR
-    A -. admin UI .-> P8443
-    RE --> WOL
-    HW --> DB
-    RE --> BUS
-    TR --> S1 & S2 & S3 & S4
-    WOL -. wake .-> S2
-```
-
-**Request resolution order** (`backend/app/services/router_engine.py`):
-
-1. An enabled **rule** whose name equals the requested model (primary + fallback, race, group or load balancer).
-2. Otherwise the **`*` catch-all rule**, if one exists (the requested name is passed through to the server).
-3. Otherwise **Smart Auto-Routing** over every enabled server that reported the model. If none is online but one has
-   Wake-on-LAN, it is woken and the request is held.
-4. Nothing hosts the model ➔ `404 model_not_found`.
-
-**Stack:** FastAPI (async), SQLAlchemy 2.0 async, httpx, Alembic · React 18, Vite, TypeScript, Tailwind CSS,
-React Flow.
+| Setting (Settings page) | Default | Meaning |
+|---|---|---|
+| Require API keys for /v1 requests | **OFF** | Friction-free single-user mode. Turn it **ON** for multi-user ACLs and quotas, and before exposing port `8000` beyond a trusted network. |
+| Allow /v1 on the admin port | **OFF** | Inference is served only on port `8000` (unless there is no dedicated listener). |
+| Emulate requested model name in API responses | **ON** | Clients see the model name they asked for; `X-RMT-Upstream-Model` carries the real one. |
+| Log chat prompts & responses | **OFF** | Metadata only. |
+| Kiosk mode | **OFF** | `/kioskTopology` stays locked until an admin enables it and generates a passcode. |
 
 ---
 
-## Wake-on-LAN setup
+## 🧭 Guides
+
+<details>
+<summary>💤 <b>Wake-on-LAN setup</b></summary>
 
 RMT wakes a sleeping server with a UDP magic packet (this needs Layer-2 access, hence `network_mode: host` in the
-compose file) or an HTTP webhook relay (for Kubernetes or Docker Desktop). On the **server** that should sleep:
+Compose file) or an HTTP webhook relay (for Kubernetes or Docker Desktop). On the **server** that should sleep:
 
 ```bash
 # 1. find the NIC and check WoL support ("Supports Wake-on: ... g")
@@ -251,57 +292,103 @@ LINK
 nmcli connection modify "Wired connection 1" 802-3-ethernet.wake-on-lan magic
 ```
 
-Then turn on **Wake-on-LAN** in **Backends ➔ Edit**. A blank MAC address is detected on save when RMT shares the
+Then turn on **Wake-on-LAN** in **Backends → Edit**. A blank MAC address is detected on save when RMT shares the
 server's LAN; broadcast IP, port, webhook, timeouts and the sleep-safe check interval are under **Advanced**. While a
-WoL server is asleep RMT only opens and closes a TCP connection to it, never an HTTP request, so idle-shutdown timers
-on the server are not reset. If the machine does not wake, enable "Wake on PCI-E / LAN" in the BIOS/UEFI and disable
-deep sleep states that cut power to the NIC.
+WoL server is asleep, RMT only opens and closes a TCP connection to it, never an HTTP request, so idle-shutdown
+timers on the server are not reset. If the machine does not wake, enable "Wake on PCI-E / LAN" in the BIOS/UEFI and
+disable deep sleep states that cut power to the NIC.
 
----
+</details>
 
-## Multi-user mode
+<details>
+<summary>👥 <b>Multi-user mode</b></summary>
 
-- **Settings ➔ API access:** turn *Require API keys for /v1 requests* **ON**.
+- **Settings → API access:** turn *Require API keys for /v1 requests* **ON**.
 - **Users & Access:** create users, tick feature permissions, pick allowed servers and models (or `*`), and set
   quotas. Users sign in with their own password, create their own API keys (if allowed) and see only their own
   statistics, logs and live traffic.
-- **API keys:** each key has its own scope and limits on top of its owner's. Quotas return `429` with `Retry-After`,
-  ACL violations `403`, expired keys `401`. The **Enabled** switch pauses a key; deleting it revokes it permanently
-  (its request logs are kept).
+- **API Keys & Logs:** each key has its own scope and limits on top of its owner's. Quotas return `429` with
+  `Retry-After`, ACL violations `403`, expired keys `401`. The **Enabled** switch pauses a key; deleting it revokes it
+  permanently (its request logs are kept).
 - **Token accounting** is always split into prompt, completion and total tokens. For streamed responses RMT asks the
   server for usage itself and also reads Ollama and llama.cpp counters; servers that report nothing get an estimate
   of about 4 characters per token.
 - **Privacy:** *Log chat prompts & responses* is OFF by default. When ON, prompts and completions appear in an
-  expandable drawer on the Logs tab.
+  expandable drawer on the logs page.
 
----
+</details>
 
-## Kubernetes
+<details>
+<summary>☸️ <b>Kubernetes</b></summary>
 
 `deploy/k8s/` contains a Kustomize base: Namespace, ConfigMap, Secret (`RMT_SECRET_KEY`, admin bootstrap,
-`DATABASE_URL` for PostgreSQL, `REDIS_URL` for multi-replica event fan-out), a 2-replica Deployment with readiness
-and liveness probes, a Service with `http` (admin) and `inference` ports, and an Ingress with separate hosts for the
-admin UI and the inference API.
+`DATABASE_URL` for PostgreSQL, `REDIS_URL` for multi-replica event fan-out), a 2-replica Deployment with readiness and
+liveness probes, a Service with `http` (admin) and `inference` ports, and an Ingress with separate hosts for the admin
+UI and the inference API.
 
 ```bash
-# replace every value in deploy/k8s/secret.yaml and the ingress hosts first
+# replace every value in deploy/k8s/secret.yaml, the image and the ingress hosts first
 kubectl apply -k deploy/k8s
 kubectl -n rmt rollout status deployment/rmt
 ```
 
-Wake-on-LAN magic packets cannot leave a pod network; use the per-backend **webhook relay URL** (a small HTTP service
-on the LAN that sends the packet) instead. Database migrations live in `backend/alembic/`
-(`uv run alembic upgrade head`); an empty database gets its schema on first start, and newer columns are added at
-startup.
+Wake-on-LAN magic packets cannot leave a pod network; use the per-backend **webhook relay URL** instead. Several
+replicas need PostgreSQL, Redis and a fixed `RMT_SECRET_KEY`, and each replica enforces concurrency limits on its own:
+read [Architecture §3.9](docs/ARCHITECTURE.md#39-running-several-replicas) before scaling out.
+
+</details>
+
+<details>
+<summary>🔀 <b>Behind a reverse proxy</b></summary>
+
+Put nginx, Traefik or Caddy in front of the admin port if you want a trusted certificate, then:
+
+- add the proxy's IP to `FORWARDED_ALLOW_IPS` (for example `127.0.0.1,::1,192.168.1.10`) so RMT sees real client
+  addresses, and only from that proxy;
+- run RMT with `TLS_ENABLED=false` and `COOKIE_SECURE=true` if the proxy terminates TLS;
+- disable response buffering and allow long timeouts: streamed answers and the topology WebSocket stay open for a
+  long time.
+
+Details: [Architecture §4.5](docs/ARCHITECTURE.md#45-client-identity-and-x-forwarded-for-spoofing).
+
+</details>
 
 ---
 
-## Contributing
+## 📚 Documentation
 
-Issues and pull requests are welcome. [`AGENT.md`](AGENT.md) maps the codebase and lists the repository
-conventions. Please run the checks above before opening a pull request.
+| Document | What's inside |
+|---|---|
+| 🏗️ [**Architecture deep-dive**](docs/ARCHITECTURE.md) | The ASGI event loop and dual listeners, the FIFO gateway queue, the data layer and why SQLite means one replica, the offline security model, WebSocket topology updates and the kiosk auto-fit camera. |
+| 🛠️ [**Development guide**](docs/DEVELOPMENT.md) | Local setup with uv and npm, running the backend and the Vite dev server, running the test suites, CI. |
+| 🚢 [**Deployment notes**](deploy/README.md) | Docker Compose, Kubernetes and the environment variable reference. |
+| 🤝 [**Contributing**](CONTRIBUTING.md) | Core tenets, the pull request process, dependency rules, licensing of contributions. |
+| 🤖 [**AGENT.md**](AGENT.md) | A dense map of the codebase and the repository rules (written for coding agents, useful for humans). |
 
-## License
+### 🗺️ Scope of V1
 
-Route Me There is released under the **GNU Affero General Public License v3.0**; see [`LICENSE`](LICENSE). If you run
-a modified version as a network service, you must offer its source code to the users of that service.
+V1 routes **text** endpoints: `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` and `/v1/models`. Image inputs
+inside chat messages already pass straight through. Dedicated audio and image-generation endpoints (`/v1/audio/*`,
+`/v1/images/*`) are not routed yet; they follow the same conventions, so they can extend the existing proxy path
+without a redesign.
+
+---
+
+## 🤝 Contributing
+
+Issues and pull requests are welcome! Please read [**CONTRIBUTING.md**](CONTRIBUTING.md) first. Every change keeps
+four promises: **no breaking changes**, **offline-first execution**, **no external CDNs** and **no telemetry**.
+
+Found a security issue? Please report it [privately](https://github.com/Ejo2001/route-me-there/security/advisories/new),
+not in a public issue.
+
+## 📜 License
+
+Route Me There is released under the **GNU Affero General Public License v3.0**; see [`LICENSE`](LICENSE). If you
+run a modified version as a network service, you must offer its source code to the users of that service.
+
+<div align="center">
+
+**Made for homelabs that value their privacy.** 🏠🔒
+
+</div>
