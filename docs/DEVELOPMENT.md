@@ -379,6 +379,12 @@ docker build -f deploy/Dockerfile -t rmt:dev .
 docker run --rm -e TLS_ENABLED=false -p 8080:8080 -p 8000:8000 rmt:dev
 ```
 
+The image builds for `linux/amd64` and `linux/arm64` (a Raspberry Pi 4 / 5 with a 64-bit OS builds it natively with
+the commands above). To build the arm64 image on an amd64 machine, set up QEMU for Buildx (Docker Desktop has it) and
+run `docker buildx build --platform linux/arm64 -f deploy/Dockerfile -t rmt:arm64 --load .`; CI builds and boots both.
+32-bit ARM (`linux/arm/v7`) is not supported: the uv image has no such variant and most locked wheels have no
+32-bit ARM build.
+
 Every image the Dockerfile pulls is pinned by digest (`name:tag@sha256:…`). To move to a newer base image, look up the
 digest of the tag's multi-arch index and replace it:
 
@@ -419,7 +425,7 @@ is pinned to a full commit SHA, and jobs run with read-only repository permissio
 | Workflow | Triggers | Jobs | Run it locally |
 |---|---|---|---|
 | **CI Tests** (`ci-tests.yml`) | pull requests and pushes to `main`, manual | `uv sync --locked` + `uv run pytest`; `npm ci` + `npm test` + `npm run build` | [6.3](#63-the-full-check-before-a-pull-request) |
-| **Docker Build** (`docker-build.yml`) | pull requests and pushes to `main`, manual | builds `deploy/Dockerfile` (linux/amd64, BuildKit cache), checks the image runs as non-root, boots it and probes both listeners, including the dual-port 404s | [7.3](#73-building-and-running-the-docker-image) |
+| **Docker Build** (`docker-build.yml`) | pull requests and pushes to `main`, manual | builds `deploy/Dockerfile` for linux/amd64 and linux/arm64 (arm64 under QEMU; BuildKit cache per architecture), checks each image's platform and that it runs as non-root, boots it and probes both listeners, including the dual-port 404s | [7.3](#73-building-and-running-the-docker-image) |
 | **Security Scan** (`security-scan.yml`) | pull requests and pushes to `main`, **weekly** (Mondays 04:17 UTC), manual | CodeQL (Python, JavaScript/TypeScript, workflow files; `security-extended`), dependency review of new dependencies, `npm audit` + `npm audit signatures`, `pip-audit` over the hashed `uv.lock` export | [7.2](#72-adding-or-upgrading-a-dependency) |
 | **Dependency Pin Check** (`dependency-pin-check.yml`) | pull requests and pushes to `main`, manual | `uv lock --check`, then `.github/scripts/check_pins.py` | [6.3](#63-the-full-check-before-a-pull-request) |
 
@@ -447,7 +453,8 @@ reported without failing the build (run the script with `--strict` to turn warni
 ### Recommended repository settings
 
 - Protect `main` and require the jobs above (`Backend · pytest`, `Frontend · vitest, tsc, vite build`,
-  `Build & smoke-test the image (linux/amd64)`, `Exact pins, image digests & lockfiles`, the CodeQL jobs and
+  `Build & smoke-test the image (linux/amd64)`, `Build & smoke-test the image (linux/arm64)`,
+  `Exact pins, image digests & lockfiles`, the CodeQL jobs and
   `npm audit` / `pip-audit`) before merging.
 - CodeQL result upload and dependency review need **code scanning** and the **dependency graph**: available for free
   on public repositories and with GitHub Code Security on private ones. Until then those two jobs fail; the others

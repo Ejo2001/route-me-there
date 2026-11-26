@@ -156,7 +156,8 @@ test the draft with a real request before saving.
 
 ### 🐳 Option A: Docker Compose (recommended)
 
-You need Docker with Compose v2. Nothing else: no `.env` file, no environment variables.
+You need Docker with Compose v2 on a 64-bit host, x86 or ARM (`linux/amd64`, `linux/arm64`: a Raspberry Pi 4 / 5
+with a 64-bit OS works). Nothing else: no `.env` file, no environment variables.
 
 ```bash
 git clone https://github.com/Ejo2001/route-me-there.git

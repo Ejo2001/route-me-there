@@ -6,7 +6,8 @@
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
-No `.env` file and no environment variables are required. RMT listens on two ports:
+No `.env` file and no environment variables are required. The image builds and runs on `linux/amd64` and
+`linux/arm64` (a Raspberry Pi 4 / 5 with a 64-bit OS; 32-bit ARM is not supported). RMT listens on two ports:
 
 | Port | Purpose |
 |---|---|

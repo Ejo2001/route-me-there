@@ -1,4 +1,5 @@
-# Docker build: proves deploy/Dockerfile still builds, and that the image boots and keeps its dual-port contract.
+# Docker build: proves deploy/Dockerfile still builds for linux/amd64 and linux/arm64, and that each image boots and
+# keeps its dual-port contract.
 #
 # Nothing is pushed anywhere: the image is loaded into the runner's Docker daemon, started with TLS off and probed
 # over plain HTTP. A disabled Docker Hub publish job waits at the bottom of this file.
@@ -21,16 +22,38 @@ concurrency:
 
 jobs:
   build:
-    name: Build & smoke-test the image (linux/amd64)
+    name: Build & smoke-test the image (${{ matrix.platform }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false # a break on one architecture still reports the other
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            timeout: 30
+          # Raspberry Pi 4 / 5 with a 64-bit OS, Apple silicon, AWS Graviton. Built and booted under QEMU on the amd64
+          # runner, so npm ci, the vite build and uv sync run as they do when the image is built on a Pi; a dependency
+          # without an arm64 wheel or binary, or a base image digest without an arm64 variant, fails here.
+          - platform: linux/arm64
+            arch: arm64
+            timeout: 60 # emulated, several times slower
     env:
       IMAGE: rmt:ci
+      PLATFORM: ${{ matrix.platform }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Set up QEMU (${{ matrix.platform }} on the amd64 runner)
+        if: matrix.arch != 'amd64'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          # The action's default is tonistiigi/binfmt:latest, which it runs --privileged: pinned like every other image.
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: ${{ matrix.arch }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -43,29 +66,32 @@ jobs:
         with:
           context: .
           file: deploy/Dockerfile
-          platforms: linux/amd64
+          platforms: ${{ matrix.platform }}
           push: false
-          load: true # hand the image to the local Docker daemon for the smoke test below
+          load: true # hand the image to the local Docker daemon for the smoke test below (arm64 runs under QEMU)
           tags: ${{ env.IMAGE }}
           provenance: false # nothing is pushed, so there is nothing to attest
-          cache-from: type=gha,scope=rmt-image
-          cache-to: type=gha,scope=rmt-image,mode=max
+          cache-from: type=gha,scope=rmt-image-${{ matrix.arch }}
+          cache-to: type=gha,scope=rmt-image-${{ matrix.arch }},mode=max
 
-      - name: The image runs as a non-root user
+      - name: The image is ${{ matrix.platform }} and runs as a non-root user
         run: |
-          uid=$(docker run --rm --entrypoint id "$IMAGE" -u)
-          echo "uid=$uid"
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE")
+          uid=$(docker run --rm --platform "$PLATFORM" --entrypoint id "$IMAGE" -u)
+          echo "platform=$platform uid=$uid"
+          test "$platform" = "$PLATFORM"
           test "$uid" != "0"
 
       - name: Smoke-test both listeners
         run: |
           set -euo pipefail
-          docker run --detach --name rmt-smoke --env TLS_ENABLED=false \
+          docker run --detach --name rmt-smoke --platform "$PLATFORM" --env TLS_ENABLED=false \
             --publish 127.0.0.1:8080:8080 --publish 127.0.0.1:8000:8000 "$IMAGE"
 
-          for attempt in $(seq 1 30); do
+          # 3 minutes: under QEMU the first start (imports, database, secret key) takes far longer than on amd64
+          for attempt in $(seq 1 90); do
             if curl --silent --fail --output /dev/null http://127.0.0.1:8080/healthz; then break; fi
-            if [ "$attempt" -eq 30 ]; then echo "::error::RMT did not answer /healthz within 60 seconds"; exit 1; fi
+            if [ "$attempt" -eq 90 ]; then echo "::error::RMT did not answer /healthz within 180 seconds"; exit 1; fi
             sleep 2
           done
 
@@ -125,6 +151,9 @@ jobs:
   #
   #     - name: Set up QEMU (arm64 builds on an amd64 runner)
   #       uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+  #       with:
+  #         image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+  #         platforms: arm64
   #
   #     - name: Set up Docker Buildx
   #       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -156,7 +185,9 @@ jobs:
   #         labels: ${{ steps.meta.outputs.labels }}
   #         provenance: mode=max
   #         sbom: true
-  #         cache-from: type=gha,scope=rmt-image
+  #         cache-from: |
+  #           type=gha,scope=rmt-image-amd64
+  #           type=gha,scope=rmt-image-arm64
   #
   #     - name: Print the digest to deploy
   #       env:

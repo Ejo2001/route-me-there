@@ -569,6 +569,11 @@ every change, frontend and backend.
      Refresh with `docker buildx imagetools inspect <tag>` (first `Digest:`). `tests/test_deploy_manifests.py` fails on
      an image without a digest (syntax, `FROM`, `COPY --from`, `RUN --mount from=`; build stages excepted) and on a
      remote `ADD` without `--checksum`.
+   - Architectures: the image supports `linux/amd64` and `linux/arm64` (Raspberry Pi 4 / 5, 64-bit OS);
+     `docker-build.yml` builds and boots both (arm64 under QEMU, `tonistiigi/binfmt` pinned by digest). Keep it so: a
+     refreshed digest must be the multi-arch index with an arm64 variant, every runtime Python package in `uv.lock`
+     needs a `manylinux` aarch64 wheel (the slim image has no compiler, so an sdist-only package fails the build),
+     and `package-lock.json` must keep the `linux-arm64` / `linux-arm64-musl` optional binaries of esbuild and Rollup.
    - Frontend: exact versions in `package.json` (no `^` / `~`), `package-lock.json` committed, the image installs with
      `npm ci`. `@testing-library/dom` is listed explicitly: npm 10 crashes (`reading 'edgesOut'`) resolving vitest 4's
      optional peers, so a lockfile refresh may need `npm install --legacy-peer-deps`, after which a plain `npm ci` must
