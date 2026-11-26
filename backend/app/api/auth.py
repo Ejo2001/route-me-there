@@ -20,7 +20,7 @@ from app.api.schemas import (
     UserOut,
 )
 from app.core.config import Settings, save_persisted_db_config
-from app.core.security import create_session_token, hash_password, verify_password
+from app.core.security import create_session_token, hash_password_async, verify_password_async
 from app.db.models import GatewaySettings, User, UserRole, utcnow
 from app.db.session import Database, probe_database
 from app.db.urls import DatabaseUrlError, build_database_url, engine_of, ensure_sqlite_inside, redact_database_url
@@ -30,7 +30,7 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 class LoginRateLimiter:
-    """Sliding-window limiter for failed login attempts per client IP."""
+    """Sliding-window limiter for login attempts per client IP: every attempt counts until a success resets it."""
 
     def __init__(self, max_failures: int, window_seconds: float = 60.0):
         self.max_failures = max_failures
@@ -43,11 +43,16 @@ class LoginRateLimiter:
             bucket.popleft()
         return bucket
 
-    def is_blocked(self, ip: str) -> bool:
-        return len(self._prune(ip, time.monotonic())) >= self.max_failures
-
-    def record_failure(self, ip: str) -> None:
-        self._prune(ip, time.monotonic()).append(time.monotonic())
+    def acquire(self, ip: str) -> bool:
+        """Count one attempt for `ip`, or refuse it (False) once the window is full. Checking and counting are one
+        synchronous step taken before the password is verified, so a burst of concurrent attempts cannot all pass a
+        limit that none of them has been counted against yet."""
+        now = time.monotonic()
+        bucket = self._prune(ip, now)
+        if len(bucket) >= self.max_failures:
+            return False
+        bucket.append(now)
+        return True
 
     def reset(self, ip: str) -> None:
         self._failures.pop(ip, None)
@@ -60,7 +65,7 @@ def client_ip(request: Request) -> str:
 
 def set_session_cookie(response: Response, request: Request, user: User) -> None:
     settings = request.app.state.settings
-    token = create_session_token(request.app.state.secret, user.id, user.username, settings.jwt_expire_minutes)
+    token = create_session_token(request.app.state.secret, user.id, user.username, settings.jwt_expire_minutes, user.session_epoch)
     response.set_cookie(
         key=settings.cookie_name,
         value=token,
@@ -156,7 +161,7 @@ async def setup(body: SetupRequest, request: Request, response: Response, sessio
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The selected database already contains an RMT admin account; log in instead")
 
     async with target_session_factory() as target:
-        user = User(username=body.username, password_hash=hash_password(body.password), role=UserRole.ADMIN, last_login_at=utcnow())
+        user = User(username=body.username, password_hash=await hash_password_async(body.password), role=UserRole.ADMIN, last_login_at=utcnow())
         target.add(user)
         gateway = await target.get(GatewaySettings, 1)
         if gateway is None:
@@ -173,18 +178,16 @@ async def setup(body: SetupRequest, request: Request, response: Response, sessio
 async def login(body: LoginRequest, request: Request, response: Response, session: AsyncSession = Depends(get_db)):
     limiter: LoginRateLimiter = request.app.state.login_limiter
     ip = client_ip(request)
-    if limiter.is_blocked(ip):
+    if not limiter.acquire(ip):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed login attempts. Try again in a minute.",
             headers={"Retry-After": "60"},
         )
     user = (await session.execute(select(User).where(User.username == body.username))).scalar_one_or_none()
-    if user is None or not verify_password(body.password, user.password_hash):
-        limiter.record_failure(ip)
+    if user is None or not await verify_password_async(body.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
     if not user.is_active:
-        limiter.record_failure(ip)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="This account is disabled. Contact admin to request access")
     limiter.reset(ip)
     user.last_login_at = utcnow()
@@ -194,7 +197,13 @@ async def login(body: LoginRequest, request: Request, response: Response, sessio
 
 
 @router.post("/logout", response_model=MessageOut)
-async def logout(request: Request, response: Response):
+async def logout(
+    request: Request, response: Response, user: User | None = Depends(get_current_user), session: AsyncSession = Depends(get_db)
+):
+    """Signs the account out everywhere, so a copy of the session cookie stops working as well."""
+    if user is not None:
+        user.end_sessions()
+        await session.commit()
     settings = request.app.state.settings
     response.delete_cookie(
         key=settings.cookie_name, path="/", httponly=True, secure=settings.effective_cookie_secure, samesite="strict"
@@ -210,14 +219,19 @@ async def me(user: User | None = Depends(get_current_user)):
 
 
 @router.put("/password", response_model=MessageOut)
-async def change_password(body: PasswordChange, user: User = Depends(require_user), session: AsyncSession = Depends(get_db)):
-    """Any logged-in account may change its own password after confirming the current one."""
-    if not verify_password(body.current_password, user.password_hash):
+async def change_password(
+    body: PasswordChange, request: Request, response: Response, user: User = Depends(require_user), session: AsyncSession = Depends(get_db)
+):
+    """Any logged-in account may change its own password after confirming the current one. Every other session of
+    the account ends; this browser gets a fresh cookie and stays signed in."""
+    if not await verify_password_async(body.current_password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect")
     row = await session.get(User, user.id)
     assert row is not None
-    row.password_hash = hash_password(body.new_password)
+    row.password_hash = await hash_password_async(body.new_password)
+    row.end_sessions()
     await session.commit()
+    set_session_cookie(response, request, row)
     return MessageOut(message="Password updated")
 
 

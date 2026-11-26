@@ -14,10 +14,21 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 log = logging.getLogger("rmt.config")
 
 DB_CONFIG_FILENAME = "db_config.json"
+MIN_SECRET_KEY_LENGTH = 32
+MIN_ADMIN_PASSWORD_LENGTH = 8  # the same minimum as every password set through the API
+# The example values of RMT's own templates (.env.example, deploy/k8s): anyone can read them, so RMT refuses to start
+# with one. Matched case-insensitively anywhere in the value ("change-me-to-a-strong-password").
+PLACEHOLDER_MARKERS = ("replace-me", "replace-with", "change-me", "changeme")
+
+
+def is_placeholder(value: str) -> bool:
+    lowered = value.lower()
+    return any(marker in lowered for marker in PLACEHOLDER_MARKERS)
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # hide_input_in_errors: a refused value (a short secret, a DATABASE_URL with its password) never reaches the log.
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True)
 
     # Storage
     rmt_data_dir: Path = Field(default=Path("/data"), alias="RMT_DATA_DIR")
@@ -77,6 +88,27 @@ class Settings(BaseSettings):
         if isinstance(data, dict):
             return {k: v for k, v in data.items() if not (isinstance(v, str) and v.strip() == "")}
         return data
+
+    @field_validator("rmt_secret_key")
+    @classmethod
+    def _strong_secret_key(cls, value: str | None):
+        """It signs every session and derives the key that encrypts stored upstream API keys."""
+        if value is not None and (len(value) < MIN_SECRET_KEY_LENGTH or is_placeholder(value)):
+            raise ValueError(
+                f"RMT_SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} random characters, not a template placeholder. "
+                "Generate one with: openssl rand -base64 48 (or leave it unset on a single instance to have one generated)"
+            )
+        return value
+
+    @field_validator("rmt_admin_password")
+    @classmethod
+    def _strong_admin_password(cls, value: str | None):
+        if value is not None and (len(value) < MIN_ADMIN_PASSWORD_LENGTH or is_placeholder(value)):
+            raise ValueError(
+                f"RMT_ADMIN_PASSWORD must be at least {MIN_ADMIN_PASSWORD_LENGTH} characters, not a template placeholder "
+                "(or leave RMT_ADMIN_USER and RMT_ADMIN_PASSWORD unset to create the admin in the setup wizard)"
+            )
+        return value
 
     @field_validator("cors_origins", mode="before")
     @classmethod

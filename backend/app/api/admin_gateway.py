@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin, require_user
 from app.api.schemas import GatewaySettingsOut, GatewaySettingsUpdate, KioskPasscodeOut
-from app.core.security import hash_password
+from app.core.security import hash_password_async
 from app.db.models import GatewaySettings, utcnow
 from app.db.urls import engine_of
 
@@ -117,7 +117,7 @@ async def generate_kiosk_passcode_endpoint(session: AsyncSession = Depends(get_d
     session unlocked with the previous code ends."""
     row = await get_or_create_gateway_settings(session)
     passcode = generate_kiosk_passcode()
-    row.kiosk_passcode_hash = hash_password(passcode)
+    row.kiosk_passcode_hash = await hash_password_async(passcode)
     row.kiosk_passcode_set_at = utcnow()
     await session.commit()
     return KioskPasscodeOut(passcode=passcode, set_at=row.kiosk_passcode_set_at)

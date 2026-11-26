@@ -135,6 +135,12 @@ def apply_0013(conn: Connection) -> None:
     _add_columns(conn, "backend_servers", [sa.Column("avatar_path", sa.String(length=255), nullable=True)])
 
 
+def apply_0014(conn: Connection) -> None:
+    """Revision 0014: per-user session epoch (logout, password change / reset and deactivation end older sessions).
+    Existing sessions carry no epoch and count as 0, so an upgrade signs nobody out."""
+    _add_columns(conn, "users", [sa.Column("session_epoch", sa.Integer(), nullable=False, server_default="0")])
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -145,3 +151,4 @@ def sync_schema(conn: Connection) -> None:
     apply_0011(conn)
     apply_0012(conn)
     apply_0013(conn)
+    apply_0014(conn)

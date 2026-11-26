@@ -66,16 +66,23 @@ async def test_backend_config(
     request: Request,
     session: AsyncSession = Depends(get_db),
     box: SecretBox = Depends(get_secret_box),
+    user: User = Depends(require_user),
 ):
-    """Probe a server from the Add/Edit modal before saving it: reachability, latency and the models it hosts."""
+    """Probe a server from the Add/Edit modal before saving it: reachability, latency and the models it hosts.
+
+    A blank key reuses the stored key of `backend_id`, a server the caller may use, and only while the address and
+    provider are still the saved ones: a stored key is never sent anywhere its owner did not point it."""
     from app.services.health_worker import probe_backend
     from app.services.proxy_stream import UpstreamError, discover_backend_models
 
     api_key = body.api_key or None
-    if not api_key and body.backend_id is not None:
-        existing = await session.get(BackendServer, body.backend_id)
-        if existing is not None and existing.encrypted_api_key:
+    key_note = ""
+    existing = await _get_or_404(session, body.backend_id, user) if body.backend_id is not None else None
+    if not api_key and existing is not None and existing.encrypted_api_key:
+        if existing.base_url == body.base_url and existing.provider_type == body.provider:
             api_key = box.decrypt(existing.encrypted_api_key)
+        else:
+            key_note = " · the stored API key was not sent because the address or provider changed: enter the key to test with it"
     path = (body.health_check_path or "").strip() or DEFAULT_HEALTH_PATHS[body.provider]
     if not path.startswith("/"):
         path = "/" + path
@@ -89,7 +96,7 @@ async def test_backend_config(
         timeout=settings.health_probe_timeout_seconds, degraded_latency_ms=settings.health_degraded_latency_ms,
     )
     if result.status not in (BackendStatus.ONLINE, BackendStatus.DEGRADED):
-        return BackendTestConfigResult(ok=False, status=result.status, latency_ms=result.latency_ms, detail=result.detail or "Connection failed")
+        return BackendTestConfigResult(ok=False, status=result.status, latency_ms=result.latency_ms, detail=(result.detail or "Connection failed") + key_note)
     models: list[str] = []
     note = ""
     try:
@@ -100,7 +107,7 @@ async def test_backend_config(
     prefix = "Connected" if result.status == BackendStatus.ONLINE else f"Degraded ({result.detail})"
     return BackendTestConfigResult(
         ok=True, status=result.status, latency_ms=result.latency_ms,
-        detail=f"{prefix} ({latency}) · {len(models)} model{'' if len(models) == 1 else 's'} discovered{note}",
+        detail=f"{prefix} ({latency}) · {len(models)} model{'' if len(models) == 1 else 's'} discovered{note}{key_note}",
         discovered_models=models,
     )
 

@@ -15,6 +15,7 @@ import logging
 import signal
 
 import uvicorn
+from pydantic import ValidationError
 
 from app.banner import print_banner
 from app.core.config import Settings, ensure_data_dir, get_settings
@@ -80,7 +81,10 @@ async def serve(servers: list[uvicorn.Server]) -> None:
 
 
 def main() -> None:
-    settings = get_settings()
+    try:
+        settings = get_settings()
+    except ValidationError as exc:  # e.g. a placeholder RMT_SECRET_KEY: say why in one place, no traceback
+        raise SystemExit(f"RMT cannot start, fix its environment first. {exc}") from None
     logging.basicConfig(level=settings.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     ensure_data_dir(settings)
     servers = build_servers(settings)

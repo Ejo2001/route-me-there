@@ -121,10 +121,16 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Profile picture: a server-generated file name inside {data_dir}/avatars (services/avatars.py), never a URL.
     avatar_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Session JWTs carry it (`sep`): moving it on ends every session issued before (migration 0014).
+    session_epoch: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
 
     @property
     def is_admin(self) -> bool:
         return self.role == UserRole.ADMIN
+
+    def end_sessions(self) -> None:
+        """Sign the account out everywhere: logout, password change or reset, deactivation. A copied cookie dies too."""
+        self.session_epoch = (self.session_epoch or 0) + 1
 
     def backend_allowed(self, backend_id: int) -> bool:
         return self.is_admin or acl_allows(self.allowed_backends, backend_id)

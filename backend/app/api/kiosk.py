@@ -28,7 +28,7 @@ from app.api.auth import LoginRateLimiter, client_ip
 from app.api.deps import get_db
 from app.api.schemas import KioskLoginRequest, MessageOut
 from app.api.ws import Heartbeat, hardware_event, hardware_sample, in_flight_ids, in_flight_snapshot
-from app.core.security import create_kiosk_token, decode_kiosk_token, verify_password
+from app.core.security import create_kiosk_token, decode_kiosk_token, verify_password_async
 from app.db.models import ApiKey, BackendServer, GatewaySettings, ModelRoute, User
 from app.services.avatars import avatar_url
 from app.services.event_bus import make_event
@@ -116,15 +116,15 @@ async def require_kiosk(request: Request, session: AsyncSession = Depends(get_db
 async def kiosk_login(body: KioskLoginRequest, request: Request, response: Response, session: AsyncSession = Depends(get_db)):
     limiter = _kiosk_limiter(request)
     ip = client_ip(request)
-    if limiter.is_blocked(ip):
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many wrong passcodes. Try again in a minute.", headers={"Retry-After": "60"})
     row = await get_or_create_gateway_settings(session)
     if not row.kiosk_enabled:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=KIOSK_DISABLED)
+    # Checked and counted in one step before the passcode is verified, so a concurrent burst is limited too.
+    if not limiter.acquire(ip):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many wrong passcodes. Try again in a minute.", headers={"Retry-After": "60"})
     # Exactly the 10 digits that were generated: anything else is a wrong passcode, never normalised into one.
     passcode = body.passcode.strip()
-    if not row.kiosk_passcode_hash or not KIOSK_PASSCODE_RE.fullmatch(passcode) or not verify_password(passcode, row.kiosk_passcode_hash):
-        limiter.record_failure(ip)
+    if not row.kiosk_passcode_hash or not KIOSK_PASSCODE_RE.fullmatch(passcode) or not await verify_password_async(passcode, row.kiosk_passcode_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Wrong kiosk passcode.")
     limiter.reset(ip)
     _drop_admin_session(request, response)

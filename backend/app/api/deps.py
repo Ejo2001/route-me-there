@@ -42,6 +42,9 @@ async def _user_from_token(app, token: str | None, session: AsyncSession) -> Use
     user = await session.get(User, user_id)
     if user is None or not user.is_active:
         return None
+    # Signed out everywhere since this token was issued. Tokens from before epochs existed carry none: epoch 0.
+    if payload.get("sep", 0) != user.session_epoch:
+        return None
     return user
 
 

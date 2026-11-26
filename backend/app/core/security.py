@@ -1,10 +1,12 @@
 """Argon2 password hashing, JWT session tokens, Fernet encryption and API key hashing."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import os
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -21,6 +23,11 @@ DISPLAY_PREFIX_LENGTH = 8
 JWT_ALGORITHM = "HS256"
 
 _password_hasher = PasswordHasher()
+# Argon2 is slow on purpose (tens of ms and 64 MiB per hash). Request handlers run it on these threads: off the event
+# loop that serves both listeners (a burst of logins would otherwise stall /v1), and never more than this many at
+# once, so a flood cannot exhaust memory or starve the default executor (DNS lookups of upstream connections).
+ARGON2_WORKERS = 2
+_argon2_pool = ThreadPoolExecutor(max_workers=ARGON2_WORKERS, thread_name_prefix="rmt-argon2")
 
 
 # ---------------------------------------------------------------------------
@@ -58,6 +65,16 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
+async def hash_password_async(password: str) -> str:
+    """`hash_password` for request handlers: runs on the Argon2 threads, never on the event loop."""
+    return await asyncio.get_running_loop().run_in_executor(_argon2_pool, hash_password, password)
+
+
+async def verify_password_async(password: str, password_hash: str) -> bool:
+    """`verify_password` for request handlers: runs on the Argon2 threads, never on the event loop."""
+    return await asyncio.get_running_loop().run_in_executor(_argon2_pool, verify_password, password, password_hash)
+
+
 def password_needs_rehash(password_hash: str) -> bool:
     try:
         return _password_hasher.check_needs_rehash(password_hash)
@@ -68,7 +85,9 @@ def password_needs_rehash(password_hash: str) -> bool:
 # ---------------------------------------------------------------------------
 # JWT session tokens
 # ---------------------------------------------------------------------------
-def create_session_token(secret: str, user_id: int, username: str, expires_minutes: int) -> str:
+def create_session_token(secret: str, user_id: int, username: str, expires_minutes: int, epoch: int = 0) -> str:
+    """`epoch` is the account's `User.session_epoch`: once it moves on (logout, password change or reset,
+    deactivation) the token is refused, however long it still has to run."""
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
@@ -76,6 +95,7 @@ def create_session_token(secret: str, user_id: int, username: str, expires_minut
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=expires_minutes)).timestamp()),
         "type": "session",
+        "sep": epoch,
     }
     return jwt.encode(payload, secret, algorithm=JWT_ALGORITHM)
 
