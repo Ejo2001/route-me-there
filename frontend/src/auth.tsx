@@ -11,6 +11,8 @@ interface AuthState {
   setup: (input: SetupInput) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
+  /** Take the signed-in account as a response returned it (e.g. after an avatar upload); other accounts are ignored. */
+  updateUser: (next: User) => void;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -42,6 +44,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  const updateUser = useCallback((next: User) => setUser((current) => (current && current.id === next.id ? next : current)), []);
+
   useEffect(() => {
     setUnauthorizedHandler(() => setUser(null));
     return () => setUnauthorizedHandler(null);
@@ -54,6 +58,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       needsSetup,
       setupInfo,
       refresh,
+      updateUser,
       login: async (username, password) => {
         setUser(await api.auth.login(username, password));
       },
@@ -69,7 +74,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       },
     }),
-    [user, loading, needsSetup, setupInfo, refresh],
+    [user, loading, needsSetup, setupInfo, refresh, updateUser],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

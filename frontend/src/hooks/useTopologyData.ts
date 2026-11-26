@@ -40,7 +40,7 @@ export function useTopologyData() {
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [routes, setRoutes] = useState<Route[]>([]);
   const [servers, setServers] = useState<Backend[]>([]);
-  const [users, setUsers] = useState<TopologyUser[]>([]);
+  const [listed, setListed] = useState<TopologyUser[]>([]);
   const [wakingIds, setWakingIds] = useState<Set<number>>(new Set());
   const [maxLanes, setMaxLanes] = useState<number | undefined>(undefined);
 
@@ -55,7 +55,7 @@ export function useTopologyData() {
       // the server cards paint from this list at once, without waiting for the socket's SNAPSHOT
       realtime.dispatch({ type: "backends", backends: b.map(backendLive) });
       api.gateway.get().then((g) => setMaxLanes(g.topology_max_lanes), () => undefined);
-      if (admin) setUsers((await api.users.list()).map((u) => ({ id: u.id, username: u.username })));
+      if (admin) setListed((await api.users.list()).map((u) => ({ id: u.id, username: u.username, avatar_url: u.avatar_url ?? null })));
     } catch {
       /* transient */
     }
@@ -70,6 +70,14 @@ export function useTopologyData() {
   useEffect(() => {
     void refresh();
   }, [realtime.raceWins, realtime.fallbacks, realtime.wolTriggers, refresh]);
+
+  // The signed-in account always comes from the session: its card follows an avatar change at once, and a standard
+  // user (who cannot list accounts) still gets their own picture.
+  const users = useMemo<TopologyUser[]>(() => {
+    if (!user) return listed;
+    const self: TopologyUser = { id: user.id, username: user.username, avatar_url: user.avatar_url ?? null };
+    return listed.some((u) => u.id === self.id) ? listed.map((u) => (u.id === self.id ? self : u)) : [...listed, self];
+  }, [listed, user]);
 
   const backends = useMemo(() => Object.values(realtime.backends).sort((a, b) => a.id - b.id) as BackendLive[], [realtime.backends]);
   // Discovered models per server (what smart auto-routing can reach) plus the rule names that target it.

@@ -40,16 +40,38 @@ relay per backend.
 
 ## Kubernetes
 
+Pick one of two paths; both keep `/data` (uploaded avatars, and with SQLite the database and secret key) on a
+PersistentVolumeClaim, so nothing is lost when a pod restarts.
+
+| Path | Replicas | Database | `/data` volume |
+|---|---|---|---|
+| `deploy/k8s/standard` (default) | 1, `strategy: Recreate` | SQLite in `/data/rmt.db` | `ReadWriteOnce`, 5Gi, the cluster's default StorageClass |
+| `deploy/k8s/ha` | 2 or more, rolling updates | PostgreSQL (`DATABASE_URL`) + Redis (`REDIS_URL`) | `ReadWriteMany`, 1Gi: needs a **shared** StorageClass |
+
 ```bash
-kubectl apply -k deploy/k8s
+kubectl apply -k deploy/k8s/standard   # single replica, SQLite, works on any cluster
+# or
+kubectl apply -k deploy/k8s/ha         # several replicas: PostgreSQL, Redis and RWX storage required
 ```
 
-- `configmap.yaml`: `TLS_ENABLED=false`; TLS is terminated at the Ingress.
-- `secret.yaml`: `RMT_SECRET_KEY`, admin bootstrap credentials, `DATABASE_URL` (PostgreSQL via asyncpg)
-  and `REDIS_URL` (pub/sub for multi-replica WebSocket fan-out). Replace every placeholder.
-- `deployment.yaml`: 2 stateless replicas, `/healthz` liveness and `/readyz` readiness probes,
-  read-only root filesystem, non-root user.
-- `ingress.yaml`: nginx annotations disabling buffering and extending timeouts for SSE/WebSocket traffic.
+- `base/`: Namespace, `configmap.yaml` (`TLS_ENABLED=false`; TLS is terminated at the Ingress), Service and
+  `ingress.yaml` (nginx annotations disabling buffering and extending timeouts for SSE/WebSocket traffic). Shared by
+  both paths; never applied on its own.
+- `standard/`: `secret.yaml` with everything optional (empty `RMT_SECRET_KEY` = generated into the volume; empty admin
+  credentials = the setup wizard), `pvc.yaml` and a 1-replica `deployment.yaml` with `strategy: Recreate`, so the old
+  pod releases the volume and `rmt.db` before the new one starts. SQLite must stay on a single process and off network
+  filesystems ([Architecture §3.8](../docs/ARCHITECTURE.md#38-why-the-sqlite-deployment-is-single-replica)).
+- `ha/`: `secret.yaml` with `RMT_SECRET_KEY`, admin bootstrap credentials, `DATABASE_URL` (PostgreSQL via asyncpg)
+  and `REDIS_URL` (pub/sub for multi-replica WebSocket fan-out); replace every placeholder. `pvc.yaml` asks for
+  `ReadWriteMany` because every replica serves the same avatar files: set `storageClassName` to an RWX class (NFS,
+  CephFS, Longhorn RWX, EFS, Azure Files), otherwise the claim stays `Pending`. On NFS the export must let uid/gid
+  999 write (fsGroup is usually not applied there).
+- Both `deployment.yaml`s: `/healthz` liveness and `/readyz` readiness probes, read-only root filesystem, non-root
+  user `999:999` (the image's `rmt` user) with `fsGroup: 999` so it can write to the volume.
+
+**Upgrading from the single `deploy/k8s` base:** it is now `deploy/k8s/ha` (same 2 replicas, PostgreSQL and Redis),
+with a `ReadWriteMany` claim in place of the old `emptyDir`. There is no `deploy/k8s/kustomization.yaml` any more, so
+`kubectl apply -k deploy/k8s` fails instead of silently switching an existing install to SQLite.
 
 Pods cannot broadcast to your LAN, so configure each backend's **Webhook / relay URL** to a small service
 on the LAN (or a smart plug / IPMI endpoint) that performs the actual wake.

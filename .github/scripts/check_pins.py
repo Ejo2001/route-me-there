@@ -50,11 +50,13 @@ COMPOSE_FILE = re.compile(r"(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml")
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", ".pytest_cache"}
 
 # Image references allowed without a digest, keyed by (file, image), with the reason. Keep it short and explained.
+PLACEHOLDER_IMAGE_REASON = (
+    "placeholder for the operator's own published image; deploy it as <registry>/<name>:<tag>@sha256:<digest> "
+    "(for example a kustomize `images:` override with `digest:`)"
+)
 ALLOWED_UNPINNED_IMAGES: dict[tuple[str, str], str] = {
-    ("deploy/k8s/deployment.yaml", "ghcr.io/example/rmt:1.0.0"): (
-        "placeholder for the operator's own published image; deploy it as <registry>/<name>:<tag>@sha256:<digest> "
-        "(for example a kustomize `images:` override with `digest:`)"
-    ),
+    ("deploy/k8s/standard/deployment.yaml", "ghcr.io/example/rmt:1.0.0"): PLACEHOLDER_IMAGE_REASON,
+    ("deploy/k8s/ha/deployment.yaml", "ghcr.io/example/rmt:1.0.0"): PLACEHOLDER_IMAGE_REASON,
 }
 
 

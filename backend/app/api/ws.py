@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from app.api.deps import websocket_user
 from app.db.models import BackendServer, User
+from app.services.avatars import avatar_url
 from app.services.event_bus import make_event
 
 log = logging.getLogger("rmt.ws")
@@ -98,6 +99,7 @@ async def _snapshot(websocket: WebSocket, user: User) -> dict:
                 "latency_ms": b.last_latency_ms,
                 "wol_enabled": b.wol_enabled,
                 "mac_address": b.mac_address,
+                "avatar_url": avatar_url(b.avatar_path),
                 "last_checked_at": b.last_checked_at.isoformat() if b.last_checked_at else None,
             }
             for b in backends

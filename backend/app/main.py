@@ -21,6 +21,7 @@ from app.core.security import SecretBox, hash_password, load_or_create_secret_ke
 from app.db.models import User, UserRole
 from app.db.session import Database
 from app.services.alias import EndpointAliasMiddleware
+from app.services.avatars import ensure_avatars_dir, mount_avatars
 from app.services.gateway_state import GatewayRuntime
 
 log = logging.getLogger("rmt")
@@ -51,6 +52,7 @@ def create_app(settings: Settings | None = None, http_transport=None, disable_he
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         ensure_data_dir(settings)
+        ensure_avatars_dir(settings)
         app.state.settings = settings
         app.state.secret = load_or_create_secret_key(settings.secret_key_file, settings.rmt_secret_key)
         app.state.secret_box = SecretBox(app.state.secret)
@@ -93,6 +95,7 @@ def create_app(settings: Settings | None = None, http_transport=None, disable_he
     app.include_router(kiosk.auth_router)
     _include_service_routers(app)
     _mount_api_docs(app)
+    mount_avatars(app, settings)  # before the SPA fallback's catch-all route
     _mount_frontend(app, settings)
     app.state.gateway_slug = None
     app.state.gateway = GatewayRuntime()

@@ -1,7 +1,8 @@
 import { KeyRound, Loader2, Pencil, Plus, ShieldCheck, Trash2, UserRound } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useAuth } from "@/auth";
+import { useAuth, useOptionalAuth } from "@/auth";
 import { AclEditor, aclSummary, isAllAcl, LimitInput, type AclOption } from "@/components/AclEditor";
+import { Avatar, AvatarUpload } from "@/components/Avatar";
 import { FieldHint, FormSection, minLengthProblem, problemFor, SubmitBlockers, type FormProblem } from "@/components/FormHints";
 import { TokenSplit } from "@/components/TokenSplit";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -83,16 +84,31 @@ export function userFormProblems(form: UserInput, editing: boolean, takenUsernam
   return problems;
 }
 
-export function UserModal({ open, onOpenChange, user, backends, models, routes = [], takenUsernames, onSaved }: { open: boolean; onOpenChange: (o: boolean) => void; user: UserWithUsage | null; backends: Backend[]; models: string[]; routes?: Route[]; takenUsernames: string[]; onSaved: () => void }) {
+/** The role icon shown where a user has no avatar. */
+function UserAvatarFallback({ admin, className }: { admin: boolean; className?: string }) {
+  return <div className={cn("flex shrink-0 items-center justify-center rounded-full", admin ? "bg-emerald-500/15 text-emerald-500" : "bg-cyan-500/15 text-cyan-500", className)}>{admin ? <ShieldCheck className="h-4 w-4" /> : <UserRound className="h-4 w-4" />}</div>;
+}
+
+export function UserModal({ open, onOpenChange, user, backends, models, routes = [], takenUsernames, onSaved, onAvatarChanged }: { open: boolean; onOpenChange: (o: boolean) => void; user: UserWithUsage | null; backends: Backend[]; models: string[]; routes?: Route[]; takenUsernames: string[]; onSaved: () => void; onAvatarChanged?: (user: UserWithUsage) => void }) {
+  const auth = useOptionalAuth();
   const [form, setForm] = useState<UserInput>(EMPTY);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Saved at once by its own endpoint (not by "Save"), so it is tracked apart from the form.
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   useEffect(() => {
     if (open) {
       setForm(user ? fromUser(user) : EMPTY);
       setError(null);
+      setAvatarUrl(user?.avatar_url ?? null);
     }
   }, [open, user]);
+  // The response is the stored state: the preview, the table row and (for your own account) the header take it at once.
+  const avatarSaved = (updated: UserWithUsage) => {
+    setAvatarUrl(updated.avatar_url ?? null);
+    onAvatarChanged?.(updated);
+    auth?.updateUser(updated);
+  };
   const set = <K extends keyof UserInput>(k: K, v: UserInput[K]) => setForm((f) => ({ ...f, [k]: v }));
   const backendOptions: AclOption[] = backends.map((b) => ({ value: String(b.id), label: b.name, hint: b.provider_type }));
   // "Allowed models" follows "Allowed servers": only what the ticked servers host or custom routes send there.
@@ -146,6 +162,19 @@ export function UserModal({ open, onOpenChange, user, backends, models, routes =
                 <Input id="u-name" value={form.username} onChange={(e) => set("username", e.target.value)} disabled={Boolean(user)} placeholder="alice" autoFocus={!user} aria-invalid={Boolean(problemFor(problems, "username"))} aria-describedby="u-name-hint" />
                 <FieldHint id="u-name-hint" message={problemFor(problems, "username")} />
               </div>
+              {user && (
+                <div className="grid content-start gap-1.5">
+                  <Label htmlFor="u-avatar">Avatar</Label>
+                  <AvatarUpload
+                    id="u-avatar"
+                    url={avatarUrl}
+                    label={`${user.username} avatar`}
+                    fallback={<UserAvatarFallback admin={user.role === "admin"} className="h-12 w-12" />}
+                    onUpload={async (file) => avatarSaved(await api.users.uploadAvatar(user.id, file))}
+                    onRemove={async () => avatarSaved(await api.users.removeAvatar(user.id))}
+                  />
+                </div>
+              )}
               {!user && (
                 <div className="grid content-start gap-1.5">
                   <div className="flex items-baseline justify-between">
@@ -405,7 +434,7 @@ export default function UsersPage() {
                   <TableRow key={u.id} className={cn(!u.is_active && "opacity-60")} data-testid="user-row">
                     <TableCell>
                       <div className="flex items-center gap-2">
-                        <div className={cn("flex h-8 w-8 items-center justify-center rounded-full", admin ? "bg-emerald-500/15 text-emerald-500" : "bg-cyan-500/15 text-cyan-500")}>{admin ? <ShieldCheck className="h-4 w-4" /> : <UserRound className="h-4 w-4" />}</div>
+                        <Avatar url={u.avatar_url} label={`${u.username} avatar`} fallback={<UserAvatarFallback admin={admin} className="h-8 w-8" />} className="h-8 w-8" />
                         <div>
                           <div className="flex items-center gap-1.5 font-medium">
                             {u.username}
@@ -493,7 +522,17 @@ export default function UsersPage() {
         </Card>
       )}
 
-      <UserModal open={modalOpen} onOpenChange={setModalOpen} user={editing} backends={backends} models={models} routes={routes} takenUsernames={users.map((u) => u.username)} onSaved={() => void load()} />
+      <UserModal
+        open={modalOpen}
+        onOpenChange={setModalOpen}
+        user={editing}
+        backends={backends}
+        models={models}
+        routes={routes}
+        takenUsernames={users.map((u) => u.username)}
+        onSaved={() => void load()}
+        onAvatarChanged={(saved) => setUsers((list) => list.map((u) => (u.id === saved.id ? { ...u, avatar_url: saved.avatar_url ?? null } : u)))}
+      />
       <ResetPasswordDialog user={resetting} onOpenChange={(o) => !o && setResetting(null)} onDone={() => toast({ title: "Password reset", variant: "success" })} />
       <ConfirmDialog
         open={deleting !== null}

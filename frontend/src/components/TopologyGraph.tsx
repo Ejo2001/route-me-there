@@ -21,8 +21,9 @@ import {
   type Rect,
 } from "@xyflow/react";
 import { motion } from "framer-motion";
-import { ArrowDownToLine, Cpu, Hourglass, KeyRound, Maximize, MemoryStick, Power, Settings2, UserRound, Waypoints, Zap } from "lucide-react";
+import { ArrowDownToLine, Cpu, Hourglass, KeyRound, Maximize, MemoryStick, Power, Settings2, UserRound, Zap } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Avatar } from "@/components/Avatar";
 import { ProviderIcon, providerLabel } from "@/components/ProviderIcon";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
@@ -93,6 +94,8 @@ interface UserKeysData extends Record<string, unknown> {
   /** "user" = an account and its keys; "unowned" = keys that belong to no account. */
   kind: "user" | "unowned";
   label: string;
+  /** The user's picture (`/api/avatars/…`); without one (or for the unowned-keys card) the icon badge is shown. */
+  avatarUrl?: string | null;
   sublabel: string;
   count: number;
   active: boolean;
@@ -608,6 +611,11 @@ function UserKeysNodeComponent({ data }: NodeProps<UserKeysNodeType>) {
   const keys = [...data.keys].sort((a, b) => Number(b.inUse > 0) - Number(a.inUse > 0) || a.id - b.id);
   const shown = expanded ? keys : keys.slice(0, Math.max(KEYS_COLLAPSED, keys.filter((k) => k.inUse > 0).length));
   const Icon = data.kind === "user" ? UserRound : KeyRound;
+  const badge = (
+    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg" style={{ background: `${data.color}26`, color: data.color }}>
+      <Icon className="h-7 w-7" />
+    </div>
+  );
   return (
     <div
       className={cn("relative w-[400px] rounded-2xl border bg-card p-5 shadow-xl transition-all duration-100", data.active ? "shadow-lg" : "border-border")}
@@ -616,9 +624,7 @@ function UserKeysNodeComponent({ data }: NodeProps<UserKeysNodeType>) {
     >
       <Handle type="target" position={Position.Left} />
       <div className="flex items-center gap-2.5">
-        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg" style={{ background: `${data.color}26`, color: data.color }}>
-          <Icon className="h-7 w-7" />
-        </div>
+        {data.kind === "user" ? <Avatar url={data.avatarUrl} label={`${data.label} avatar`} fallback={badge} className="h-14 w-14" /> : badge}
         <div className="min-w-0 flex-1">
           <div className="truncate text-3xl font-semibold">{data.kind === "user" ? `User: ${data.label}` : data.label}</div>
           <div className="truncate text-xl text-muted-foreground">{data.sublabel}</div>
@@ -715,9 +721,8 @@ function GatewayNodeComponent({ data }: NodeProps<GatewayNodeType>) {
     >
       <Handle type="target" position={Position.Left} />
       <div className="flex items-center gap-3">
-        <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-zinc-950">
-          <Waypoints className="h-8 w-8" />
-        </div>
+        {/* The PNG app icon brings its own dark tile; the SVG mark follows the OS colour scheme and clashed with the card. */}
+        <img src="/rmt-icon-192.png" alt="RMT" width={64} height={64} draggable={false} className="h-16 w-16 shrink-0 select-none rounded-xl" data-testid="gateway-logo" />
         <div>
           <div className="text-3xl font-bold tracking-tight">RMT Gateway</div>
           <div className="text-xl text-muted-foreground">routes · wakes · races</div>
@@ -796,7 +801,7 @@ function BackendNodeComponent({ data }: NodeProps<BackendNodeType>) {
         </>
       )}
       <div className="flex items-start gap-3">
-        <ProviderIcon provider={backend.provider_type} className="h-14 w-14 text-2xl" />
+        <Avatar url={backend.avatar_url} label={`${backend.name} avatar`} fallback={<ProviderIcon provider={backend.provider_type} className="h-14 w-14 text-2xl" />} className="h-14 w-14 rounded-xl" />
         <div className="min-w-0 flex-1">
           <div className="truncate text-3xl font-semibold">{backend.name}</div>
           <div className="truncate text-xl text-muted-foreground">{providerLabel(backend.provider_type)}</div>
@@ -889,6 +894,8 @@ const edgeTypes: EdgeTypes = { animated: AnimatedEdge, arm: ArmEdge };
 export interface TopologyUser {
   id: number;
   username: string;
+  /** Shown on the user's card when set (dashboard only: the kiosk never receives user avatars). */
+  avatar_url?: string | null;
 }
 
 export interface TopologyGraphProps {
@@ -1364,7 +1371,7 @@ function TopologyCanvas(props: TopologyGraphProps) {
           id: `user-${u.id}`,
           type: "userKeys",
           position: { x: COL.clients, y: 0 },
-          data: { kind: "user", label: u.username, sublabel: `${seen} request${seen === 1 ? "" : "s"} this session · ${keys.length} key${keys.length === 1 ? "" : "s"}`, count: seen, active: edgeLit || requests.length > 0, streaming, inFlight: requests.length, keys, showKeys, color, now },
+          data: { kind: "user", label: u.username, avatarUrl: u.avatar_url ?? null, sublabel: `${seen} request${seen === 1 ? "" : "s"} this session · ${keys.length} key${keys.length === 1 ? "" : "s"}`, count: seen, active: edgeLit || requests.length > 0, streaming, inFlight: requests.length, keys, showKeys, color, now },
           draggable: true,
         },
       });

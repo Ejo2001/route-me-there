@@ -326,14 +326,19 @@ disable deep sleep states that cut power to the NIC.
 <details>
 <summary>☸️ <b>Kubernetes</b></summary>
 
-`deploy/k8s/` contains a Kustomize base: Namespace, ConfigMap, Secret (`RMT_SECRET_KEY`, admin bootstrap,
-`DATABASE_URL` for PostgreSQL, `REDIS_URL` for multi-replica event fan-out), a 2-replica Deployment with readiness and
-liveness probes, a Service with `http` (admin) and `inference` ports, and an Ingress with separate hosts for the admin
-UI and the inference API.
+`deploy/k8s/` offers two Kustomize paths over a shared base (Namespace, ConfigMap, a Service with `http` (admin) and
+`inference` ports, and an Ingress with separate hosts for the admin UI and the inference API). Both keep `/data` on a
+PersistentVolumeClaim, so uploaded avatars (and, with SQLite, the database) survive pod restarts:
+
+- **`deploy/k8s/standard`** (default): one replica with SQLite on a `ReadWriteOnce` volume and `strategy: Recreate`.
+  Works on any cluster; the Secret's values are optional (the setup wizard runs when the admin is not pre-set).
+- **`deploy/k8s/ha`**: two replicas with PostgreSQL (`DATABASE_URL`), Redis (`REDIS_URL`) for multi-replica event
+  fan-out and a fixed `RMT_SECRET_KEY`, on a `ReadWriteMany` volume that needs a shared StorageClass (NFS, CephFS,
+  Longhorn RWX, EFS, ...).
 
 ```bash
-# replace every value in deploy/k8s/secret.yaml, the image and the ingress hosts first
-kubectl apply -k deploy/k8s
+# set the image and the ingress hosts first (and, for ha, every value in deploy/k8s/ha/secret.yaml)
+kubectl apply -k deploy/k8s/standard      # or: kubectl apply -k deploy/k8s/ha
 kubectl -n rmt rollout status deployment/rmt
 ```
 

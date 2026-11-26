@@ -23,7 +23,8 @@ backend/  FastAPI (async) + SQLAlchemy 2.0 async + httpx         frontend/  Reac
    app/services/translators.py    Anthropic / Gemini / Ollama       src/components/EndpointBanner.tsx URLs + Quick Connect
    app/services/health_worker.py  probes, status transitions        src/pages/*           Dashboard, Backends, RoutesPage,
    app/services/wol_service.py    magic packets + webhooks + detect_mac                                SecurityAndLogs, Users, Settings, Setup
-   app/services/event_bus.py      in-memory / Redis pub-sub         deploy/   Dockerfile, docker-compose.yml, k8s/ (kustomize)
+   app/services/event_bus.py      in-memory / Redis pub-sub         deploy/   Dockerfile, docker-compose.yml, k8s/{base,standard,ha}
+   app/services/avatars.py        avatar uploads + /api/avatars                                        (kustomize)
    app/db/models.py     ORM models · alembic/ migrations
 ```
 
@@ -417,6 +418,32 @@ same server).
 input is `sr-only` so typing and paste still work) ➔ 3x4 keypad (`1-9`, `⌫`, `0`, `OK`); no admin shortcut. The building blocks palette and the canvas share one height
 (`calc(100vh-16rem)`, min 520px) and the palette scrolls inside its column.
 
+### Avatars
+Users and backend servers have an optional picture (`User.avatar_path` / `BackendServer.avatar_path`, migration 0013):
+a server-generated name `<user|backend>-<32 hex>.<png|jpg|webp|gif>` inside `{RMT_DATA_DIR}/avatars`, exposed as
+`avatar_url` (`/api/avatars/<name>`, a pydantic `computed_field` on `UserOut` / `BackendOut`; the topology SNAPSHOT
+and the kiosk's backend list carry it too, user avatars never reach the kiosk). Uploads are the **raw image body**
+(no `python-multipart`): `PUT|DELETE /api/auth/me/avatar` (any account, its own), `/api/admin/users/{id}/avatar`
+(admin), `/api/admin/backends/{id}/avatar` (`can_manage_backends` + backend ACL). `services/avatars.read_image_body`
+needs a PNG / JPEG / WebP / GIF `Content-Type` that matches the magic bytes (415; never SVG), caps at
+`MAX_AVATAR_BYTES` (2 MB) while reading (413); a replaced, removed or deleted owner's file is deleted. `AvatarFiles`
+(StaticFiles at `/api/avatars`, mounted in `create_app` **before** the SPA fallback; the folder is created in the
+lifespan) serves only that name pattern, with the `Content-Type` of the extension (`AVATAR_MEDIA_TYPES`, never the host's
+MIME table: the slim image does not know `.webp`), `nosniff` and `default-src 'none'`, unauthenticated (capability URLs,
+admin listener only; `avatars` is a reserved slug). Frontend: `components/Avatar.tsx` (`Avatar` with a fallback,
+`AvatarUpload` uploading at once) in Settings → Your account, the user modal / table, `BackendModal` / Backends cards,
+the Navbar, the topology's backend cards and user cards (`UserKeysNode`, from `TopologyUser.avatar_url`; the icon
+badge without one) and the builder's Route to Server block. `useTopologyData` takes other accounts' pictures from
+`/api/admin/users` (admins) and the signed-in account's from the session (`useAuth().user`), so a standard user sees
+their own and a change shows without waiting for the 15 s poll; the kiosk's `users` carry no avatar (tested). An
+`avatar_url` becomes an `<img src>` only through `lib/api.avatarSrc` (same-origin generated paths, else null);
+`Avatar` keys its `<img>` by URL, so a late error of a replaced (deleted) file never hides the new one. The upload /
+remove response is the stored state and updates the UI at once: `useAuth().updateUser` for the signed-in account
+(Navbar, Settings, the topology; other ids are ignored), `UserModal` `onAvatarChanged` / `BackendModal`
+`onAvatarChanged` for the list rows. `events` keeps `BackendLive.avatar_url` from SNAPSHOT / HTTP lists (the
+`backends` action refreshes it: the socket never reports avatar changes). The topology's gateway card shows
+`/rmt-icon-192.png` (the PNG app icon; the SVG mark follows the OS colour scheme and clashed).
+
 ### Forms
 **Wake-on-LAN** in `BackendModal` is one toggle: magic packet to 255.255.255.255:9, and a blank MAC is filled in by
 the server on save (`wol_service.detect_mac`: resolve host, bare TCP touch, read `/proc/net/arp`; needs the same LAN /
@@ -450,6 +477,9 @@ npm run build                        # tsc + vite build -> frontend/dist (served
 ```
 
 Deploy manifests are tested by `backend/tests/test_deploy_manifests.py`; keep ports and env names in sync there.
+`deploy/k8s` has no top-level kustomization: `base/` (Namespace, ConfigMap, Service, Ingress) is shared by
+`standard/` (1 replica, SQLite, `ReadWriteOnce` PVC, `strategy: Recreate`) and `ha/` (2 replicas, PostgreSQL +
+Redis, `ReadWriteMany` PVC). Both run as uid/gid 999 with `fsGroup: 999`, pinned in `deploy/Dockerfile`.
 
 ## 4. Conventions
 
@@ -518,9 +548,12 @@ every change, frontend and backend.
    - **SQL:** ORM expressions or `sa.text()` with bound parameters (`:name`) only; never format user input into SQL.
      The one f-string, `schema_sync._add_columns`, splices hard-coded table names and SQLAlchemy-compiled DDL.
    - **XSS:** React escapes text; never use `dangerouslySetInnerHTML`, `innerHTML` or an `href` / `src` built from
-     user data. Post-login redirects go through `lib/utils.safeRedirectPath` (same-origin paths only).
+     user data. Post-login redirects go through `lib/utils.safeRedirectPath` (same-origin paths only); avatar images
+     through `lib/api.avatarSrc` (generated `/api/avatars/` paths only).
    - **Paths:** a user-supplied path is resolved and must stay inside its root: the SPA fallback (`mount_frontend`,
      `dist in candidate.parents`) and the setup wizard's SQLite URL (`urls.ensure_sqlite_inside`, data directory only).
+     Uploaded files never take a client-supplied name: avatars get a generated one (`services/avatars.AVATAR_NAME`),
+     and both serving and deleting check that pattern.
    - **Errors:** never return `str(exc)` of an unexpected exception or a traceback to a client: log it
      (`log.exception`) and answer with a generic message. Unhandled errors give Starlette's plain
      `Internal Server Error` (`FastAPI(debug=False)`). Upstream / driver messages the user acts on (connection refused,

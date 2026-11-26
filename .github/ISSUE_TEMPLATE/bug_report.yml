@@ -83,7 +83,7 @@ body:
       options:
         - Docker Compose (deploy/docker-compose.yml)
         - Docker (docker run, own command line)
-        - Kubernetes (deploy/k8s or my own manifests)
+        - Kubernetes (deploy/k8s/standard, deploy/k8s/ha or my own manifests)
         - Bare metal / from source (uv + npm)
         - Other (describe below)
     validations:

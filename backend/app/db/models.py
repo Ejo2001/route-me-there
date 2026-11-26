@@ -119,6 +119,8 @@ class User(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Profile picture: a server-generated file name inside {data_dir}/avatars (services/avatars.py), never a URL.
+    avatar_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     @property
     def is_admin(self) -> bool:
@@ -217,6 +219,8 @@ class BackendServer(Base):
     # discovered manually or comes online. This is what makes a model reachable at /v1 without any ModelRoute.
     discovered_models: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     models_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Server picture shown on the topology and in the builder: a file name inside {data_dir}/avatars, like User's.
+    avatar_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

@@ -39,6 +39,8 @@ export interface User {
   created_at: string;
   updated_at: string | null;
   last_login_at: string | null;
+  /** Where the account's picture is served (`/api/avatars/…`), or null. Show it through `avatarSrc`. */
+  avatar_url?: string | null;
 }
 
 export interface UserUsage {
@@ -111,6 +113,8 @@ export interface Backend {
   has_webhook_token: boolean;
   created_at: string;
   updated_at: string;
+  /** Picture shown for this server on the topology and in the builder (`/api/avatars/…`), or null. */
+  avatar_url?: string | null;
 }
 
 export interface BackendInput {
@@ -583,6 +587,28 @@ export async function request<T>(path: string, init: RequestInit & { json?: unkn
   return body as T;
 }
 
+/** Avatars are uploaded as the raw image (the server checks the bytes too): raster formats only, SVG can carry script. */
+export const AVATAR_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+export const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+const AVATAR_PATH = /^\/api\/avatars\/(user|backend)-[0-9a-f]{32}\.(png|jpg|webp|gif)$/;
+
+/** Why a picked file cannot be an avatar, or null when it can. */
+export function avatarFileProblem(file: Pick<File, "type" | "size">): string | null {
+  if (!(AVATAR_TYPES as readonly string[]).includes(file.type)) return "Choose a PNG, JPEG, WebP or GIF image";
+  if (file.size > AVATAR_MAX_BYTES) return `The image is ${(file.size / 1024 / 1024).toFixed(1)} MB; avatars may be at most 2 MB`;
+  if (file.size === 0) return "The file is empty";
+  return null;
+}
+
+/** An avatar URL safe to use as an `<img src>`: only the same-origin paths the server generates, else null. */
+export function avatarSrc(url: string | null | undefined): string | null {
+  return url && AVATAR_PATH.test(url) ? url : null;
+}
+
+function uploadAvatar<T>(path: string, file: Blob): Promise<T> {
+  return request<T>(path, { method: "PUT", body: file, headers: { "Content-Type": file.type } });
+}
+
 function query(params: Record<string, string | number | boolean | undefined | null>): string {
   const search = new URLSearchParams();
   Object.entries(params).forEach(([k, v]) => {
@@ -671,6 +697,8 @@ export const api = {
     testDatabase: (database: DatabaseConfig) => request<DatabaseTestResult>("/api/auth/setup/test-db", { method: "POST", json: database }),
     logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
     changePassword: (current_password: string, new_password: string) => request<{ ok: boolean }>("/api/auth/password", { method: "PUT", json: { current_password, new_password } }),
+    uploadAvatar: (file: Blob) => uploadAvatar<User>("/api/auth/me/avatar", file),
+    removeAvatar: () => request<User>("/api/auth/me/avatar", { method: "DELETE" }),
   },
   gateway: {
     get: () => request<GatewaySettings>("/api/admin/gateway"),
@@ -693,6 +721,8 @@ export const api = {
     resetPassword: (id: number, password: string) => request<{ ok: boolean }>(`/api/admin/users/${id}/password`, { method: "POST", json: { password } }),
     remove: (id: number) => request<void>(`/api/admin/users/${id}`, { method: "DELETE" }),
     usage: (id: number) => request<UserUsage>(`/api/admin/users/${id}/usage`),
+    uploadAvatar: (id: number, file: Blob) => uploadAvatar<UserWithUsage>(`/api/admin/users/${id}/avatar`, file),
+    removeAvatar: (id: number) => request<UserWithUsage>(`/api/admin/users/${id}/avatar`, { method: "DELETE" }),
   },
   backends: {
     list: () => request<Backend[]>("/api/admin/backends"),
@@ -704,6 +734,8 @@ export const api = {
     wake: (id: number) => request<WakeResult>(`/api/admin/backends/${id}/wake`, { method: "POST" }),
     discover: (id: number) => request<{ backend_id: number; models: DiscoveredModel[]; new_models: string[] }>(`/api/admin/backends/${id}/discover`, { method: "POST" }),
     allModels: () => request<string[]>("/api/admin/backends/models/all"),
+    uploadAvatar: (id: number, file: Blob) => uploadAvatar<Backend>(`/api/admin/backends/${id}/avatar`, file),
+    removeAvatar: (id: number) => request<Backend>(`/api/admin/backends/${id}/avatar`, { method: "DELETE" }),
   },
   routes: {
     list: () => request<Route[]>("/api/admin/routes"),

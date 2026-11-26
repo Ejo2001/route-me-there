@@ -22,6 +22,7 @@ from app.api.schemas import (
 from app.core.security import SecretBox
 from app.services.event_bus import make_event
 from app.db.models import BackendServer, BackendStatus, User
+from app.services.avatars import clear_avatar, remove_avatar, replace_avatar
 from app.services.model_sync import sync_discovered_models
 from app.services import wol_service
 
@@ -202,9 +203,26 @@ async def delete_backend(backend_id: int, request: Request, session: AsyncSessio
     backend = await _get_or_404(session, backend_id, user)
     # Admin-defined routes are kept (primary/fallback -> NULL, race targets cascade); discovered models vanish with the row.
     request.app.state.metrics.remove_backend(backend.name, backend.provider_type.value)
+    avatar = backend.avatar_path
     await session.delete(backend)
     await session.commit()
+    remove_avatar(request.app.state.settings, avatar)
     return None
+
+
+@router.put("/{backend_id}/avatar", response_model=BackendOut, dependencies=[manage])
+async def set_avatar(backend_id: int, request: Request, session: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
+    """Set the picture shown for this server on the topology: the raw PNG / JPEG / WebP / GIF image is the body."""
+    backend = await _get_or_404(session, backend_id, user)
+    await replace_avatar(request, session, backend, "backend")
+    return BackendOut.from_model(backend)
+
+
+@router.delete("/{backend_id}/avatar", response_model=BackendOut, dependencies=[manage])
+async def remove_avatar_of(backend_id: int, request: Request, session: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
+    backend = await _get_or_404(session, backend_id, user)
+    await clear_avatar(request, session, backend)
+    return BackendOut.from_model(backend)
 
 
 @router.post("/{backend_id}/test", response_model=ConnectionTestResult)

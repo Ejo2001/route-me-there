@@ -19,6 +19,8 @@ export interface BackendLive {
   latency_ms: number | null;
   wol_enabled: boolean;
   mac_address: string | null;
+  /** The server's picture (`/api/avatars/…`); only HTTP lists and SNAPSHOT carry it. */
+  avatar_url?: string | null;
 }
 
 export interface LiveEvent {
@@ -146,8 +148,8 @@ export type RealtimeAction =
  * A server from an HTTP list as the topology shows it: `/api/admin/backends` sends `last_latency_ms`, the kiosk's
  * `/api/kiosk/topology` sends `latency_ms` and never a MAC address.
  */
-export function backendLive(b: Pick<Backend, "id" | "name" | "provider_type" | "status" | "wol_enabled"> & { last_latency_ms?: number | null; latency_ms?: number | null; mac_address?: string | null }): BackendLive {
-  return { id: b.id, name: b.name, provider_type: b.provider_type, status: b.status, latency_ms: b.last_latency_ms ?? b.latency_ms ?? null, wol_enabled: b.wol_enabled, mac_address: b.mac_address ?? null };
+export function backendLive(b: Pick<Backend, "id" | "name" | "provider_type" | "status" | "wol_enabled"> & { last_latency_ms?: number | null; latency_ms?: number | null; mac_address?: string | null; avatar_url?: string | null }): BackendLive {
+  return { id: b.id, name: b.name, provider_type: b.provider_type, status: b.status, latency_ms: b.last_latency_ms ?? b.latency_ms ?? null, wol_enabled: b.wol_enabled, mac_address: b.mac_address ?? null, avatar_url: b.avatar_url ?? null };
 }
 
 export const edgeKey = (backendId: number | null | undefined): string => (backendId == null ? "client->router" : `router->${backendId}`);
@@ -199,10 +201,19 @@ export function realtimeReducer(state: RealtimeState, action: RealtimeAction): R
       // Servers from an HTTP list (dashboard poll, kiosk snapshot) paint before the socket's SNAPSHOT arrives, so
       // the graph never waits for a reconnect. What the socket already reported is fresher and wins; a SNAPSHOT still
       // replaces the whole map.
+      // The socket never reports a new avatar after its SNAPSHOT, so the list's avatar_url is the fresher one.
       const listed: Record<number, BackendLive> = {};
       for (const b of action.backends) listed[b.id] = b;
       const backends = { ...listed, ...state.backends };
-      return Object.keys(backends).length === Object.keys(state.backends).length ? state : { ...state, backends };
+      let changed = Object.keys(backends).length !== Object.keys(state.backends).length;
+      for (const b of action.backends) {
+        const current = backends[b.id];
+        if ((current.avatar_url ?? null) !== (b.avatar_url ?? null)) {
+          backends[b.id] = { ...current, avatar_url: b.avatar_url ?? null };
+          changed = true;
+        }
+      }
+      return changed ? { ...state, backends } : state;
     }
     case "seed": {
       // Server-side all-time counters win over whatever the session counted so far (never go backwards).
@@ -499,6 +510,7 @@ function applyEvent(state: RealtimeState, event: LiveEvent, now: number): Realti
           latency_ms: num(b.latency_ms),
           wol_enabled: Boolean(b.wol_enabled),
           mac_address: (b.mac_address as string | null) ?? null,
+          avatar_url: typeof b.avatar_url === "string" ? b.avatar_url : null,
         };
       }
       next = replayInFlight(next, event.in_flight, now);
@@ -534,6 +546,7 @@ function applyEvent(state: RealtimeState, event: LiveEvent, now: number): Realti
           latency_ms: num(event.latency_ms) ?? existing?.latency_ms ?? null,
           wol_enabled: existing?.wol_enabled ?? false,
           mac_address: existing?.mac_address ?? null,
+          avatar_url: existing?.avatar_url ?? null,
         };
         next = { ...next, backends: { ...state.backends, [bid]: updated } };
         if (event.status === "WAKING" && event.changed) next = { ...next, edges: setEdge(next.edges, edgeKey(bid), "wol", now) };

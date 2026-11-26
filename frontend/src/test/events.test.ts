@@ -197,7 +197,7 @@ describe("servers from an HTTP list (painted before the socket's SNAPSHOT)", () 
   it("shows the listed servers while the socket has not delivered anything", () => {
     const state = realtimeReducer(initialRealtimeState, { type: "backends", backends: [listed(1), listed(2)] });
     expect(Object.keys(state.backends)).toEqual(["1", "2"]);
-    expect(state.backends[1]).toEqual({ id: 1, name: "S1", provider_type: "ollama", status: "ONLINE", latency_ms: 4, wol_enabled: false, mac_address: null });
+    expect(state.backends[1]).toEqual({ id: 1, name: "S1", provider_type: "ollama", status: "ONLINE", latency_ms: 4, wol_enabled: false, mac_address: null, avatar_url: null });
   });
 
   it("never overwrites what the socket reported, and a SNAPSHOT still replaces the whole map", () => {
@@ -212,7 +212,23 @@ describe("servers from an HTTP list (painted before the socket's SNAPSHOT)", () 
   });
 
   it("reads the kiosk's list too (latency_ms, never a MAC address)", () => {
-    expect(backendLive({ id: 3, name: "K", provider_type: "vllm", status: "ONLINE", wol_enabled: true, latency_ms: 9 })).toEqual({ id: 3, name: "K", provider_type: "vllm", status: "ONLINE", latency_ms: 9, wol_enabled: true, mac_address: null });
+    expect(backendLive({ id: 3, name: "K", provider_type: "vllm", status: "ONLINE", wol_enabled: true, latency_ms: 9 })).toEqual({ id: 3, name: "K", provider_type: "vllm", status: "ONLINE", latency_ms: 9, wol_enabled: true, mac_address: null, avatar_url: null });
+  });
+
+  it("carries server avatars: SNAPSHOT sets them, status events keep them, a later list refreshes them", () => {
+    const pic = `/api/avatars/backend-${"a".repeat(32)}.png`;
+    const next = `/api/avatars/backend-${"b".repeat(32)}.webp`;
+    let state = apply(initialRealtimeState, ev("SNAPSHOT", { backends: [{ id: 1, name: "a", provider_type: "ollama", status: "ONLINE", avatar_url: pic }, { id: 2, name: "b", provider_type: "ollama", status: "ONLINE" }] }));
+    expect(state.backends[1].avatar_url).toBe(pic);
+    expect(state.backends[2].avatar_url).toBeNull();
+    state = apply(state, ev("BACKEND_STATUS", { backend_id: 1, backend: "a", status: "OFFLINE", previous_status: "ONLINE", changed: true }));
+    expect(state.backends[1]).toMatchObject({ status: "OFFLINE", avatar_url: pic });
+    // the socket never reports a new picture: the HTTP list's avatar wins, the live status stays
+    state = realtimeReducer(state, { type: "backends", backends: [{ ...listed(1), avatar_url: next }, listed(2)] });
+    expect(state.backends[1]).toMatchObject({ status: "OFFLINE", avatar_url: next });
+    expect(realtimeReducer(state, { type: "backends", backends: [{ ...listed(1), avatar_url: next }, listed(2)] })).toBe(state);
+    state = realtimeReducer(state, { type: "backends", backends: [listed(1), listed(2)] });
+    expect(state.backends[1].avatar_url).toBeNull();
   });
 });
 

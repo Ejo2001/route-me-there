@@ -136,7 +136,7 @@ flowchart LR
 | Persistence | SQLAlchemy 2.0 async: `aiosqlite`, `asyncpg`, `aiomysql`; Alembic | `backend/app/db/` |
 | Real-time | in-memory pub/sub, optional Redis pub/sub; WebSockets | `services/event_bus.py`, `api/ws.py`, `api/kiosk.py` |
 | Web UI | React 18, TypeScript (strict), Vite 6, Tailwind CSS 3, React Flow 12 | `frontend/src/` |
-| Packaging | multi-stage Dockerfile, every image pinned by digest; Kustomize base | `deploy/` |
+| Packaging | multi-stage Dockerfile, every image pinned by digest; Kustomize `standard` (SQLite) and `ha` (PostgreSQL) paths | `deploy/` |
 
 ### 1.2 Process model: one event loop, two listeners
 
@@ -633,10 +633,10 @@ Schema changes are **additive only** (RMT is at V1, see [CONTRIBUTING.md](../CON
 existing databases two ways:
 
 1. **At startup**, `Database.init_schema` runs `Base.metadata.create_all` (creates missing tables) and then
-   `schema_sync.sync_schema`, a sequence of idempotent `apply_NNNN(conn)` steps (`apply_0005` … `apply_0012`) that add
+   `schema_sync.sync_schema`, a sequence of idempotent `apply_NNNN(conn)` steps (`apply_0005` … `apply_0013`) that add
    missing columns and flip defaults. A database created by any older RMT version is brought up to date without
    Alembic.
-2. **With Alembic** (`backend/alembic/versions/0001` … `0012`), for operators who manage migrations explicitly:
+2. **With Alembic** (`backend/alembic/versions/0001` … `0013`), for operators who manage migrations explicitly:
    `uv run alembic upgrade head`. Each revision calls the same `apply_NNNN` step, so both paths produce the same schema.
 
 Retired columns stay in place and are stored empty (for example `model_routes.balanced_models`, retired by
@@ -646,9 +646,9 @@ revision 0008): dropping a column would break a rollback to an older RMT.
 
 | Table (`app/db/models.py`) | Holds | Notes |
 |---|---|---|
-| `users` | accounts, role (admin / user), feature permissions, allowed servers and models, quotas | passwords as Argon2 hashes |
+| `users` | accounts, role (admin / user), feature permissions, allowed servers and models, quotas, avatar file name | passwords as Argon2 hashes |
 | `api_keys` | client keys: owner, ACL, limits (rpm, rpd, tokens per day / month, max uses), expiry, last and recent client IPs | only the SHA-256 of the key and an 8-character display prefix are stored |
-| `backend_servers` | upstream servers: provider type, base URL, encrypted upstream API key, health status and latency, discovered models, Wake-on-LAN settings, `max_concurrent_requests` | upstream keys are Fernet-encrypted |
+| `backend_servers` | upstream servers: provider type, base URL, encrypted upstream API key, health status and latency, discovered models, Wake-on-LAN settings, `max_concurrent_requests`, avatar file name | upstream keys are Fernet-encrypted |
 | `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace | `*` is the catch-all rule |
 | `model_route_race_targets` | members of race, group and load-balancer rules | unique per (`route_id`, `backend_id`) |
 | `gateway_settings` | one row: API access mode, model emulation, chat-content logging, endpoint alias slug, Smart Auto-Routing, kiosk options, topology lane cap | mirrored in memory by `GatewayRuntime` |
@@ -665,15 +665,18 @@ RMT process. It holds everything that is not in an external database:
 | `.secret_key` | first start, unless `RMT_SECRET_KEY` is set | `0600` | the application secret (JWT signing, Fernet key derivation) |
 | `certs/cert.pem`, `certs/key.pem` | first start with TLS (unless `TLS_CERT_DIR` points elsewhere) | default | the self-signed certificate and its private key |
 | `db_config.json` | when the setup wizard picks PostgreSQL / MySQL | `0600` | `database_url_encrypted` (Fernet) plus engine, host, port, database and user in clear for display |
+| `avatars/` | first start | default | uploaded user and server pictures, `user-<32 hex>.png` / `backend-<32 hex>.webp` …, served at `/api/avatars/` (see [3.6](#36-path-traversal-protections)) |
 
-In the container the directory is the `VOLUME ["/data"]`, owned by the unprivileged `rmt` user. The Kubernetes
-Deployment mounts an `emptyDir` there: with PostgreSQL and `RMT_SECRET_KEY` coming from the Secret, nothing durable
-lives in it.
+In the container the directory is the `VOLUME ["/data"]`, owned by the unprivileged `rmt` user (uid/gid 999). Both
+Kubernetes paths mount a PersistentVolumeClaim there: `deploy/k8s/standard` a `ReadWriteOnce` one holding the SQLite
+database, the generated secret and the avatars; `deploy/k8s/ha` a `ReadWriteMany` one that every replica shares for
+the avatars (PostgreSQL and `RMT_SECRET_KEY` come from the Secret).
 
 ### 3.6 Path-traversal protections
 
-Two places turn user-influenced input into a filesystem path. Both resolve the path first (`Path.resolve()` follows
-`..` and symbolic links) and then require **strict containment** in a fixed root:
+Three places turn user-influenced input into a filesystem path. The first two resolve the path first (`Path.resolve()`
+follows `..` and symbolic links) and then require **strict containment** in a fixed root; the third never lets a
+client name a file at all:
 
 **1. The setup wizard's SQLite URL** (`db/urls.ensure_sqlite_inside`, called by `api/auth._database_url_for`)
 
@@ -705,6 +708,23 @@ return FileResponse(index, headers={"Cache-Control": "no-cache"})
 `GET /..%2F..%2Fetc%2Fpasswd` and friends resolve outside `dist` and get `index.html`. Paths under the reserved prefixes
 (`/api`, `/v1`, `/metrics`, `/healthz`, `/readyz`, `/openapi.json`) never fall through to the UI: they answer with a
 JSON `404`, so an API typo is never mistaken for a page.
+
+**3. Avatars** (`services/avatars.py`)
+
+`PUT /api/auth/me/avatar`, `/api/admin/users/{id}/avatar` and `/api/admin/backends/{id}/avatar` take the raw image as
+the body (no multipart parser, no client file name). The declared `Content-Type` must be PNG, JPEG, WebP or GIF and
+match the file's magic bytes (`415` otherwise; SVG is never accepted, it can carry script), the body is capped at 2 MB
+while it is read (`413`), and the file is written under a server-generated name, `<user|backend>-<32 hex>.<ext>`. The
+row stores only that name; replacing or removing an avatar, or deleting the user / server, deletes the file.
+`AvatarFiles` (Starlette `StaticFiles`, mounted at `/api/avatars` before the SPA fallback) serves only names matching
+that pattern, with the `Content-Type` of its extension (never the host's MIME table: `python:3.12-slim` has no
+`/etc/mime.types` and does not know `.webp`), `X-Content-Type-Options: nosniff` and
+`Content-Security-Policy: default-src 'none'`, so
+`/api/avatars/..%2frmt.db` and any stray file are a `404`; deleting goes through `avatar_file`, which checks the
+pattern and `root in path.parents`. The files are served without a session (the kiosk shows server avatars) as
+capability URLs: 128 random bits per name, listed only to accounts that may see the user or server, and only on the
+admin listener (the inference port serves `/v1` alone; `avatars` is a reserved endpoint slug). The UI uses an
+`avatar_url` as an image source only through `lib/api.avatarSrc`, which passes nothing but that same-origin pattern.
 
 Other paths (`RMT_DATA_DIR`, `TLS_CERT_DIR`, `FRONTEND_DIST`) come only from the operator's environment, never from a
 request. `backend/tests/test_security_hardening.py` guards these rules.
@@ -751,19 +771,20 @@ Requests per day and token quotas are SQL aggregates over `request_logs`, so the
 processes.
 
 **Operational rule:** with SQLite, run one replica. In Kubernetes that means `replicas: 1`, a `ReadWriteOnce`
-PersistentVolumeClaim for `/data` instead of the `emptyDir`, and `strategy: Recreate` so the old pod releases the file
-before the new one opens it.
+PersistentVolumeClaim for `/data` on local or block storage (not NFS), and `strategy: Recreate` so the old pod releases
+the file before the new one opens it. `deploy/k8s/standard` ships exactly that.
 
 ### 3.9 Running several replicas
 
-The shipped Kustomize base (`deploy/k8s`) runs **two** stateless replicas, which is supported with:
+The Kustomize path `deploy/k8s/ha` runs **two** replicas, which is supported with:
 
 | Requirement | Why | Shipped in |
 |---|---|---|
-| PostgreSQL (or MySQL) via `DATABASE_URL` | every replica sees the same servers, rules, users and keys | `secret.yaml` |
-| `REDIS_URL` | events fan out to every replica's WebSockets, so any topology shows all traffic | `secret.yaml` |
-| A fixed `RMT_SECRET_KEY` | **required**: with an `emptyDir` each pod would otherwise generate its own secret, so a session cookie from one pod is rejected by the other and upstream keys encrypted by one pod cannot be decrypted by the other | `secret.yaml` |
-| Readiness on `/readyz` | a pod that cannot reach the database receives no traffic | `deployment.yaml` |
+| PostgreSQL (or MySQL) via `DATABASE_URL` | every replica sees the same servers, rules, users and keys | `ha/secret.yaml` |
+| `REDIS_URL` | events fan out to every replica's WebSockets, so any topology shows all traffic | `ha/secret.yaml` |
+| A fixed `RMT_SECRET_KEY` | **required**: each pod would otherwise generate its own secret, so a session cookie from one pod is rejected by the other and upstream keys encrypted by one pod cannot be decrypted by the other | `ha/secret.yaml` |
+| A `ReadWriteMany` volume for `/data` | an avatar uploaded through one replica is served by every replica; needs a shared StorageClass (NFS, CephFS, Longhorn RWX, EFS, Azure Files), otherwise the claim stays `Pending` | `ha/pvc.yaml` |
+| Readiness on `/readyz` | a pod that cannot reach the database receives no traffic | `ha/deployment.yaml` |
 
 Keep the per-process caveats of [3.8](#38-why-the-sqlite-deployment-is-single-replica) in mind: divide
 `max_concurrent_requests` and rpm limits by the replica count (or route capacity-limited servers through one replica),
@@ -786,6 +807,9 @@ docker cp rmt:/data/.secret_key ./rmt-secret_key   # without it, stored upstream
 data directory, start RMT. `schema_sync` upgrades an older backup on start.
 
 **PostgreSQL / MySQL:** use the engine's own tools (`pg_dump`, `mysqldump`) and back up `RMT_SECRET_KEY` with them.
+
+**Avatars** are plain files in `avatars/` inside the data directory: copy that folder along with the database (an
+avatar whose file is missing falls back to the default icon in the UI).
 
 ---
 
@@ -977,12 +1001,12 @@ in which case it uses the same certificate.
 
 ### 4.10 Container and Kubernetes hardening
 
-| Control | Docker image (`deploy/Dockerfile`) | Kubernetes (`deploy/k8s/deployment.yaml`) |
+| Control | Docker image (`deploy/Dockerfile`) | Kubernetes (`deploy/k8s/{standard,ha}/deployment.yaml`) |
 |---|---|---|
-| Non-root | `USER rmt` (system user, no login shell) | `runAsNonRoot: true` |
+| Non-root | `USER rmt` (system user 999:999, no login shell) | `runAsNonRoot: true`, `runAsUser` / `runAsGroup` 999 (a numeric id: kubelet cannot verify a user name), `fsGroup: 999` |
 | Privilege escalation | n/a | `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]` |
 | Seccomp | runtime default | `seccompProfile: RuntimeDefault` |
-| Filesystem | writable `/data` volume only needed | `readOnlyRootFilesystem: true`; `emptyDir` for `/data` and `/tmp` |
+| Filesystem | writable `/data` volume only needed | `readOnlyRootFilesystem: true`; PersistentVolumeClaim for `/data` (RWO `standard`, RWX `ha`), `emptyDir` for `/tmp` |
 | Health | `HEALTHCHECK` → `deploy/healthcheck.py` → `/healthz` | `livenessProbe` `/healthz`, `readinessProbe` `/readyz` |
 | Resources | n/a | requests 250m CPU / 384Mi, limits 2 CPU / 1Gi |
 | Image | multi-stage; no build tools in the runtime stage; dependencies from `uv.lock` with `--frozen` | pin your published image by digest |

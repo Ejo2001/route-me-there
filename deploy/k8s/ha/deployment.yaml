@@ -27,6 +27,13 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
+        # The image's `rmt` user (uid/gid pinned in deploy/Dockerfile). A numeric id is required: with only the
+        # image's user name kubelet cannot verify runAsNonRoot and refuses to start the container.
+        runAsUser: 999
+        runAsGroup: 999
+        # The volume is group-owned by this gid so the non-root user can write avatars to it.
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -76,9 +83,10 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
-        # With PostgreSQL + RMT_SECRET_KEY from the Secret nothing durable lives here.
+        # PostgreSQL holds the database; /data keeps the uploaded avatars, shared by every replica (pvc.yaml, RWX).
         - name: data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: rmt-data
         - name: tmp
           emptyDir: {}
       terminationGracePeriodSeconds: 60

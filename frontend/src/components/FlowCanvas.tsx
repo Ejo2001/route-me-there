@@ -30,6 +30,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent
 import { ModelMissingHint } from "@/components/FormHints";
 import { ModelCombobox } from "@/components/ModelCombobox";
 import { ModelRemap } from "@/components/ModelRemap";
+import { Avatar } from "@/components/Avatar";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { RuleSentence } from "@/components/RuleSentence";
 import { StatusDot } from "@/components/StatusBadge";
@@ -364,7 +365,7 @@ function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
         </Select>
         <label className="text-xs text-foreground">Model on Server:</label>
         <div className="flex items-center gap-2">
-          {backend && <ProviderIcon provider={backend.provider_type} className="h-6 w-6 shrink-0 text-[10px]" />}
+          {backend && <Avatar url={backend.avatar_url} label={`${backend.name} avatar`} fallback={<ProviderIcon provider={backend.provider_type} className="h-6 w-6 shrink-0 text-[10px]" />} className="h-6 w-6 rounded-md" />}
           <ModelCombobox className="min-w-0 flex-1" value={step.upstream_model} onChange={(v) => patch({ upstream_model: v })} options={backend?.discovered_models ?? []} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label="Model on this server" />
         </div>
         <label className={cn("nodrag flex items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-1.5 text-xs", !backend?.wol_enabled && "opacity-60")} title={backend && !backend.wol_enabled ? `${backend.name} has no Wake-on-LAN configured (Backends → Edit)` : undefined}>

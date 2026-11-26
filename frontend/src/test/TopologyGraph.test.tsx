@@ -25,6 +25,35 @@ describe("<TopologyGraph />", () => {
     }
   });
 
+  it("brands the gateway card with the RMT app icon and shows a server's avatar instead of its provider badge", () => {
+    const pic = `/api/avatars/backend-${"c".repeat(32)}.png`;
+    render(<TopologyGraph {...base} backends={[{ ...backend, avatar_url: pic }, { ...backend, id: 2, name: "plain" }]} />);
+    expect(screen.getByTestId("gateway-logo").getAttribute("src")).toBe("/rmt-icon-192.png");
+    expect(within(screen.getByTestId("backend-node-1")).getByAltText("gpu-node-1 avatar").getAttribute("src")).toBe(pic);
+    expect(within(screen.getByTestId("backend-node-2")).queryByRole("img")).toBeNull(); // no avatar: the provider badge stays
+  });
+
+  it("shows a user's avatar on their card and falls back to the user badge without a usable one", () => {
+    const pic = `/api/avatars/user-${"a".repeat(32)}.webp`;
+    const keys = [key, { ...key, id: 8, name: "Dave's", user_id: 9, username: "dave" }, { ...key, id: 11, name: "Spare", user_id: null, username: null }] as ApiKey[];
+    const users = [{ id: 3, username: "alice", avatar_url: pic }, { id: 4, username: "bob", avatar_url: null }, { id: 5, username: "carol", avatar_url: "https://cdn.example/carol.png" }];
+    render(<TopologyGraph {...base} apiKeys={keys} users={users} />);
+    const alice = screen.getByTestId("user-keys-node-alice");
+    expect(within(alice).getByAltText("alice avatar").getAttribute("src")).toBe(pic);
+    expect(alice.querySelector("svg.lucide-user-round")).toBeNull();
+    // no avatar, a URL that is not a generated one (never used as src), a user known only from a key: the badge
+    for (const name of ["bob", "carol", "dave"]) {
+      const card = screen.getByTestId(`user-keys-node-${name}`);
+      expect(within(card).queryByRole("img", { hidden: true })).toBeNull();
+      expect(card.querySelector("svg.lucide-user-round")).not.toBeNull();
+    }
+    expect(screen.getByTestId("user-keys-node-unowned").querySelector("img")).toBeNull();
+    // a picture that no longer loads falls back too
+    fireEvent.error(within(alice).getByAltText("alice avatar"));
+    expect(within(alice).queryByAltText("alice avatar")).toBeNull();
+    expect(alice.querySelector("svg.lucide-user-round")).not.toBeNull();
+  });
+
   it("names the model that is really answering on the server node and highlights its pill", () => {
     render(<TopologyGraph {...base} inFlight={[request(1, "response"), request(2, "request")]} activeStreams={1} />);
     const list = screen.getByTestId("backend-requests-1");

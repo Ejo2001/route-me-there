@@ -30,6 +30,7 @@ from app.api.schemas import KioskLoginRequest, MessageOut
 from app.api.ws import Heartbeat, hardware_event, hardware_sample, in_flight_ids, in_flight_snapshot
 from app.core.security import create_kiosk_token, decode_kiosk_token, verify_password
 from app.db.models import ApiKey, BackendServer, GatewaySettings, ModelRoute, User
+from app.services.avatars import avatar_url
 from app.services.event_bus import make_event
 
 log = logging.getLogger("rmt.kiosk")
@@ -189,7 +190,7 @@ class KioskPrivacy:
 def _backend_out(b: BackendServer) -> dict:
     return {
         "id": b.id, "name": b.name, "provider_type": b.provider_type.value, "status": b.status.value,
-        "latency_ms": b.last_latency_ms, "wol_enabled": b.wol_enabled,
+        "latency_ms": b.last_latency_ms, "wol_enabled": b.wol_enabled, "avatar_url": avatar_url(b.avatar_path),
         "last_checked_at": b.last_checked_at.isoformat() if b.last_checked_at else None,
     }
 

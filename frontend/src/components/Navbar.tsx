@@ -1,10 +1,11 @@
 import { motion } from "framer-motion";
-import { Activity, KeyRound, LogOut, Route as RouteIcon, Server, Settings, Tv, Users } from "lucide-react";
+import { Activity, KeyRound, LogOut, Route as RouteIcon, Server, Settings, Tv, UserRound, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import wordmarkOnDark from "@/assets/rmt-lockup-wordmark-on-dark.svg";
 import wordmarkOnLight from "@/assets/rmt-lockup-wordmark-on-light.svg";
 import { useAuth } from "@/auth";
+import { Avatar } from "@/components/Avatar";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -124,7 +125,19 @@ export function Navbar({ connected }: { connected: boolean }) {
             </Tooltip>
           )}
           <ThemeToggle />
-          <div className="hidden items-center gap-2 pl-1 text-sm sm:flex">
+          {user && (
+            <Avatar
+              url={user.avatar_url}
+              label={`${user.username} avatar`}
+              className="ml-1 h-7 w-7 border border-border"
+              fallback={
+                <span className="ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-muted-foreground" data-testid="navbar-avatar-fallback">
+                  <UserRound className="h-4 w-4" />
+                </span>
+              }
+            />
+          )}
+          <div className="hidden items-center gap-2 text-sm sm:flex">
             <span className="text-muted-foreground">{user?.username}</span>
             {user && <span className={cn("rounded-full border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide", isAdmin(user) ? "border-emerald-500/40 text-emerald-500" : "border-border text-muted-foreground")}>{user.role}</span>}
           </div>

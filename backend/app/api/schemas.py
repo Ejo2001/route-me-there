@@ -5,9 +5,10 @@ import re
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from app.db.models import DEFAULT_WORKSPACE, BackendStatus, OfflinePolicy, ProviderType, RoutingMode, UserRole
+from app.services import avatars
 
 
 # ---------------------------------------------------------------- auth
@@ -90,6 +91,13 @@ class UserOut(BaseModel):
     created_at: datetime
     updated_at: datetime | None = None
     last_login_at: datetime | None = None
+    # The stored file name stays server side; clients get the URL it is served at.
+    avatar_path: str | None = Field(default=None, exclude=True)
+
+    @computed_field
+    @property
+    def avatar_url(self) -> str | None:
+        return avatars.avatar_url(self.avatar_path)
 
     @field_validator("allowed_backends", "allowed_models", mode="before")
     @classmethod
@@ -245,7 +253,7 @@ class KioskLoginRequest(BaseModel):
 
 
 _SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
-RESERVED_SLUGS = {"admin", "auth", "kiosk", "ws", "v1", "docs", "openapi.json", "metrics", "healthz", "readyz", "api"}
+RESERVED_SLUGS = {"admin", "auth", "kiosk", "ws", "v1", "docs", "openapi.json", "metrics", "healthz", "readyz", "api", "avatars"}
 
 
 class GatewaySettingsUpdate(BaseModel):
@@ -468,6 +476,12 @@ class BackendOut(BaseModel):
     has_webhook_token: bool = False
     created_at: datetime
     updated_at: datetime
+    avatar_path: str | None = Field(default=None, exclude=True)
+
+    @computed_field
+    @property
+    def avatar_url(self) -> str | None:
+        return avatars.avatar_url(self.avatar_path)
 
     @classmethod
     def from_model(cls, backend) -> "BackendOut":

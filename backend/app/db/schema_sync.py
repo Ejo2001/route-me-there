@@ -129,6 +129,12 @@ def apply_0012(conn: Connection) -> None:
     _add_columns(conn, "gateway_settings", [sa.Column("kiosk_show_hardware", sa.Boolean(), nullable=False, server_default=sa.false())])
 
 
+def apply_0013(conn: Connection) -> None:
+    """Revision 0013: user and backend avatars (file names inside {data_dir}/avatars)."""
+    _add_columns(conn, "users", [sa.Column("avatar_path", sa.String(length=255), nullable=True)])
+    _add_columns(conn, "backend_servers", [sa.Column("avatar_path", sa.String(length=255), nullable=True)])
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -138,3 +144,4 @@ def sync_schema(conn: Connection) -> None:
     apply_0010(conn)
     apply_0011(conn)
     apply_0012(conn)
+    apply_0013(conn)

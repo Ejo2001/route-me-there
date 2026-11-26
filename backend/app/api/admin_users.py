@@ -12,6 +12,7 @@ from app.api.deps import get_db, require_admin
 from app.api.schemas import MessageOut, PasswordReset, UserCreate, UserOut, UserUpdate, UserUsage, UserWithUsage
 from app.core.security import hash_password
 from app.db.models import ApiKey, RequestLog, User, UserRole
+from app.services.avatars import clear_avatar, remove_avatar, replace_avatar
 
 router = APIRouter(prefix="/api/admin/users", tags=["admin:users"], dependencies=[Depends(require_admin)])
 
@@ -124,16 +125,33 @@ async def reset_password(user_id: int, body: PasswordReset, session: AsyncSessio
     return MessageOut(message=f"Password for {user.username} reset")
 
 
+@router.put("/{user_id}/avatar", response_model=UserWithUsage)
+async def set_avatar(user_id: int, request: Request, session: AsyncSession = Depends(get_db)):
+    """Set a user's avatar: the raw PNG / JPEG / WebP / GIF image is the request body."""
+    user = await _get_or_404(session, user_id)
+    await replace_avatar(request, session, user, "user")
+    return await _with_usage(session, user)
+
+
+@router.delete("/{user_id}/avatar", response_model=UserWithUsage)
+async def remove_avatar_of(user_id: int, request: Request, session: AsyncSession = Depends(get_db)):
+    user = await _get_or_404(session, user_id)
+    await clear_avatar(request, session, user)
+    return await _with_usage(session, user)
+
+
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_user(user_id: int, session: AsyncSession = Depends(get_db), admin: User = Depends(require_admin)):
+async def delete_user(user_id: int, request: Request, session: AsyncSession = Depends(get_db), admin: User = Depends(require_admin)):
     user = await _get_or_404(session, user_id)
     if user.id == admin.id:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="You cannot delete your own account")
     if user.role == UserRole.ADMIN and user.is_active and await _admin_count(session) <= 1:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="At least one active admin account must remain")
     # Keys owned by the user cascade; request logs keep their rows with user_id set to NULL.
+    avatar = user.avatar_path
     await session.delete(user)
     await session.commit()
+    remove_avatar(request.app.state.settings, avatar)
     return None
 
 

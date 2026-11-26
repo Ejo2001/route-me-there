@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Shared by both deployment paths; apply one of them, never this directory on its own:
+#   kubectl apply -k deploy/k8s/standard   # 1 replica, SQLite on a ReadWriteOnce volume (the default)
+#   kubectl apply -k deploy/k8s/ha         # 2+ replicas, PostgreSQL + Redis, ReadWriteMany volume
+namespace: rmt
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - service.yaml
+  - ingress.yaml

@@ -106,7 +106,7 @@ jobs:
   #   3. Uncomment `tags: ["v*.*.*"]` under `push:` at the top of this file.
   #   4. Uncomment the job below. It runs only for pushed version tags, never for pull requests, so the token never
   #      reaches code from a fork. Add `environment: release` to the job to require a manual approval as well.
-  #   5. Deploy what it pushed by digest (deploy/k8s, compose): <repository>:<tag>@sha256:<digest>, as printed in the
+  #   5. Deploy what it pushed by digest (deploy/k8s/standard or ha, compose): <repository>:<tag>@sha256:<digest>, as printed in the
   #      run summary. dependency-pin-check.yml rejects manifests that reference the image by tag only.
   #
   # publish:

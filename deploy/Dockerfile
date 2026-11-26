@@ -33,7 +33,9 @@ RUN uv sync --frozen --no-dev
 COPY --from=frontend /build/dist /app/static
 COPY deploy/healthcheck.py /app/healthcheck.py
 
-RUN groupadd --system rmt && useradd --system --gid rmt --home-dir /app --shell /usr/sbin/nologin rmt \
+# uid/gid 999 (the first system id Debian hands out, pinned so it cannot drift): the k8s manifests run as 999 and give
+# their volume to group 999 (runAsUser / fsGroup), and existing /data volumes keep their owner.
+RUN groupadd --system --gid 999 rmt && useradd --system --uid 999 --gid rmt --home-dir /app --shell /usr/sbin/nologin rmt \
     && mkdir -p /data && chown -R rmt:rmt /data /app
 USER rmt
 

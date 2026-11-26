@@ -1,6 +1,8 @@
 import { AlertCircle, Check, Copy, Globe, KeyRound, Loader2, Lock, Save, Server, ShieldCheck, Tv, UserRound, Waypoints, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { useOptionalAuth } from "@/auth";
+import { AvatarUpload } from "@/components/Avatar";
 import { KIOSK_CHANGED_EVENT } from "@/components/Navbar";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -225,6 +227,7 @@ function SaveStatus({ state }: { state: SaveState }) {
 
 export default function Settings() {
   const { toast } = useToast();
+  const auth = useOptionalAuth();
   const [settings, setSettings] = useState<GatewaySettings | null>(null);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -424,7 +427,29 @@ export default function Settings() {
 
       <KioskSection settings={settings} apply={apply} />
 
-      <Section icon={UserRound} accent="bg-amber-500/15 text-amber-500" title="Your account" description="Change the password of the account you are logged in with.">
+      <Section icon={UserRound} accent="bg-amber-500/15 text-amber-500" title="Your account" description="The picture shown next to your name, and the password of the account you are logged in with.">
+        {auth?.user && (
+          <div className="mb-5 border-b border-border pb-5">
+            <AvatarUpload
+              id="s-avatar"
+              url={auth.user.avatar_url}
+              label="your avatar"
+              fallback={
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-muted-foreground">
+                  <UserRound className="h-6 w-6" />
+                </span>
+              }
+              onUpload={async (file) => {
+                auth.updateUser(await api.auth.uploadAvatar(file)); // the header and this preview follow at once
+                setStatus({ kind: "saved", message: "Avatar updated" });
+              }}
+              onRemove={async () => {
+                auth.updateUser(await api.auth.removeAvatar());
+                setStatus({ kind: "saved", message: "Avatar removed" });
+              }}
+            />
+          </div>
+        )}
         <form className="grid gap-5" onSubmit={changePassword}>
           <div className="grid gap-5 sm:grid-cols-3">
             <div className="grid gap-1.5">

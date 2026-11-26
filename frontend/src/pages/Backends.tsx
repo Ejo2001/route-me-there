@@ -3,6 +3,7 @@ import { Loader2, Pencil, Plus, Power, Radar, RefreshCw, Search, Trash2, Zap } f
 import { Switch } from "@/components/ui/switch";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { Avatar } from "@/components/Avatar";
 import { BackendModal } from "@/components/BackendModal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ModelRemap } from "@/components/ModelRemap";
@@ -204,7 +205,7 @@ export default function Backends() {
                 <motion.div key={b.id} layout initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.97 }}>
                   <Card className="flex h-full flex-col gap-4 p-4">
                     <div className="flex items-start gap-3">
-                      <ProviderIcon provider={b.provider_type} className="h-9 w-9 text-sm" />
+                      <Avatar url={b.avatar_url} label={`${b.name} avatar`} fallback={<ProviderIcon provider={b.provider_type} className="h-9 w-9 text-sm" />} className="h-9 w-9 rounded-md" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <h2 className="min-w-0 break-words font-semibold">{b.name}</h2>
@@ -307,6 +308,7 @@ export default function Backends() {
           toast({ title: editing ? `Updated ${saved.name}` : `Added ${saved.name}`, variant: "success" });
           void load();
         }}
+        onAvatarChanged={(saved) => setBackends((list) => list.map((b) => (b.id === saved.id ? { ...b, avatar_url: saved.avatar_url ?? null } : b)))}
       />
       <ConfirmDialog
         open={deleting !== null}

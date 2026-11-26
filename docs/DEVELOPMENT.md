@@ -87,7 +87,7 @@ route-me-there/
 │   │   ├── db/                 ORM models, async engine, schema_sync, database URL handling
 │   │   ├── core/               settings, security primitives, TLS
 │   │   └── vendor/swagger-ui/  vendored Swagger UI (offline /api/docs)
-│   ├── alembic/                migrations 0001–0012
+│   ├── alembic/                migrations 0001–0013
 │   ├── tests/                  pytest suite (conftest.py fixtures, fakes.py fake upstreams)
 │   ├── pyproject.toml          exact (==) dependency pins
 │   ├── uv.lock                 full locked tree with hashes
@@ -102,7 +102,7 @@ route-me-there/
 │   ├── package.json            exact dependency versions
 │   ├── package-lock.json       full locked tree with integrity hashes
 │   └── .npmrc                  save-exact=true
-├── deploy/                     Dockerfile, docker-compose.yml, k8s/ (Kustomize), healthcheck.py
+├── deploy/                     Dockerfile, docker-compose.yml, k8s/ (Kustomize: base, standard, ha), healthcheck.py
 ├── docs/                       ARCHITECTURE.md, DEVELOPMENT.md, images/
 ├── .github/                    workflows/, scripts/check_pins.py, issue and pull request templates
 ├── .env.example                every environment variable, for source checkouts
@@ -440,7 +440,7 @@ reported without failing the build (run the script with `--strict` to turn warni
 - **Warning** for an unpinned `[build-system] requires` entry: `uv.lock` does not cover build backends, so the pin
   in `pyproject.toml` is the only thing fixing it. The backend's build backend is pinned (`hatchling==1.33.0`), so
   this does not fire today.
-- **Notice:** `deploy/k8s/deployment.yaml` uses the placeholder `ghcr.io/example/rmt:1.0.0`. It is on the script's
+- **Notice:** `deploy/k8s/standard/deployment.yaml` and `deploy/k8s/ha/deployment.yaml` use the placeholder `ghcr.io/example/rmt:1.0.0`. It is on the script's
   explicit allowlist (`ALLOWED_UNPINNED_IMAGES`) because it has to be replaced by your own image anyway; deploy that
   image by digest.
 

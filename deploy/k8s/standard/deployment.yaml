@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rmt
+  namespace: rmt
+  labels:
+    app.kubernetes.io/name: rmt
+spec:
+  # SQLite is a single-writer file: exactly one RMT process (docs/ARCHITECTURE.md §3.8). Use deploy/k8s/ha to scale out.
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rmt
+  # The old pod releases the ReadWriteOnce volume and rmt.db before the new one starts (a rolling update would run
+  # two pods against one SQLite file, or hang on a volume still attached to another node).
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rmt
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        # The image's `rmt` user (uid/gid pinned in deploy/Dockerfile). A numeric id is required: with only the
+        # image's user name kubelet cannot verify runAsNonRoot and refuses to start the container.
+        runAsUser: 999
+        runAsGroup: 999
+        # The volume is group-owned by this gid so the non-root user can write the database and avatars to it.
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rmt
+          image: ghcr.io/example/rmt:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: inference
+              containerPort: 8000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: rmt-config
+            - secretRef:
+                name: rmt-secrets
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 250m
+              memory: 384Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # SQLite database, generated secret key and uploaded avatars: they survive restarts on this volume (pvc.yaml, RWO).
+        - name: data
+          persistentVolumeClaim:
+            claimName: rmt-data
+        - name: tmp
+          emptyDir: {}
+      terminationGracePeriodSeconds: 60

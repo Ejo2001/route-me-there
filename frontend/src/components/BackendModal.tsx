@@ -1,6 +1,7 @@
 import { CheckCircle2, ChevronDown, Eye, EyeOff, Lightbulb, Loader2, Lock, Radar, Unlock, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { CUSTOM_PROVIDER, PROVIDER_META } from "@/components/ProviderIcon";
+import { AvatarUpload } from "@/components/Avatar";
+import { CUSTOM_PROVIDER, PROVIDER_META, ProviderIcon } from "@/components/ProviderIcon";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -113,11 +114,14 @@ export function BackendModal({
   onOpenChange,
   backend,
   onSaved,
+  onAvatarChanged,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   backend: Backend | null;
   onSaved: (backend: Backend) => void;
+  /** The avatar is saved at once by its own endpoint (the modal stays open). */
+  onAvatarChanged?: (backend: Backend) => void;
 }) {
   const [form, setForm] = useState<FormState>(EMPTY);
   const [touchedUrl, setTouchedUrl] = useState(false);
@@ -130,9 +134,11 @@ export function BackendModal({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<BackendTestConfigResult | null>(null);
   const [advanced, setAdvanced] = useState(false);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
+      setAvatarUrl(backend?.avatar_url ?? null);
       const initial = backend ? fromBackend(backend) : EMPTY;
       setForm(initial);
       setAdvanced(hasCustomWol(initial));
@@ -253,6 +259,28 @@ export function BackendModal({
             void submit();
           }}
         >
+          {backend && (
+            <div className="grid gap-1.5">
+              <Label htmlFor="b-avatar">Avatar</Label>
+              <AvatarUpload
+                id="b-avatar"
+                url={avatarUrl}
+                label={`${backend.name} avatar`}
+                className="rounded-xl"
+                fallback={<ProviderIcon provider={backend.provider_type} className="h-12 w-12 text-lg" />}
+                onUpload={async (file) => {
+                  const saved = await api.backends.uploadAvatar(backend.id, file);
+                  setAvatarUrl(saved.avatar_url ?? null);
+                  onAvatarChanged?.(saved);
+                }}
+                onRemove={async () => {
+                  const saved = await api.backends.removeAvatar(backend.id);
+                  setAvatarUrl(null);
+                  onAvatarChanged?.(saved);
+                }}
+              />
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-1.5">
               <Label htmlFor="b-name">Name</Label>

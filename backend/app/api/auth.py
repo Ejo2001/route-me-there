@@ -24,6 +24,7 @@ from app.core.security import create_session_token, hash_password, verify_passwo
 from app.db.models import GatewaySettings, User, UserRole, utcnow
 from app.db.session import Database, probe_database
 from app.db.urls import DatabaseUrlError, build_database_url, engine_of, ensure_sqlite_inside, redact_database_url
+from app.services.avatars import clear_avatar, replace_avatar
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -218,3 +219,20 @@ async def change_password(body: PasswordChange, user: User = Depends(require_use
     row.password_hash = hash_password(body.new_password)
     await session.commit()
     return MessageOut(message="Password updated")
+
+
+@router.put("/me/avatar", response_model=UserOut)
+async def set_my_avatar(request: Request, user: User = Depends(require_user), session: AsyncSession = Depends(get_db)):
+    """Any logged-in account may set its own avatar: the raw PNG / JPEG / WebP / GIF image is the request body."""
+    row = await session.get(User, user.id)
+    assert row is not None
+    await replace_avatar(request, session, row, "user")
+    return UserOut.model_validate(row)
+
+
+@router.delete("/me/avatar", response_model=UserOut)
+async def remove_my_avatar(request: Request, user: User = Depends(require_user), session: AsyncSession = Depends(get_db)):
+    row = await session.get(User, user.id)
+    assert row is not None
+    await clear_avatar(request, session, row)
+    return UserOut.model_validate(row)

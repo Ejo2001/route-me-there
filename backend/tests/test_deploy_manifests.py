@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
@@ -88,26 +89,65 @@ def test_api_port_can_be_disabled_or_collapsed(tmp_path, monkeypatch):
     assert Settings(RMT_DATA_DIR=str(tmp_path)).effective_api_port == 9000
 
 
-def test_kubernetes_manifests_are_consistent():
-    k8s = DEPLOY / "k8s"
-    kustomization = yaml.safe_load((k8s / "kustomization.yaml").read_text())
-    docs = {}
+def _kustomize(directory: Path) -> list[dict]:
+    """The objects a kustomization lists, following directory resources (`../base`) like `kubectl apply -k`."""
+    kustomization = yaml.safe_load((directory / "kustomization.yaml").read_text())
+    docs: list[dict] = []
     for name in kustomization["resources"]:
-        for doc in _load_all(k8s / name):
-            docs[doc["kind"]] = doc
-    assert set(docs) == {"Namespace", "ConfigMap", "Secret", "Deployment", "Service", "Ingress"}
-    for kind in ("ConfigMap", "Secret", "Deployment", "Service", "Ingress"):
+        path = directory / name
+        docs.extend(_kustomize(path) if path.is_dir() else _load_all(path))
+    return docs
+
+
+def _dockerfile_ids() -> tuple[int, int]:
+    match = re.search(r"groupadd --system --gid (\d+) rmt && useradd --system --uid (\d+) ", (DEPLOY / "Dockerfile").read_text())
+    assert match, "deploy/Dockerfile must pin the rmt user's uid and gid (the k8s manifests run as them)"
+    return int(match.group(2)), int(match.group(1))
+
+
+def test_kubernetes_has_a_standard_and_an_ha_path():
+    k8s = DEPLOY / "k8s"
+    assert sorted(p.name for p in k8s.iterdir() if p.is_dir()) == ["base", "ha", "standard"]
+    # no kustomization at the top: `kubectl apply -k deploy/k8s` fails instead of picking a storage mode silently
+    assert not (k8s / "kustomization.yaml").exists()
+    base = {doc["kind"] for doc in _kustomize(k8s / "base")}
+    assert base == {"Namespace", "ConfigMap", "Service", "Ingress"}
+
+
+@pytest.mark.parametrize("variant", ["standard", "ha"])
+def test_kubernetes_manifests_are_consistent(variant):
+    docs = {}
+    for doc in _kustomize(DEPLOY / "k8s" / variant):
+        assert doc["kind"] not in docs, f"{doc['kind']} listed twice"
+        docs[doc["kind"]] = doc
+    assert set(docs) == {"Namespace", "ConfigMap", "Secret", "PersistentVolumeClaim", "Deployment", "Service", "Ingress"}
+    for kind in ("ConfigMap", "Secret", "PersistentVolumeClaim", "Deployment", "Service", "Ingress"):
         assert docs[kind]["metadata"]["namespace"] == docs["Namespace"]["metadata"]["name"] == "rmt"
 
     config = docs["ConfigMap"]["data"]
     secret = docs["Secret"]["stringData"]
     assert config["TLS_ENABLED"] == "false" and config["PORT"] == "8080" and config["API_PORT"] == "8000"
-    assert {"RMT_SECRET_KEY", "RMT_ADMIN_USER", "RMT_ADMIN_PASSWORD", "DATABASE_URL", "REDIS_URL"} <= set(secret)
-    assert secret["DATABASE_URL"].startswith("postgresql+asyncpg://") and secret["REDIS_URL"].startswith("redis://")
+    assert {"RMT_SECRET_KEY", "RMT_ADMIN_USER", "RMT_ADMIN_PASSWORD"} <= set(secret)
 
     deployment = docs["Deployment"]
-    assert deployment["spec"]["replicas"] >= 2
-    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    claim = docs["PersistentVolumeClaim"]
+    if variant == "standard":
+        # SQLite: one process, its volume released before the next pod starts, plain single-node storage
+        assert deployment["spec"]["replicas"] == 1 and deployment["spec"]["strategy"]["type"] == "Recreate"
+        assert claim["spec"]["accessModes"] == ["ReadWriteOnce"]
+        assert "DATABASE_URL" not in secret and "REDIS_URL" not in secret
+    else:
+        # several replicas share PostgreSQL, Redis and the avatar volume
+        assert deployment["spec"]["replicas"] >= 2 and deployment["spec"]["strategy"]["type"] == "RollingUpdate"
+        assert claim["spec"]["accessModes"] == ["ReadWriteMany"]
+        assert secret["DATABASE_URL"].startswith("postgresql+asyncpg://") and secret["REDIS_URL"].startswith("redis://")
+        assert secret["RMT_SECRET_KEY"]  # every replica must sign and decrypt with the same key
+    pod = deployment["spec"]["template"]["spec"]
+    uid, gid = _dockerfile_ids()
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert (pod["securityContext"]["runAsUser"], pod["securityContext"]["runAsGroup"], pod["securityContext"]["fsGroup"]) == (uid, gid, gid)
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    container = pod["containers"][0]
     refs = {list(ref.values())[0]["name"] for ref in container["envFrom"]}
     assert refs == {docs["ConfigMap"]["metadata"]["name"], docs["Secret"]["metadata"]["name"]}
     assert container["ports"][0]["containerPort"] == int(config["PORT"])
@@ -116,8 +156,10 @@ def test_kubernetes_manifests_are_consistent():
     assert container["readinessProbe"]["httpGet"]["path"] == "/readyz"
     assert container["livenessProbe"]["httpGet"]["path"] == "/healthz"
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
-    mounts = {m["mountPath"] for m in container["volumeMounts"]}
-    assert config["RMT_DATA_DIR"] in mounts
+    mounts = {m["mountPath"]: m["name"] for m in container["volumeMounts"]}
+    data_volume = volumes[mounts[config["RMT_DATA_DIR"]]]
+    # /data survives restarts: the database (standard) and uploaded avatars live there
+    assert data_volume["persistentVolumeClaim"]["claimName"] == claim["metadata"]["name"]
     labels = deployment["spec"]["selector"]["matchLabels"]
     assert deployment["spec"]["template"]["metadata"]["labels"] == labels
 
