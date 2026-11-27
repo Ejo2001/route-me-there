@@ -91,7 +91,10 @@ publishes carries the identity tags (`ProxyRequest.tags`) so the UI can attribut
 (no key and no owning user; kiosk privacy keeps it, so a request whose identity was hidden is never counted as
 anonymous). `/api/admin/stats` reports that bucket as `requests_anonymous`. `_record` writes a
 `RequestLog` (tokens from upstream usage or estimated via `translators.estimate_*`; prompt/response text only when
-`GatewaySettings.log_chat_content` is on). **Stream usage:** `start_openai_upstream` adds
+`GatewaySettings.log_chat_content` is on). A `model` longer than `router_engine.MAX_MODEL_NAME_LENGTH` (255, the
+log column) is refused with 400 before routing, so every routed request gets the log row its rpd / token quotas count;
+Prometheus series take `RequestContext.metric_model` (the matched rule's name, `*` for the catch-all, or a model a
+server reported), never the client's string. **Stream usage:** `start_openai_upstream` adds
 `stream_options.include_usage` on the client's behalf (`UpstreamStart.usage_injected`; retried without it if a
 strict server rejects the field), `_tracked_stream` reads the counts in any form (`translators.stream_usage`:
 OpenAI `usage`, Ollama `prompt_eval_count` / `eval_count`, llama.cpp `timings`) and withholds the usage-only chunk
@@ -136,7 +139,8 @@ its own `finally` never runs) gets the upstream closed and a `REQUEST_COMPLETED`
 keeps a ghost "in flight" request.
 
 ### State shared via `app.state`
-`settings`, `db` (engine + session factory), `secret_box` (Fernet), `hardware` (`services/hardware.HardwareMonitor`), `gateway` (`GatewayRuntime`, in-memory mirror of
+`settings`, `db` (engine + session factory), `secret` (the application secret: JWTs, setup code), `secret_box` (Fernet),
+`login_limiter` / `kiosk_limiter` (`auth.LoginRateLimiter`), `hardware` (`services/hardware.HardwareMonitor`), `gateway` (`GatewayRuntime`, in-memory mirror of
 the single `gateway_settings` row, updated by the settings API), `gateway_slug`, `router_engine`, `health_worker`,
 `wol_service`, `event_bus`, `metrics`, `api_key_limiter`.
 
@@ -147,6 +151,30 @@ scoped to their `user_id`; `/api/admin/backends` lists only `allowed_backends`; 
 events tagged with their `user_id` plus status of permitted servers (`ws.event_visible`). The frontend mirrors this
 with `isAdmin/canManage*` helpers, `LockedOverlay` / `LockedBadge` ("Contact admin to request access") and admin-only
 routes `/users` and `/settings`.
+
+**Sessions end server side.** The JWT carries `sep` = `User.session_epoch` (migration 0014) and `deps._user_from_token`
+rejects it once the epoch moved on (no claim = 0, so pre-0014 cookies survive an upgrade). `User.end_sessions()` moves
+it: logout (every device, copied cookies too), the account's own password change (every other session;
+`set_session_cookie` re-issues this browser's cookie), an admin's password reset (all of them; an admin resetting
+their own keeps this browser) and deactivation (re-enabling does not revive them). An open topology socket is checked
+only at connect. **Login limits:** `LoginRateLimiter.acquire(ip)` counts the attempt and checks the budget
+(`LOGIN_MAX_FAILURES_PER_MINUTE`, 5) in one synchronous step **before** the password is verified, `reset` on success;
+login and kiosk have one limiter each. Argon2 runs only through `security.hash_password_async` /
+`verify_password_async` on `_argon2_pool` (`ARGON2_WORKERS` = 2 threads), never on the loop both listeners share;
+`verify_password_async(password, None)` checks a decoy hash, so an unknown username costs as long as a wrong password.
+**First run:** while no account exists, `/api/auth/setup` and `/api/auth/setup/test-db` answer 403 without the
+`X-RMT-Setup-Code` header (`auth._require_setup_code`; the 409 "already set up" comes first). The code is
+`security.setup_code(app.state.secret)` (HMAC, 16 base32 characters, the same on every replica and restart), logged
+by `main.announce_setup_code` at start-up; the Setup page asks for it, tests send `conftest.wizard_headers(app)`.
+**Key ceilings:** what an admin sets on a key owned by another account is recorded in `ApiKey.admin_limits`
+(migration 0015, `admin_keys._bind_admin_limits`) and binds the owner: `_loosens_admin_limits` answers 403 to raising,
+clearing or extending it, and only an admin re-enables a key an admin paused (`lib/api.adminKeyLock` greys the UI).
+Keys no admin touched stay the owner's. **Stored upstream secrets** go only where they were saved for:
+`update_backend` drops the stored key when `base_url` / `provider_type` changes and the webhook token when
+`wol_webhook_url` changes, unless the request brings a new one (`BackendModal.droppedSecrets` warns before saving);
+`test-config` checks the caller's backend ACL and reuses a stored key only for the unchanged address and provider.
+**Start-up secrets:** `Settings` refuses an `RMT_SECRET_KEY` under 32 characters, an `RMT_ADMIN_PASSWORD` under 8 and
+the templates' example values; `__main__` exits naming the variable, never its value.
 
 ### Kiosk display
 `/kioskTopology` (`pages/KioskTopology.tsx`, a top-level route outside `RequireAuth`) is OFF by default
@@ -165,7 +193,8 @@ users not in `GatewaySettings.kiosk_shown_users` ("Show Specific Users on Kiosk"
 stay hidden until ticked; migration 0010 filled it from the old `kiosk_hidden_users`, which is no longer read),
 hidden keys (and model names when `kiosk_show_models` is off, MAC addresses always) server side. The
 privacy switches live only in Settings → Kiosk Display Mode (users on, keys hidden by default). "Lock / Exit
-Kiosk" calls `/api/auth/kiosk-logout` and goes to `/login`. Every control and the cursor are hidden until the
+Kiosk" calls `/api/auth/kiosk-logout` and goes to `/login` (back to the keypad inside a frame: only the kiosk may be
+embedded, see §6.3 **Web UI headers**). Every control and the cursor are hidden until the
 mouse moves and fade out `KIOSK_IDLE_MS` (5 s) later. `GET /api/kiosk/status` is public (enabled / unlocked only).
 
 ### Frontend realtime
@@ -477,9 +506,13 @@ npm run build                        # tsc + vite build -> frontend/dist (served
 ```
 
 Deploy manifests are tested by `backend/tests/test_deploy_manifests.py`; keep ports and env names in sync there.
-`deploy/k8s` has no top-level kustomization: `base/` (Namespace, ConfigMap, Service, Ingress) is shared by
+`deploy/k8s` has no top-level kustomization: `base/` (Namespace, ConfigMap, Service and two Ingresses: `rmt`, the
+admin host, with a private-range `whitelist-source-range`, and `rmt-api`, the inference host) is shared by
 `standard/` (1 replica, SQLite, `ReadWriteOnce` PVC, `strategy: Recreate`) and `ha/` (2 replicas, PostgreSQL +
-Redis, `ReadWriteMany` PVC). Both run as uid/gid 999 with `fsGroup: 999`, pinned in `deploy/Dockerfile`.
+Redis, `ReadWriteMany` PVC). Both run as uid/gid 999 with `fsGroup: 999`, pinned in `deploy/Dockerfile`, and with
+`automountServiceAccountToken: false`. The image is built from the repository root; `.dockerignore` keeps host
+installs (`node_modules`, `.venv`), build output, `.env` files and data out of the context (tested: every tracked file
+the Dockerfile copies must still get through).
 
 ## 4. Conventions
 
@@ -494,6 +527,7 @@ Redis, `ReadWriteMany` PVC). Both run as uid/gid 999 with `fsGroup: 999`, pinned
   `frontend/src/lib/api.ts`.
 - **Tokens** are always reported as prompt, completion and total, never a single merged number.
 - **API keys**: `PATCH is_active` pauses, `DELETE /api/admin/keys/{id}` deletes permanently (there is no soft revoke).
+  An admin's pause or limits on another account's key bind its owner (`ApiKey.admin_limits`, see **Auth & RBAC**).
 - **Privacy**: never add logging of prompt/response content outside the `log_chat_content` gate; never add outbound
   calls that are not to a configured backend.
 - **Energy**: health checks must never wake servers; WoL backends are probed with `tcp_probe` only.
@@ -559,6 +593,17 @@ every change, frontend and backend.
      `Internal Server Error` (`FastAPI(debug=False)`). Upstream / driver messages the user acts on (connection refused,
      authentication failed) may be shown, first line only.
    - **Client identity:** see **Forwarded headers** in §2; `X-Forwarded-For` counts only from `FORWARDED_ALLOW_IPS`.
+   - **Passwords and logins:** hash and verify only through `hash_password_async` / `verify_password_async` (Argon2
+     threads; `None` = decoy for an unknown account); an endpoint that checks a secret takes `LoginRateLimiter.acquire`
+     before it verifies; anything that must sign an account out calls `User.end_sessions()`.
+   - **Secret files:** written with `security.write_private_file` (created `0600`), never `write_text` + `chmod`:
+     `.secret_key`, `certs/key.pem`, `db_config.json`.
+   - **Web UI headers:** every page the SPA route serves gets `bootstrap.UI_HEADERS` (`Referrer-Policy: same-origin`,
+     `nosniff`) and `FRAME_HEADERS` (`frame-ancestors 'none'`, `X-Frame-Options: DENY`), except exactly
+     `/kioskTopology` (`KIOSK_PAGE`), which a dashboard (Home Assistant) may embed. In-app navigation loads no page,
+     so inside a frame `App.tsx` `KioskOnlyInFrames` (`lib/utils.isFramed`) sends every other route to the kiosk: the
+     admin UI is never drawn in a frame. Embedding needs the dashboard and RMT on the same site (the kiosk cookie is
+     `SameSite=Strict`). A full CSP would need a hash for the inline theme script in `index.html`.
    - `backend/tests/test_security_hardening.py` and `frontend/src/test/redirect.test.tsx` guard these rules.
 4. **Dependency Locking.** Core dependencies must remain strictly pinned. Do not introduce unpinned packages (`*` or `^`
    ranges for critical libraries) that could risk supply chain hijacking.

@@ -75,7 +75,13 @@ licensed under the AGPL-3.0.
 - 🕵️ **Spoof-proof client IPs.** `X-Forwarded-For` is only believed from reverse proxies you list, so nobody can dodge
   the login rate limit by inventing an address.
 - 🔐 **Sensible secrets.** Argon2 password hashes, HttpOnly `SameSite=Strict` session cookies, hashed API keys,
-  encrypted upstream keys, and a self-signed TLS certificate generated on first start.
+  encrypted upstream keys, secret files only RMT's own user can read, and a self-signed TLS certificate generated on
+  first start.
+- 🛑 **Logins that hold up.** Five wrong attempts per minute from one address, then `429`, even for a burst of
+  parallel guesses. An unknown username takes as long as a wrong password, so timing gives no accounts away.
+- 🎟️ **Sessions you can end.** Signing out, a password change or reset, and deactivating an account end that account's
+  sessions on every device, copied cookies included.
+- 🔑 **No drive-by setup.** A fresh install can only be claimed with the setup code printed in its log.
 - 🧾 **Metadata-only logs by default.** Prompts and completions are never stored unless an admin switches it on.
 
 ### 🚦 Real-time queuing
@@ -109,6 +115,8 @@ licensed under the AGPL-3.0.
   only as an Argon2 hash). A kiosk session can only *read* the topology and never holds admin rights.
 - 🫥 **Privacy switches.** Choose which users, API keys and model names appear on the wall; MAC addresses never do.
 - 🖱️ **Clean screen.** Controls and the cursor fade out after 5 seconds without mouse movement.
+- 🏡 **Embeddable.** Put the wall in a Home Assistant dashboard: `/kioskTopology` is the one RMT page a dashboard may
+  frame, when both are served from the same site ([details](docs/ARCHITECTURE.md#510-running-a-wall-display)).
 
 ### 🧰 And everything else
 

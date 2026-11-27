@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -44,6 +45,52 @@ def test_dockerfile_pulls_only_digest_pinned_images():
     assert not unpinned, f"pin these images by digest: {unpinned}"
     remote = [line for line in re.findall(r"^ADD\s.*$", text, re.M | re.I) if "://" in line and "--checksum=sha256:" not in line]
     assert not remote, f"a remote ADD needs --checksum=sha256:...: {remote}"
+
+
+def _dockerignored(path: str, patterns: list[str]) -> bool:
+    """Docker's .dockerignore matching: `**` spans directories, `*` and `?` stay within one, a pattern that matches a
+    directory covers everything below it, and the last matching line wins (`!` takes a path back in)."""
+    ignored = False
+    prefixes = ["/".join(path.split("/")[: n + 1]) for n in range(path.count("/") + 1)]
+    for line in patterns:
+        pattern = line.removeprefix("!")
+        regex = re.escape(pattern).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+        if any(re.fullmatch(regex, prefix) for prefix in prefixes):
+            ignored = not line.startswith("!")
+    return ignored
+
+
+def test_dockerignore_keeps_host_installs_and_secrets_out_of_the_build():
+    root = DEPLOY.parent
+    patterns = [line.strip() for line in (root / ".dockerignore").read_text().splitlines() if line.strip() and not line.startswith("#")]
+    for junk in (
+        "frontend/node_modules/esbuild/bin/esbuild",  # would replace the image's own `npm ci` install
+        "frontend/dist/index.html",
+        "backend/.venv/bin/python",
+        "backend/app/__pycache__/main.cpython-312.pyc",
+        ".git/config",
+        ".env",
+        "deploy/.env",
+        "frontend/.env.local",
+        ".data/.secret_key",
+        "backend/.data/db_config.json",
+        "data/rmt.db",
+        "backend/rmt.sqlite3-wal",
+        "certs/key.pem",
+    ):
+        assert _dockerignored(junk, patterns), f".dockerignore must exclude {junk}"
+    # Everything the Dockerfile copies from the context reaches the builder: every tracked file under each COPY source.
+    text = (DEPLOY / "Dockerfile").read_text()
+    sources = [src for args in re.findall(r"^COPY\s+(?!--from)(.+)$", text, re.M) for src in args.split()[:-1]]
+    assert "frontend/" in sources and "backend/app" in sources, sources
+    try:
+        listed = subprocess.run(["git", "ls-files", "-z", "--", *sources], cwd=root, capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("not a git checkout")
+    tracked = [name for name in listed.stdout.decode().split("\0") if name]
+    assert len(tracked) > 50, tracked
+    dropped = [name for name in tracked if _dockerignored(name, patterns)]
+    assert not dropped, f".dockerignore drops files the Dockerfile copies: {dropped}"
 
 
 def test_docker_compose_is_zero_config():
@@ -147,6 +194,7 @@ def test_kubernetes_manifests_are_consistent(variant):
         assert secret["DATABASE_URL"].startswith("postgresql+asyncpg://") and secret["REDIS_URL"].startswith("redis://")
         assert secret["RMT_SECRET_KEY"]  # every replica must sign and decrypt with the same key
     pod = deployment["spec"]["template"]["spec"]
+    assert pod["automountServiceAccountToken"] is False  # RMT never calls the Kubernetes API
     uid, gid = _dockerfile_ids()
     assert pod["securityContext"]["runAsNonRoot"] is True
     assert (pod["securityContext"]["runAsUser"], pod["securityContext"]["runAsGroup"], pod["securityContext"]["fsGroup"]) == (uid, gid, gid)

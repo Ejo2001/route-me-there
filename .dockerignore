@@ -1,0 +1,27 @@
+# Build context of deploy/Dockerfile (the repository root). The image is built from the sources the Dockerfile copies
+# and the lockfiles; local installs, build output, runtime data and secrets never reach the builder. Above all, the
+# host's frontend/node_modules must not overwrite the one `npm ci` installed for the image's platform.
+.git
+**/node_modules
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/*.tsbuildinfo
+frontend/dist
+frontend/coverage
+
+# Runtime data and secrets (see .gitignore)
+**/.data
+data
+**/.env
+**/.env.*
+**/*.pem
+**/.secret_key
+**/db_config.json
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite-*
+**/*.sqlite3
+**/*.sqlite3-*

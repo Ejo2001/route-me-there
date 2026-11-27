@@ -201,7 +201,9 @@ async def login(body: LoginRequest, request: Request, response: Response, sessio
             headers={"Retry-After": "60"},
         )
     user = (await session.execute(select(User).where(User.username == body.username))).scalar_one_or_none()
-    if user is None or not await verify_password_async(body.password, user.password_hash):
+    # Verified even for an unknown name (against a decoy hash), so both take the same time
+    valid = await verify_password_async(body.password, user.password_hash if user is not None else None)
+    if user is None or not valid:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="This account is disabled. Contact admin to request access")

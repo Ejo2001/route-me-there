@@ -3,14 +3,18 @@ of the setup wizard stay in the data directory, no path traversal out of the web
 stored upstream keys never leave for another server (not by a connection test, not by moving the server or its wake
 webhook), no start-up with placeholder secrets, sessions that end on logout / password change / deactivation, login
 limits that hold against concurrent bursts with Argon2 kept off the event loop, limits an admin set on a user's key
-that bind its owner, a first-run wizard that needs the code from the log, and client-chosen model names that can
-neither grow the metrics nor slip past the request log."""
+that bind its owner, a first-run wizard that needs the code from the log, client-chosen model names that can
+neither grow the metrics nor slip past the request log, web UI pages no other site can frame (the kiosk excepted),
+logins that take as long for unknown names, a status summary that takes only keys /v1 takes, and secret files that
+are never readable by others."""
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import secrets
+import stat
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -27,7 +31,7 @@ from app.__main__ import build_servers
 from app.api import auth as auth_api
 from app.core.config import Settings, reset_settings_cache
 from app.core.security import setup_code, setup_code_matches
-from app.db.models import RequestLog, User
+from app.db.models import ApiKey, RequestLog, User
 from app.main import create_app
 from tests.conftest import ADMIN_PASSWORD, ADMIN_USER, wizard_headers
 from tests.fakes import FakeBackend
@@ -587,3 +591,81 @@ async def test_model_names_longer_than_the_request_log_are_refused(admin_client,
             break
         await asyncio.sleep(0.02)
     assert logged == ["m" * MAX_MODEL_NAME_LENGTH]
+
+
+# ------------------------------------------------------------------ only the kiosk page may be framed by another site
+async def test_only_the_kiosk_page_may_be_framed(settings, monkeypatch, tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<!doctype html><title>RMT</title>")
+    (dist / "manifest.webmanifest").write_text("{}")
+    application, _ = _app_with(monkeypatch, FRONTEND_DIST=str(dist))
+    async with LifespanManager(application), _client(application, "127.0.0.1") as c:
+        for path in ("/", "/login", "/settings", "/kioskTopology/", "/kioskTopology/x", "/manifest.webmanifest"):
+            resp = await c.get(path)
+            assert resp.status_code == 200, path
+            assert resp.headers["content-security-policy"] == "frame-ancestors 'none'" and resp.headers["x-frame-options"] == "DENY", path
+            assert resp.headers["referrer-policy"] == "same-origin" and resp.headers["x-content-type-options"] == "nosniff", path
+        kiosk = await c.get("/kioskTopology")  # a dashboard (Home Assistant) may embed the wall display
+        assert kiosk.status_code == 200 and "<title>RMT</title>" in kiosk.text
+        assert "content-security-policy" not in kiosk.headers and "x-frame-options" not in kiosk.headers
+        assert kiosk.headers["referrer-policy"] == "same-origin" and kiosk.headers["x-content-type-options"] == "nosniff"
+
+
+# ------------------------------------------------------------------ an unknown username takes as long as a wrong password
+async def test_unknown_usernames_cost_the_same_password_check(app, monkeypatch):
+    from app.core import security
+
+    checked: list[str] = []
+    real_verify = security.verify_password
+
+    def verify(password: str, password_hash: str) -> bool:
+        checked.append(password_hash)
+        return real_verify(password, password_hash)
+
+    monkeypatch.setattr(security, "verify_password", verify)
+    async with _client(app, "198.51.100.70") as c:
+        unknown = await c.post("/api/auth/login", json={"username": "nobody", "password": "wrong-password"})
+        wrong = await c.post("/api/auth/login", json=BAD_LOGIN)
+    assert unknown.status_code == wrong.status_code == 401 and unknown.json() == wrong.json()
+    async with app.state.db.session_factory() as session:
+        stored = set((await session.execute(select(User.password_hash))).scalars())
+    # one Argon2 check each: the unknown name's against a decoy hash that belongs to no account and never matches
+    assert len(checked) == 2 and checked[0].startswith("$argon2") and checked[0] not in stored and checked[1] in stored
+    assert await security.verify_password_async("wrong-password", None) is False
+
+
+# ------------------------------------------------------------------ the status summary takes only keys that /v1 takes
+async def test_status_summary_refuses_keys_that_v1_refuses(app, admin_client):
+    bob = (await admin_client.post("/api/admin/users", json={"username": "bob", "password": "bobs-password-1"})).json()["id"]
+    expiring = (await admin_client.post("/api/admin/keys", json={"name": "expiring"})).json()
+    owned = (await admin_client.post("/api/admin/keys", json={"name": "bobs", "user_id": bob})).json()
+    async with _client(app, "198.51.100.80") as zabbix:
+        for key in (expiring, owned):
+            summary = await zabbix.get("/api/v1/status/summary", headers={"Authorization": f"Bearer {key['raw_key']}"})
+            assert summary.status_code == 200
+        async with app.state.db.session_factory() as session:
+            (await session.get(ApiKey, expiring["id"])).expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+            await session.commit()
+        assert (await admin_client.patch(f"/api/admin/users/{bob}", json={"is_active": False})).status_code == 200
+        for key in (expiring, owned):  # an expired key, a disabled owner's key
+            headers = {"Authorization": f"Bearer {key['raw_key']}"}
+            assert (await zabbix.post("/v1/chat/completions", headers=headers, json=_chat("any"))).status_code == 401
+            assert (await zabbix.get("/api/v1/status/summary", headers=headers)).status_code == 401, key["name"]
+
+
+# ------------------------------------------------------------------ secret files are owner-only from the first byte
+def test_secret_files_are_created_owner_only(settings, monkeypatch, tmp_path):
+    from app.core import config, tls
+    from app.core.security import SecretBox, load_or_create_secret_key
+
+    monkeypatch.setattr(os, "chmod", lambda *args, **kwargs: None)  # only the mode a file is created with counts
+    umask = os.umask(0o022)
+    try:
+        secret = load_or_create_secret_key(tmp_path / "keys" / ".secret_key")
+        _, tls_key = tls.ensure_self_signed_cert(tmp_path / "certs")
+        config.save_persisted_db_config(settings, f"sqlite+aiosqlite:///{tmp_path / 'rmt.db'}", SecretBox(secret).encrypt)
+    finally:
+        os.umask(umask)
+    for path in (tmp_path / "keys" / ".secret_key", tls_key, settings.db_config_file):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600, path

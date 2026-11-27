@@ -2,7 +2,16 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
-import { safeRedirectPath } from "@/lib/utils";
+import { isFramed, safeRedirectPath } from "@/lib/utils";
+
+describe("isFramed", () => {
+  it("tells a page inside another page's frame from a top-level one", () => {
+    const top = {} as Window;
+    expect(isFramed({ self: top, top } as unknown as Window)).toBe(false);
+    expect(isFramed({ self: {}, top } as unknown as Window)).toBe(true); // an iframe card on a dashboard
+    expect(isFramed(window)).toBe(false);
+  });
+});
 
 describe("safeRedirectPath", () => {
   it("keeps paths inside the app", () => {

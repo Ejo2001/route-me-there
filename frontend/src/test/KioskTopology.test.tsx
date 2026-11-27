@@ -3,6 +3,10 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
 
+// Whether the page runs inside another page's frame (jsdom's window.top cannot be replaced).
+const frame = vi.hoisted(() => ({ framed: false }));
+vi.mock("@/lib/utils", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/utils")>()), isFramed: () => frame.framed }));
+
 class FakeSocket {
   static instances: FakeSocket[] = [];
   constructor() {
@@ -64,7 +68,10 @@ const renderAt = (path: string) =>
   );
 
 beforeEach(() => vi.useRealTimers());
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  frame.framed = false;
+});
 
 describe("/kioskTopology", () => {
   it("is off by default: a locked screen, and no TV icon in the header", async () => {
@@ -199,6 +206,37 @@ describe("/kioskTopology", () => {
     act(() => sockets[sockets.length - 1].onopen?.());
     act(() => sockets[sockets.length - 1].onclose?.());
     expect(await screen.findByLabelText("Kiosk passcode")).toBeInTheDocument();
+  });
+});
+
+describe("/kioskTopology inside a dashboard frame (Home Assistant)", () => {
+  it("is all a frame ever shows: leaving the kiosk locks it and comes back to the keypad, never the admin UI", async () => {
+    frame.framed = true;
+    // the worst case: an admin is signed in in the browser that shows the dashboard
+    const { calls } = stubServer({ id: 1, username: "admin", role: "admin" }, { enabled: true, unlocked: true });
+    const { unmount } = renderAt("/kioskTopology");
+    expect(await screen.findByTestId("kiosk-topology")).toBeInTheDocument();
+    fireEvent.mouseMove(window);
+    fireEvent.click(screen.getByRole("button", { name: "Lock / Exit Kiosk" }));
+    expect(await screen.findByLabelText("Kiosk passcode")).toBeInTheDocument(); // not "Sign in to RMT"
+    expect(calls.some((u) => u.endsWith("/api/auth/kiosk-logout"))).toBe(true);
+    expect(screen.queryByText("Sign in to RMT")).toBeNull();
+    unmount();
+
+    for (const path of ["/", "/settings", "/login", "/nowhere"]) {
+      const { unmount: close } = renderAt(path);
+      expect(await screen.findByLabelText("Kiosk passcode")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Log out" })).toBeNull();
+      expect(screen.queryByText("Sign in to RMT")).toBeNull();
+      close();
+    }
+    expect(calls.some((u) => u.includes("/api/admin/"))).toBe(false); // no admin page ever mounted
+  });
+
+  it("leaves a page that is not framed alone", async () => {
+    stubServer({ id: 1, username: "admin", role: "admin" }, { enabled: true });
+    renderAt("/");
+    expect(await screen.findByRole("button", { name: "Log out" }, { timeout: 5000 })).toBeInTheDocument();
   });
 });
 

@@ -115,6 +115,13 @@ def include_routers(app: FastAPI) -> None:
 
 
 RESERVED_PREFIXES = ("/api", "/v1", "/metrics", "/healthz", "/readyz", "/openapi.json")
+# The web UI's pages (index.html and the files beside it) keep their URLs to themselves and are never MIME-sniffed,
+UI_HEADERS = {"Referrer-Policy": "same-origin", "X-Content-Type-Options": "nosniff"}
+# and no other page may frame them (clickjacking), except the kiosk display: a dashboard (a Home Assistant iframe
+# card) may embed it. Inside a frame the app shows nothing but the kiosk (App.tsx `KioskOnlyInFrames`), so in-app
+# navigation from there (Lock / Exit Kiosk) never draws the admin UI in the frame.
+FRAME_HEADERS = {"Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY"}
+KIOSK_PAGE = "kioskTopology"
 
 
 def mount_frontend(app: FastAPI, settings: Settings) -> None:
@@ -140,5 +147,6 @@ def mount_frontend(app: FastAPI, settings: Settings) -> None:
         if full_path:
             candidate = (dist / full_path).resolve()
             if candidate.is_file() and dist in candidate.parents:
-                return FileResponse(candidate)
-        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+                return FileResponse(candidate, headers={**UI_HEADERS, **FRAME_HEADERS})
+        framing = {} if full_path == KIOSK_PAGE else FRAME_HEADERS
+        return FileResponse(index, headers={"Cache-Control": "no-cache", **UI_HEADERS, **framing})

@@ -12,6 +12,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from app.core.security import write_private_file
+
 log = logging.getLogger("rmt.tls")
 
 CERT_FILE = "cert.pem"
@@ -102,17 +104,14 @@ def generate_self_signed_cert(cert_path: Path, key_path: Path, extra_hosts: tupl
         .sign(key, hashes.SHA256())
     )
     cert_path.parent.mkdir(parents=True, exist_ok=True)
-    key_path.write_bytes(
+    write_private_file(
+        key_path,
         key.private_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PrivateFormat.TraditionalOpenSSL,
             encryption_algorithm=serialization.NoEncryption(),
-        )
+        ),
     )
-    try:
-        key_path.chmod(0o600)
-    except OSError:
-        pass
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
 
 

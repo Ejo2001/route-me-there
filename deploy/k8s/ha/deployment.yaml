@@ -25,6 +25,8 @@ spec:
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
     spec:
+      # RMT never talks to the Kubernetes API: no service account token is mounted into the pod.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         # The image's `rmt` user (uid/gid pinned in deploy/Dockerfile). A numeric id is required: with only the

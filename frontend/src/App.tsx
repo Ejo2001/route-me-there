@@ -17,7 +17,7 @@ import Settings from "./pages/Settings";
 import Setup from "./pages/Setup";
 import UsersPage from "./pages/Users";
 import { api, isAdmin } from "./lib/api";
-import { safeRedirectPath } from "./lib/utils";
+import { isFramed, safeRedirectPath } from "./lib/utils";
 
 function FullscreenSpinner() {
   return (
@@ -89,31 +89,41 @@ function PublicOnly() {
   return <Outlet />;
 }
 
+/** Inside another page's frame (a Home Assistant dashboard) RMT is the kiosk and nothing else. The server lets only
+ * /kioskTopology be framed, but in-app navigation (Lock / Exit Kiosk goes to /login) loads no new page, so every other
+ * route leads back to the kiosk here: the admin UI is never drawn inside a frame (clickjacking). */
+function KioskOnlyInFrames() {
+  if (isFramed()) return <Navigate to="/kioskTopology" replace />;
+  return <Outlet />;
+}
+
 export default function App() {
   return (
     <AuthProvider>
       <TooltipProvider delayDuration={200}>
         <ToastProvider>
           <Routes>
-            <Route element={<PublicOnly />}>
-              <Route path="/login" element={<Login />} />
-              <Route path="/setup" element={<Setup />} />
-            </Route>
-            <Route element={<RequireAuth />}>
-              <Route element={<AuthenticatedShell />}>
-                <Route path="/" element={<Dashboard />} />
-                <Route path="/backends" element={<Backends />} />
-                <Route path="/routes" element={<RoutesPage />} />
-                <Route path="/security" element={<SecurityAndLogs />} />
-                <Route element={<RequireAdmin />}>
-                  <Route path="/users" element={<UsersPage />} />
-                  <Route path="/settings" element={<Settings />} />
+            <Route element={<KioskOnlyInFrames />}>
+              <Route element={<PublicOnly />}>
+                <Route path="/login" element={<Login />} />
+                <Route path="/setup" element={<Setup />} />
+              </Route>
+              <Route element={<RequireAuth />}>
+                <Route element={<AuthenticatedShell />}>
+                  <Route path="/" element={<Dashboard />} />
+                  <Route path="/backends" element={<Backends />} />
+                  <Route path="/routes" element={<RoutesPage />} />
+                  <Route path="/security" element={<SecurityAndLogs />} />
+                  <Route element={<RequireAdmin />}>
+                    <Route path="/users" element={<UsersPage />} />
+                    <Route path="/settings" element={<Settings />} />
+                  </Route>
                 </Route>
               </Route>
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
             {/* full-screen wall display: its own passcode lock and read-only session, never the admin session */}
             <Route path="/kioskTopology" element={<KioskTopology />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </ToastProvider>
       </TooltipProvider>

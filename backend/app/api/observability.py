@@ -43,6 +43,15 @@ async def readyz(request: Request) -> Response:
     )
 
 
+def _key_usable(key: ApiKey) -> bool:
+    """What /v1 checks before anything else (v1_proxy._authorize): enabled, not expired, owner not disabled."""
+    expires = key.expires_at
+    if expires is not None and expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    owner_active = key.user is None or key.user.is_active
+    return key.is_active and owner_active and (expires is None or expires > datetime.now(timezone.utc))
+
+
 async def _summary_authorized(request: Request, session: AsyncSession, user: User | None) -> None:
     if user is not None or request.app.state.settings.status_summary_public:
         return
@@ -50,7 +59,7 @@ async def _summary_authorized(request: Request, session: AsyncSession, user: Use
     scheme, _, token = header.partition(" ")
     if scheme.lower() == "bearer" and token.strip():
         key = (await session.execute(select(ApiKey).where(ApiKey.key_hash == hash_api_key(token.strip())))).scalar_one_or_none()
-        if key is not None and key.is_active:
+        if key is not None and _key_usable(key):
             return
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Admin session or client API key required")
 

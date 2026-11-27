@@ -11,6 +11,8 @@ from typing import Annotated
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.core.security import write_private_file
+
 log = logging.getLogger("rmt.config")
 
 DB_CONFIG_FILENAME = "db_config.json"
@@ -248,11 +250,7 @@ def save_persisted_db_config(settings: Settings, url: str, encrypt, meta: dict |
     path = settings.db_config_file
     payload = {"version": 1, "database_url_encrypted": encrypt(url), **(meta or {})}
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:  # pragma: no cover - platform without POSIX modes
-        pass
+    write_private_file(tmp, json.dumps(payload, indent=2).encode("utf-8"))
     os.replace(tmp, path)
     try:
         os.chmod(path, 0o600)

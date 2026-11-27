@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import hashlib
 import hmac
 import os
@@ -44,12 +45,20 @@ def load_or_create_secret_key(secret_file: Path, provided: str | None = None) ->
             return value
     secret_file.parent.mkdir(parents=True, exist_ok=True)
     value = secrets.token_urlsafe(48)
-    secret_file.write_text(value, encoding="utf-8")
-    try:
-        os.chmod(secret_file, 0o600)
-    except OSError:
-        pass
+    write_private_file(secret_file, value.encode("utf-8"))
     return value
+
+
+def write_private_file(path: Path, data: bytes) -> None:
+    """Write a file only its owner may read (0600) from the first byte on: created with that mode rather than chmod-ed
+    once the secret is already on disk with the umask's mode."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        os.chmod(path, 0o600)  # a file that already existed keeps its old mode through os.open
+    except OSError:  # pragma: no cover - platform without POSIX modes
+        pass
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
 
 
 # ---------------------------------------------------------------------------
@@ -71,9 +80,20 @@ async def hash_password_async(password: str) -> str:
     return await asyncio.get_running_loop().run_in_executor(_argon2_pool, hash_password, password)
 
 
-async def verify_password_async(password: str, password_hash: str) -> bool:
-    """`verify_password` for request handlers: runs on the Argon2 threads, never on the event loop."""
-    return await asyncio.get_running_loop().run_in_executor(_argon2_pool, verify_password, password, password_hash)
+@functools.cache
+def _decoy_hash() -> str:
+    return hash_password(secrets.token_urlsafe(32))
+
+
+def _verify_or_decoy(password: str, password_hash: str | None) -> bool:
+    return verify_password(password, password_hash or _decoy_hash()) and password_hash is not None
+
+
+async def verify_password_async(password: str, password_hash: str | None) -> bool:
+    """`verify_password` for request handlers: runs on the Argon2 threads, never on the event loop. `None` (no such
+    account) is checked against a decoy hash and never matches, so it takes as long as a wrong password and the
+    response time does not tell which usernames exist."""
+    return await asyncio.get_running_loop().run_in_executor(_argon2_pool, _verify_or_decoy, password, password_hash)
 
 
 def password_needs_rehash(password_hash: str) -> bool:

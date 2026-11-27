@@ -13,6 +13,12 @@ export function safeRedirectPath(from: unknown, fallback = "/"): string {
   return /[\\\s\u0000-\u001f\u007f]/.test(from) ? fallback : from;
 }
 
+/** True when this page is shown inside another page's frame (an iframe card on a dashboard). The parent is only
+ * compared, never read, so a cross-origin parent stays opaque. */
+export function isFramed(win: Window = window): boolean {
+  return win.self !== win.top;
+}
+
 export function formatMs(value: number | null | undefined, digits = 0): string {
   if (value === null || value === undefined || Number.isNaN(value)) return "—";
   if (value >= 1000) return `${(value / 1000).toFixed(digits ? digits : 2)} s`;

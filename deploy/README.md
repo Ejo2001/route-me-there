@@ -22,7 +22,7 @@ account exists (`docker logs rmt`): only someone who can read that log can claim
 
 A 4096-bit self-signed certificate is generated into the `rmt_data` volume on first start; the browser will
 warn until you trust it or put RMT behind your own TLS proxy. SQLite lives in `/data/rmt.db`, the Fernet
-secret in `/data/.secret_key`.
+secret in `/data/.secret_key` (like the certificate's private key, readable by the `rmt` user only).
 
 The compose file uses `network_mode: host` so Layer-2 Wake-on-LAN magic packets reach your LAN. On Docker
 Desktop (macOS/Windows) comment that line out and use the `ports:` block instead; WoL then needs a webhook
@@ -70,7 +70,9 @@ kubectl apply -k deploy/k8s/ha         # several replicas: PostgreSQL, Redis and
   CephFS, Longhorn RWX, EFS, Azure Files), otherwise the claim stays `Pending`. On NFS the export must let uid/gid
   999 write (fsGroup is usually not applied there).
 - Both `deployment.yaml`s: `/healthz` liveness and `/readyz` readiness probes, read-only root filesystem, non-root
-  user `999:999` (the image's `rmt` user) with `fsGroup: 999` so it can write to the volume.
+  user `999:999` (the image's `rmt` user) with `fsGroup: 999` so it can write to the volume, and no service account
+  token (`automountServiceAccountToken: false`: RMT never calls the Kubernetes API). The image runs on amd64 and
+  arm64 nodes alike.
 
 **Upgrading from the single `deploy/k8s` base:** it is now `deploy/k8s/ha` (same 2 replicas, PostgreSQL and Redis),
 with a `ReadWriteMany` claim in place of the old `emptyDir`. There is no `deploy/k8s/kustomization.yaml` any more, so
@@ -90,8 +92,10 @@ on the LAN (or a smart plug / IPMI endpoint) that performs the actual wake.
 | `PORT` | `8443` (`8080` without TLS) | Admin Web UI + management API listener |
 | `API_PORT` | `8000` | Dedicated inference listener (`/v1` only). `0` disables it; `API_ENABLED=false` does too |
 | `API_TLS_ENABLED` | `false` | Serve the inference listener over HTTPS with the same self-signed certificate |
-| `RMT_SECRET_KEY` | generated | Seeds JWT signing and Fernet encryption |
-| `RMT_ADMIN_USER` / `RMT_ADMIN_PASSWORD` | unset | Optional: pre-create the admin; otherwise the first-run wizard asks in the browser |
+| `RMT_SECRET_KEY` | generated | Seeds JWT signing and Fernet encryption; at least 32 characters, placeholder values are refused at start-up |
+| `RMT_ADMIN_USER` / `RMT_ADMIN_PASSWORD` | unset | Optional: pre-create the admin (password at least 8 characters); otherwise the first-run wizard asks in the browser, after the setup code from the log |
+| `LOGIN_MAX_FAILURES_PER_MINUTE` | `5` | Login (and kiosk passcode) attempts per client IP per minute before `429`; a successful login resets the count |
+| `JWT_EXPIRE_MINUTES` | `720` | Session lifetime. Signing out, a password change or reset, and deactivation end an account's sessions on every device earlier |
 | `HEALTH_CHECK_INTERVAL_SECONDS` | `15` | Backend polling interval |
 | `UPSTREAM_READ_TIMEOUT` | `300` | Seconds to wait for the first token from slow local LLMs |
 | `STATUS_SUMMARY_PUBLIC` | `false` | Allow unauthenticated Zabbix polling of `/api/v1/status/summary` |

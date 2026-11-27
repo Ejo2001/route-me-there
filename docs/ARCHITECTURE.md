@@ -217,7 +217,7 @@ The lifespan runs on the admin listener only (`main.create_app` → `lifespan`):
 | `api_key_limiter` | `api.v1_proxy.ApiKeyRateLimiter` | per-key requests-per-minute window (in memory) |
 | `hardware` | `services.hardware.HardwareMonitor` | CPU / memory of the gateway host (psutil, on demand) |
 | `gateway`, `gateway_slug` | `GatewayRuntime`, `str` | in-memory mirror of the single `gateway_settings` row |
-| `login_limiter`, `kiosk_limiter` | `api.auth.LoginRateLimiter` | failed-attempt windows per client IP |
+| `login_limiter`, `kiosk_limiter` | `api.auth.LoginRateLimiter` | attempt windows per client IP (every attempt counts until a success) |
 
 ### 1.5 Life of a `/v1` request
 
@@ -339,7 +339,7 @@ Before giving up on a server whose stored status is `OFFLINE` or `WAKING` and ol
 | `GET /healthz` | admin and inference | none | liveness: `{"status": "alive"}`, touches nothing else (container `HEALTHCHECK`, Kubernetes `livenessProbe`) |
 | `GET /readyz` | admin | none | readiness: pings the database, `503` with the exception class when it is unreachable (Kubernetes `readinessProbe`) |
 | `GET /metrics` | admin | **none** | Prometheus text format. Keep the admin port private or restrict this path at your proxy |
-| `GET /api/v1/status/summary` | admin | session, a client API key, or public with `STATUS_SUMMARY_PUBLIC=true` | Zabbix-friendly JSON summary |
+| `GET /api/v1/status/summary` | admin | session, a client API key that `/v1` would accept (enabled, not expired, owner not disabled), or public with `STATUS_SUMMARY_PUBLIC=true` | Zabbix-friendly JSON summary |
 
 | Prometheus metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -352,6 +352,10 @@ Before giving up on a server whose stored status is `OFFLINE` or `WAKING` and ol
 | `rmt_tokens_processed_total` | counter | `model`, `backend`, `direction` | tokens processed |
 | `rmt_backend_up` | gauge | `backend`, `provider_type` | `1` online, `0` offline, `2` waking |
 | `rmt_wol_triggers_total` | counter | `backend`, `result` | Wake-on-LAN triggers |
+
+The `model` label is the matched rule's name (`*` for the catch-all rule) or a model a server reported
+(`RequestContext.metric_model`), never the free-form name a client sent, so clients cannot add series. A requested
+model name longer than 255 characters (the request log's column) is refused with `400` before routing.
 
 ---
 
@@ -664,11 +668,12 @@ RMT process. It holds everything that is not in an external database:
 |---|---|---|---|
 | `rmt.db`, `rmt.db-wal`, `rmt.db-shm` | first start with SQLite | default | the SQLite database |
 | `.secret_key` | first start, unless `RMT_SECRET_KEY` is set | `0600` | the application secret (JWT signing, Fernet key derivation) |
-| `certs/cert.pem`, `certs/key.pem` | first start with TLS (unless `TLS_CERT_DIR` points elsewhere) | default | the self-signed certificate and its private key |
+| `certs/cert.pem`, `certs/key.pem` | first start with TLS (unless `TLS_CERT_DIR` points elsewhere) | default, `0600` for `key.pem` | the self-signed certificate and its private key |
 | `db_config.json` | when the setup wizard picks PostgreSQL / MySQL | `0600` | `database_url_encrypted` (Fernet) plus engine, host, port, database and user in clear for display |
 | `avatars/` | first start | default | uploaded user and server pictures, `user-<32 hex>.png` / `backend-<32 hex>.webp` …, served at `/api/avatars/` (see [3.6](#36-path-traversal-protections)) |
 
-In the container the directory is the `VOLUME ["/data"]`, owned by the unprivileged `rmt` user (uid/gid 999). Both
+The `0600` files are created with that mode (`security.write_private_file`), so a secret is never on disk with the
+umask's wider mode, not even briefly. In the container the directory is the `VOLUME ["/data"]`, owned by the unprivileged `rmt` user (uid/gid 999). Both
 Kubernetes paths mount a PersistentVolumeClaim there: `deploy/k8s/standard` a `ReadWriteOnce` one holding the SQLite
 database, the generated secret and the avatars; `deploy/k8s/ha` a `ReadWriteMany` one that every replica shares for
 the avatars (PostgreSQL and `RMT_SECRET_KEY` come from the Secret).
@@ -739,11 +744,13 @@ request. `backend/tests/test_security_hardening.py` guards these rules.
 | Client API keys (`rmt-sk-` + 40 random characters) | SHA-256 hex digest plus an 8-character display prefix | `api_keys` |
 | Upstream provider API keys | Fernet ciphertext; key derived from the application secret with HKDF-SHA256 | `backend_servers` |
 | Database URL chosen in the wizard | Fernet ciphertext | `db_config.json` |
-| Session tokens | not stored: HS256 JWTs signed with the application secret, carried in an HttpOnly cookie | browser |
+| Session tokens | not stored: HS256 JWTs signed with the application secret, carried in an HttpOnly cookie; revoked by moving the account's `session_epoch` | browser; epoch in `users` |
 
 **Rotating `RMT_SECRET_KEY`** signs everyone out (old JWTs no longer verify) **and makes every stored upstream API key
 and `db_config.json` undecryptable** (`unable to decrypt stored secret (RMT_SECRET_KEY changed?)`). Plan a rotation as
 "rotate, then re-enter upstream keys and re-run the database step", and back the secret up with the database.
+RMT refuses to start with an `RMT_SECRET_KEY` shorter than 32 characters or an `RMT_ADMIN_PASSWORD` shorter than 8,
+and with the example values of the shipped templates; the error names the variable, never its value.
 
 ### 3.8 Why the SQLite deployment is single-replica
 
@@ -831,7 +838,10 @@ prompts. This section documents how the code enforces that.
 | Prompts and responses not stored | *Log chat prompts & responses* **off** | `GatewaySettings.log_chat_content` |
 | Forged client IPs ignored | trust only `127.0.0.1,::1` | `ProxyHeadersMiddleware` + `FORWARDED_ALLOW_IPS` |
 | Passwords and passcodes | Argon2 | `core/security.py` |
-| Sessions | HttpOnly, `SameSite=Strict`, `Secure` with TLS | `api/auth.set_session_cookie` |
+| Sessions | HttpOnly, `SameSite=Strict`, `Secure` with TLS; end on logout, password change / reset and deactivation | `api/auth.set_session_cookie`, `User.end_sessions` |
+| Brute force | 5 login (and kiosk) attempts per client IP per minute, concurrent bursts included | `api/auth.LoginRateLimiter` |
+| First run | the setup wizard needs the setup code from the log | `api/auth._require_setup_code` |
+| Framing (clickjacking) | web UI pages refuse every frame (`frame-ancestors 'none'`, `X-Frame-Options: DENY`) except the kiosk display, which a dashboard may embed; inside a frame the app shows only the kiosk | `services/bootstrap.FRAME_HEADERS`, `App.tsx` `KioskOnlyInFrames` |
 | Admin UI over TLS | self-signed RSA-4096 certificate on first start | `core/tls.py` |
 | Kiosk wall display | **off**; 10-digit passcode; read-only token | `api/kiosk.py` |
 | Supply chain | exact pins, hashed lockfiles, digest-pinned images, SHA-pinned actions | `uv.lock`, `package-lock.json`, `deploy/Dockerfile`, CI |
@@ -959,11 +969,28 @@ CIDR when other workloads share the cluster, and **never keep `*` once a Service
   HMAC of the application secret, so every replica and restart prints the same code). Only someone who can read the
   log claims a fresh instance or makes it probe database hosts. The sample admin Ingress additionally answers
   private networks only (`whitelist-source-range`).
-- **Brute force.** `LOGIN_MAX_FAILURES_PER_MINUTE` (5) failed logins per client IP in a sliding one-minute window; the
-  kiosk passcode endpoint has its own limiter with the same budget.
+- **Brute force.** `LOGIN_MAX_FAILURES_PER_MINUTE` (5) attempts per client IP in a sliding one-minute window, then
+  `429` with `Retry-After: 60`; a successful login clears the window. `LoginRateLimiter.acquire` counts an attempt
+  and checks the budget in one synchronous step *before* the password is verified, so 30 concurrent guesses get 5
+  answers and 25 `429`s rather than slipping through while the first ones are still hashing. The kiosk passcode
+  endpoint has its own limiter with the same budget. Argon2 runs on two dedicated threads (`security.ARGON2_WORKERS`),
+  never on the event loop that also serves `/v1`, so a login flood cannot stall inference. An unknown username is
+  verified against a decoy hash: it takes as long as a wrong password, so the response time does not reveal which
+  accounts exist.
 - **Sessions.** An HS256 JWT signed with the application secret, expiring after `JWT_EXPIRE_MINUTES` (720), in a cookie
   that is `HttpOnly`, `SameSite=Strict`, `Path=/` and `Secure` whenever TLS is on (`COOKIE_SECURE` overrides it for TLS
   terminated at a proxy). `SameSite=Strict` keeps the cookie off cross-site requests, which is RMT's CSRF defence.
+- **Ending sessions.** Every token carries the account's session epoch (`sep` claim, `users.session_epoch`, migration
+  0014), and `deps._user_from_token` accepts it only while the epoch matches. `User.end_sessions` moves the epoch on,
+  which ends every session of the account on every device, copies of the cookie included:
+  - **signing out** ends them all, not only this browser's;
+  - **changing your password** ends every other session; this browser gets a fresh cookie and stays signed in;
+  - **an admin resetting a password** ends all of that account's sessions (an admin resetting their own keeps this
+    browser signed in);
+  - **deactivating an account** ends them, and re-enabling it later does not bring them back.
+
+  Tokens issued before migration 0014 carry no epoch and count as 0, so an upgrade signs nobody out. A topology
+  WebSocket that is already open is checked only when it connects and keeps streaming until it closes.
 - **Authorisation.** `require_user`, `require_admin` and `require_permission("can_manage_routes" | "can_manage_backends")`
   guard the admin API. Standard users see only their own keys, logs and statistics, only their permitted servers,
   and only their own traffic on the topology socket (`ws.event_visible`).
@@ -1001,6 +1028,8 @@ These are project rules (AGENT.md §6.3), guarded by `backend/tests/test_securit
 | Open redirects | post-login redirects go through `lib/utils.safeRedirectPath` (same-origin paths only) |
 | Path traversal | resolve, then require containment ([3.6](#36-path-traversal-protections)) |
 | Information leaks | `FastAPI(debug=False)`; unexpected exceptions are logged with `log.exception` and answered with a generic message, never `str(exc)` or a traceback; upstream messages a user can act on are shown, first line only |
+| Clickjacking | the web UI's pages are sent with `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY` (plus `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff`), so no other page can frame them. The one exception is `/kioskTopology` (exactly that path), so a dashboard can embed the wall display. In-app navigation loads no new page, so inside a frame every other route leads back to the kiosk (`KioskOnlyInFrames`, `lib/utils.isFramed`) and the admin UI is never drawn there |
+| Secret files | created owner-only (`security.write_private_file`, mode `0600` from the first byte): `.secret_key`, `certs/key.pem`, `db_config.json` |
 
 ### 4.9 TLS
 
@@ -1015,13 +1044,15 @@ in which case it uses the same certificate.
 
 | Control | Docker image (`deploy/Dockerfile`) | Kubernetes (`deploy/k8s/{standard,ha}/deployment.yaml`) |
 |---|---|---|
+| Architectures | `linux/amd64` and `linux/arm64` (Raspberry Pi 4 / 5 with a 64-bit OS): every base image is pinned by its multi-arch index digest; CI builds and boots both | the same image on amd64 and arm64 nodes |
 | Non-root | `USER rmt` (system user 999:999, no login shell) | `runAsNonRoot: true`, `runAsUser` / `runAsGroup` 999 (a numeric id: kubelet cannot verify a user name), `fsGroup: 999` |
 | Privilege escalation | n/a | `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]` |
+| Kubernetes API | n/a | `automountServiceAccountToken: false`: RMT never calls it, so no token is mounted |
 | Seccomp | runtime default | `seccompProfile: RuntimeDefault` |
 | Filesystem | writable `/data` volume only needed | `readOnlyRootFilesystem: true`; PersistentVolumeClaim for `/data` (RWO `standard`, RWX `ha`), `emptyDir` for `/tmp` |
 | Health | `HEALTHCHECK` → `deploy/healthcheck.py` → `/healthz` | `livenessProbe` `/healthz`, `readinessProbe` `/readyz` |
 | Resources | n/a | requests 250m CPU / 384Mi, limits 2 CPU / 1Gi |
-| Image | multi-stage; no build tools in the runtime stage; dependencies from `uv.lock` with `--frozen` | pin your published image by digest |
+| Image | multi-stage; no build tools in the runtime stage; dependencies from `uv.lock` with `--frozen`; `.dockerignore` keeps host installs (`node_modules`, `.venv`), build output, `.env` files and data out of the build context | pin your published image by digest |
 
 Docker Compose uses `network_mode: host` so magic packets can reach the LAN. That shares the host's network
 namespace with the container; if you do not need Wake-on-LAN broadcasts, use the commented `ports:` block instead and
@@ -1033,7 +1064,7 @@ wake servers through webhook relays.
 |---|---|---|
 | Python | every direct dependency `==` in `backend/pyproject.toml`; `uv.lock` pins the full tree with hashes; the image runs `uv sync --frozen` | `pip-audit` against the hashed export (weekly and per pull request) |
 | npm | exact versions in `frontend/package.json` (`.npmrc`: `save-exact=true`); `package-lock.json` committed; installs with `npm ci` | `npm audit` (0 vulnerabilities at V1), `npm audit signatures` |
-| Docker | the `# syntax=` frontend, both `FROM` images and the `COPY --from` uv binaries pinned as `name:tag@sha256:…` | `tests/test_deploy_manifests.py`; the CI pin check |
+| Docker | the `# syntax=` frontend, both `FROM` images and the `COPY --from` uv binaries pinned as `name:tag@sha256:…`, the digest of the multi-arch index (it must keep an arm64 variant) | `tests/test_deploy_manifests.py`; the CI pin check; `docker-build.yml` builds and boots linux/amd64 and linux/arm64 |
 | GitHub Actions | every `uses:` pinned to a full commit SHA, release tag in a comment | the CI pin check |
 | Vendored Swagger UI | byte-identical copy of `swagger-ui-dist@5.34.1`, `sha512` recorded | README in `backend/app/vendor/swagger-ui/` |
 
@@ -1053,6 +1084,7 @@ a maintainer could still add a new file to an existing version.
 | ✅ | Action | Why |
 |---|---|---|
 | ☐ | Turn **Require API keys for /v1 requests** on before the inference port is reachable by anything you do not fully trust | anonymous access is the friction-free default |
+| ☐ | Create the admin account right after the first start (or set `RMT_ADMIN_USER` / `RMT_ADMIN_PASSWORD`) | until then anyone who can read the log has the setup code |
 | ☐ | Keep port `8443` on a management network, VPN or behind an authenticating proxy | it serves the admin UI, `/metrics` and the API docs |
 | ☐ | Replace the self-signed certificate (or terminate TLS at a proxy with `COOKIE_SECURE=true`) | browsers warn about self-signed certificates and users learn to click through warnings |
 | ☐ | Set `FORWARDED_ALLOW_IPS` to exactly your reverse proxies | otherwise rate limits and logs see the proxy's address, or trust too much |
@@ -1250,6 +1282,7 @@ With Auto-Fit off, the kiosk frames itself on load and on resize only and otherw
 | Isolation from admin sessions | a request that also carries the admin cookie is treated as locked; an admin login deletes the kiosk cookie and a kiosk login deletes the admin cookie, so a wall display never holds admin rights |
 | Privacy | `KioskPrivacy` filters users, keys, model names and MAC addresses server-side ([4.7](#47-privacy-of-prompts-and-responses)) |
 | Leaving | "Lock / Exit Kiosk" calls `/api/auth/kiosk-logout`; a dropped socket triggers an immediate status re-check |
+| Embedding | `/kioskTopology` is the only page another page may frame; inside a frame the app is kiosk-only, so "Lock / Exit Kiosk" returns to the keypad ([4.8](#48-application-security-rules)) |
 
 Display options in Settings → Kiosk Display Mode: **Auto-Fit to Screen** (on), **Show Cable Labels on Kiosk** (off;
 bare wires suit dense walls), **Show Hardware Metrics on Kiosk** (off), *Show Specific Users on Kiosk*, key and model
@@ -1260,6 +1293,13 @@ visibility, and **Max Connection Visuals**. Controls and the cursor fade out 5 s
 
 - Point a browser in kiosk mode at `https://<rmt-host>:8443/kioskTopology` (for example Chromium's `--kiosk` flag) and
   enter the passcode once; the kiosk cookie keeps the session until the passcode changes or the kiosk is switched off.
+- **Embedding it in a dashboard** (a Home Assistant Webpage card or iframe panel): frame exactly
+  `https://<rmt-host>:8443/kioskTopology`, the one RMT page another page may frame. Inside the frame, RMT shows only
+  the kiosk; "Lock / Exit Kiosk" returns to the keypad. The kiosk cookie is `SameSite=Strict`, so the browser keeps
+  and sends it inside a frame only when the dashboard and RMT are the **same site**: the same scheme and registrable
+  domain, for example `https://ha.home.example.com` and `https://rmt.home.example.com` behind one reverse proxy. Across
+  sites (`http://homeassistant.local:8123` framing `https://rmt.local:8443`) the frame keeps showing the keypad. The
+  browser must also trust RMT's certificate: a frame cannot click through a certificate warning.
 - Install your CA (or the self-signed certificate) on the display device, or the browser will stop at a warning page
   after every reboot.
 - Disable screen blanking and power saving on the display device.

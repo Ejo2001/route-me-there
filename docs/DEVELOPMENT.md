@@ -255,7 +255,7 @@ Both suites are self-contained: no network, no model servers, no database server
 
 ```bash
 cd backend
-uv run pytest                 # the whole suite (about 210 tests, a little over a minute)
+uv run pytest                 # the whole suite (about 265 tests, a little over a minute)
 uv run pytest -q              # quieter output
 uv run pytest -x --lf         # stop at the first failure; re-run what failed last time
 uv run pytest tests/test_gateway_queue.py                          # one file
@@ -274,6 +274,10 @@ How the suite works:
 - **Gateway defaults.** The `app` fixture switches *Allow /v1 on the admin port* and *Require API keys* **on**,
   because most tests call `/v1` through the admin app with keys. Mark a test `@pytest.mark.gateway_defaults` to run it
   with the out-of-the-box settings.
+- **Setup wizard.** `/api/auth/setup` and `/api/auth/setup/test-db` need the setup code: pass
+  `headers=wizard_headers(app)` (`tests/conftest.py`) to a client that calls them.
+- **Logins.** Five wrong logins from one client address within a minute answer `429`; give each test client its own
+  address (`httpx.ASGITransport(client=(ip, port))`) when a test needs more.
 - `tests/test_ws_handshake.py` starts real Uvicorn listeners (HTTP and self-signed HTTPS) on local ports to test the
   WebSocket handshake, which `TestClient` skips.
 
@@ -292,7 +296,7 @@ How the suite works:
 
 ```bash
 cd frontend
-npm test                                  # vitest run: the whole suite (about 250 tests, ~10 s)
+npm test                                  # vitest run: the whole suite (about 285 tests, ~10 s)
 npm run test:watch                        # watch mode while you code
 npx vitest run src/test/events.test.ts    # one file
 npx vitest run -t "realtimeReducer"       # tests by name
@@ -386,6 +390,10 @@ run `docker buildx build --platform linux/arm64 -f deploy/Dockerfile -t rmt:arm6
 32-bit ARM (`linux/arm/v7`) is not supported: the uv image has no such variant and most locked wheels have no
 32-bit ARM build.
 
+The build context is the repository root. `.dockerignore` keeps your local installs (`node_modules`, `.venv`), build
+output, `.env` files and the data directory out of it, so a `node_modules` built for your machine never replaces the
+one `npm ci` installs for the image's platform, and no local secret reaches the builder.
+
 Every image the Dockerfile pulls is pinned by digest (`name:tag@sha256:…`). To move to a newer base image, look up the
 digest of the tag's multi-arch index and replace it:
 
@@ -474,6 +482,9 @@ reported without failing the build (run the script with `--strict` to turn warni
 | `/v1/...` answers `404` "The inference API is disabled on the admin port" | use the inference port `8000`, or switch on *Allow /v1 on the admin port* in Settings, or run a single listener with `API_PORT=0` |
 | The UI shows "No backends yet" and nothing streams on `npm run dev` | the backend is not on `RMT_DEV_BACKEND` (default `http://127.0.0.1:8080`): start it with `TLS_ENABLED=false` or point `RMT_DEV_BACKEND` at it |
 | Live topology stays empty, browser console shows WebSocket errors | the session expired (log in again), or a reverse proxy does not forward WebSocket upgrades on `/api/ws/events` |
+| Login answers `429` "Too many failed login attempts" | five failed logins from your address within a minute: wait a minute, or restart the backend (the window is in memory); `LOGIN_MAX_FAILURES_PER_MINUTE` changes the budget |
+| Signed out in every browser after logging out or changing the password in one | expected: signing out, a password change or reset, and deactivation end every session of the account (a password change keeps the browser that made it signed in) |
+| The setup wizard asks for a setup code | it is printed in the backend's log at start-up while no account exists (`No admin account yet: … setup code XXXX-XXXX-XXXX-XXXX`); or set `RMT_ADMIN_USER` / `RMT_ADMIN_PASSWORD` to skip the wizard |
 | `uv sync --locked` fails because the lockfile needs to be updated | `pyproject.toml` changed without `uv lock`: run `uv lock` and commit `uv.lock` |
 | `npm ci` refuses to install because `package.json` and `package-lock.json` are not in sync | run `npm install` (with `--legacy-peer-deps` if npm crashes with `edgesOut`), then `npm ci` again, and commit both files |
 | npm crashes with `reading 'edgesOut'` while regenerating the lockfile | npm 10 and Vitest 4's optional peers; see [section 4](#4-frontend-setup-with-npm) |
