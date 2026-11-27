@@ -16,7 +16,8 @@ No `.env` file and no environment variables are required. The image builds and r
 
 Open `https://<host>:8443`: with an empty
 database RMT shows the **first-run setup wizard**, where you create the admin username and password in the
-browser and are signed in immediately. To pre-create the admin instead, set both `RMT_ADMIN_USER` and
+browser and are signed in immediately. It first asks for the **setup code** RMT prints in its log while no admin
+account exists (`docker logs rmt`): only someone who can read that log can claim the instance. To pre-create the admin instead, set both `RMT_ADMIN_USER` and
 `RMT_ADMIN_PASSWORD` (see `.env.example`); leaving them empty is the default.
 
 A 4096-bit self-signed certificate is generated into the `rmt_data` volume on first start; the browser will
@@ -56,8 +57,9 @@ kubectl apply -k deploy/k8s/ha         # several replicas: PostgreSQL, Redis and
 ```
 
 - `base/`: Namespace, `configmap.yaml` (`TLS_ENABLED=false`; TLS is terminated at the Ingress), Service and
-  `ingress.yaml` (nginx annotations disabling buffering and extending timeouts for SSE/WebSocket traffic). Shared by
-  both paths; never applied on its own.
+  `ingress.yaml` (nginx annotations disabling buffering and extending timeouts for SSE/WebSocket traffic): one Ingress
+  per host, `rmt` for the admin UI with a `whitelist-source-range` of private networks (adjust it to where your admins
+  are) and `rmt-api` for the inference API. Shared by both paths; never applied on its own.
 - `standard/`: `secret.yaml` with everything optional (empty `RMT_SECRET_KEY` = generated into the volume; empty admin
   credentials = the setup wizard), `pvc.yaml` and a 1-replica `deployment.yaml` with `strategy: Recreate`, so the old
   pod releases the volume and `rmt.db` before the new one starts. SQLite must stay on a single process and off network

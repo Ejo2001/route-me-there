@@ -141,6 +141,12 @@ def apply_0014(conn: Connection) -> None:
     _add_columns(conn, "users", [sa.Column("session_epoch", sa.Integer(), nullable=False, server_default="0")])
 
 
+def apply_0015(conn: Connection) -> None:
+    """Revision 0015: limits an admin set on another account's API key, binding for its owner. Existing keys start
+    without any: nothing records who set their limits."""
+    _add_columns(conn, "api_keys", [sa.Column("admin_limits", sa.JSON(), nullable=False, server_default="{}")])
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -152,3 +158,4 @@ def sync_schema(conn: Connection) -> None:
     apply_0012(conn)
     apply_0013(conn)
     apply_0014(conn)
+    apply_0015(conn)

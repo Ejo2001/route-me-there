@@ -1,6 +1,7 @@
 """Phase 5: deployment artifacts are well-formed and internally consistent."""
 from __future__ import annotations
 
+import ipaddress
 import re
 from pathlib import Path
 
@@ -116,13 +117,16 @@ def test_kubernetes_has_a_standard_and_an_ha_path():
 
 @pytest.mark.parametrize("variant", ["standard", "ha"])
 def test_kubernetes_manifests_are_consistent(variant):
-    docs = {}
+    docs, ingresses = {}, []
     for doc in _kustomize(DEPLOY / "k8s" / variant):
+        if doc["kind"] == "Ingress":
+            ingresses.append(doc)  # one per host, see below
+            continue
         assert doc["kind"] not in docs, f"{doc['kind']} listed twice"
         docs[doc["kind"]] = doc
-    assert set(docs) == {"Namespace", "ConfigMap", "Secret", "PersistentVolumeClaim", "Deployment", "Service", "Ingress"}
-    for kind in ("ConfigMap", "Secret", "PersistentVolumeClaim", "Deployment", "Service", "Ingress"):
-        assert docs[kind]["metadata"]["namespace"] == docs["Namespace"]["metadata"]["name"] == "rmt"
+    assert set(docs) == {"Namespace", "ConfigMap", "Secret", "PersistentVolumeClaim", "Deployment", "Service"}
+    for doc in (*(docs[k] for k in ("ConfigMap", "Secret", "PersistentVolumeClaim", "Deployment", "Service")), *ingresses):
+        assert doc["metadata"]["namespace"] == docs["Namespace"]["metadata"]["name"] == "rmt"
 
     config = docs["ConfigMap"]["data"]
     secret = docs["Secret"]["stringData"]
@@ -169,12 +173,21 @@ def test_kubernetes_manifests_are_consistent(variant):
     service_ports = {p["name"]: p for p in service["spec"]["ports"]}
     assert service_ports["inference"]["targetPort"] == "inference" and service_ports["inference"]["port"] == 8000
 
-    ingress = docs["Ingress"]
-    rules = ingress["spec"]["rules"]
-    backend = rules[0]["http"]["paths"][0]["backend"]["service"]
-    assert backend["name"] == service["metadata"]["name"]
-    assert backend["port"]["name"] == service["spec"]["ports"][0]["name"]
-    # The inference API gets its own host so the admin UI never has to be exposed alongside it.
-    api_rule = next(r for r in rules if r["http"]["paths"][0]["backend"]["service"]["port"]["name"] == "inference")
-    assert api_rule["host"] != rules[0]["host"] and api_rule["host"] in ingress["spec"]["tls"][0]["hosts"]
-    assert ingress["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-buffering"] == "off"
+    # One Ingress per host, so a policy never covers both: the admin UI (and its first-run wizard) for private networks
+    # only, the inference API on a host of its own.
+    by_port = {i["spec"]["rules"][0]["http"]["paths"][0]["backend"]["service"]["port"]["name"]: i for i in ingresses}
+    assert len(ingresses) == 2 and set(by_port) == {"http", "inference"}
+    admin, inference = by_port["http"], by_port["inference"]
+    for ingress in ingresses:
+        assert len(ingress["spec"]["rules"]) == 1
+        rule = ingress["spec"]["rules"][0]
+        assert rule["http"]["paths"][0]["backend"]["service"]["name"] == service["metadata"]["name"]
+        assert ingress["spec"]["tls"][0]["hosts"] == [rule["host"]]
+        assert ingress["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-buffering"] == "off"
+    assert admin["spec"]["rules"][0]["host"] != inference["spec"]["rules"][0]["host"]
+    assert admin["spec"]["tls"][0]["secretName"] != inference["spec"]["tls"][0]["secretName"]
+    assert admin["metadata"]["name"] == "rmt"  # the old single Ingress' name: re-applying narrows it in place
+    private = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")]
+    allowed = [ipaddress.ip_network(n) for n in admin["metadata"]["annotations"]["nginx.ingress.kubernetes.io/whitelist-source-range"].split(",")]
+    assert allowed and all(any(n.version == p.version and n.subnet_of(p) for p in private) for n in allowed)
+    assert "nginx.ingress.kubernetes.io/whitelist-source-range" not in inference["metadata"]["annotations"]

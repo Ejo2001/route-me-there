@@ -774,6 +774,8 @@ class ApiKeyOut(BaseModel):
     requests_total: int = 0
     last_ip: str | None = None
     recent_ips: list[ClientIp] = Field(default_factory=list)
+    # Limits an admin set on this key for its owner (see ApiKey.admin_limits): the owner may tighten, never loosen them.
+    admin_limits: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     last_used_at: datetime | None
 

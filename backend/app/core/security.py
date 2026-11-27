@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import hmac
 import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
@@ -127,6 +128,27 @@ def decode_kiosk_token(secret: str, token: str) -> dict:
     if payload.get("type") != "kiosk":
         raise jwt.InvalidTokenError("wrong token type")
     return payload
+
+
+# ---------------------------------------------------------------------------
+# First-run setup code
+# ---------------------------------------------------------------------------
+def setup_code(secret: str) -> str:
+    """The code the first-run wizard asks for, printed in the log at start-up while no account exists: only someone
+    who can read that log claims a fresh instance, however reachable its admin port is. Derived from the application
+    secret, so every replica and every restart prints the same one. 80 bits, grouped for typing (ABCD-EFGH-JKLM-NPQR)."""
+    digest = hmac.new(secret.encode("utf-8"), b"rmt-setup-code-v1", hashlib.sha256).digest()
+    chars = base64.b32encode(digest).decode("ascii")[:16]
+    return "-".join(chars[i : i + 4] for i in range(0, 16, 4))
+
+
+def setup_code_matches(secret: str, given: str) -> bool:
+    """Case, spaces and dashes do not matter: the code is copied from a log line."""
+
+    def canonical(code: str) -> bytes:
+        return "".join(ch for ch in code.upper() if ch.isalnum()).encode("utf-8")
+
+    return hmac.compare_digest(canonical(given), canonical(setup_code(secret)))
 
 
 # ---------------------------------------------------------------------------

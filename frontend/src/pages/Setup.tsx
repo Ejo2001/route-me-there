@@ -43,6 +43,8 @@ export function toDatabaseConfig(form: DbForm): DatabaseConfig {
   };
 }
 
+const SETUP_CODE_MISSING = "Enter the setup code from the RMT log first.";
+
 export default function Setup() {
   const { needsSetup, loading, setup, setupInfo } = useAuth();
   const navigate = useNavigate();
@@ -56,6 +58,7 @@ export default function Setup() {
   const [gatewayName, setGatewayName] = useState("RMT Gateway");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [setupCode, setSetupCode] = useState("");
 
   const forced = Boolean(setupInfo?.database_url_forced);
   useEffect(() => {
@@ -77,11 +80,18 @@ export default function Setup() {
     setError(null);
   };
 
+  const codeMissing = () => {
+    if (setupCode.trim()) return false;
+    setError(SETUP_CODE_MISSING);
+    return true;
+  };
+
   const testConnection = async () => {
+    if (codeMissing()) return;
     setTesting(true);
     setError(null);
     try {
-      const result = await api.auth.testDatabase(config);
+      const result = await api.auth.testDatabase(config, setupCode.trim());
       setTestResult({ config: configKey, result });
     } catch (err) {
       setTestResult({ config: configKey, result: { ok: false, engine: db.engine, detail: err instanceof ApiError ? err.message : "Unable to reach the server.", server_version: null, latency_ms: null } });
@@ -92,6 +102,7 @@ export default function Setup() {
 
   const continueToAccount = () => {
     setError(null);
+    if (codeMissing()) return;
     if (needsTest && !tested) return setError("Test the database connection before continuing.");
     setStep(1);
   };
@@ -99,12 +110,13 @@ export default function Setup() {
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (codeMissing()) return;
     if (username.trim().length < 3) return setError("Username must be at least 3 characters.");
     if (password.length < 8) return setError("Password must be at least 8 characters.");
     if (password !== confirm) return setError("Passwords do not match.");
     setBusy(true);
     try {
-      await setup({ username: username.trim(), password, gateway_name: gatewayName.trim() || "RMT Gateway", database: forced ? { engine: "sqlite" } : config });
+      await setup({ username: username.trim(), password, gateway_name: gatewayName.trim() || "RMT Gateway", database: forced ? { engine: "sqlite" } : config }, setupCode.trim());
       navigate("/", { replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Unable to reach the server.");
@@ -142,6 +154,21 @@ export default function Setup() {
               </li>
             ))}
           </ol>
+        </div>
+        <div className="grid gap-1.5 border-b border-border px-7 py-4">
+          <Label htmlFor="setup-code">Setup code</Label>
+          <Input
+            id="setup-code"
+            className="font-mono uppercase sm:w-72"
+            autoComplete="off"
+            spellCheck={false}
+            value={setupCode}
+            onChange={(e) => setSetupCode(e.target.value)}
+            placeholder="XXXX-XXXX-XXXX-XXXX"
+          />
+          <p className="text-xs text-muted-foreground">
+            RMT prints it in its log while no admin account exists (<code className="font-mono">docker logs rmt</code>, <code className="font-mono">kubectl logs deploy/rmt -n rmt</code>): it proves you run this server.
+          </p>
         </div>
         <AnimatePresence mode="wait" initial={false}>
           {step === 0 ? (

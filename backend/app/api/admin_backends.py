@@ -41,6 +41,16 @@ async def _ensure_wake_method(backend: BackendServer) -> None:
         raise HTTPException(status_code=422, detail=WOL_DETECT_FAILED)
     backend.mac_address = mac
 
+
+def _moves_server(backend: BackendServer, changes: dict) -> bool:
+    """The update points the server at another address or speaks another provider's protocol to it."""
+    return any(field in changes and changes[field] != getattr(backend, field) for field in ("base_url", "provider_type"))
+
+
+def _moves_webhook(backend: BackendServer, changes: dict) -> bool:
+    return "wol_webhook_url" in changes and (changes["wol_webhook_url"] or "").strip() != (backend.wol_webhook_url or "").strip()
+
+
 # Reading is open to every logged-in account (scoped to the servers they may use); changing servers needs the
 # `can_manage_backends` ACL (admins always have it).
 router = APIRouter(prefix="/api/admin/backends", tags=["admin:backends"], dependencies=[Depends(require_user)])
@@ -174,6 +184,12 @@ async def update_backend(
     changes = body.model_dump(exclude_unset=True)
     api_key = changes.pop("api_key", None) if "api_key" in changes else ...
     webhook_token = changes.pop("wol_webhook_token", None) if "wol_webhook_token" in changes else ...
+    # A stored secret only ever goes where it was entered for: moving the server (or its wake webhook) drops it unless
+    # the same request brings one, so nobody can redirect a key or token they cannot read to a host of their own.
+    if api_key is ... and _moves_server(backend, changes):
+        api_key = None
+    if webhook_token is ... and _moves_webhook(backend, changes):
+        webhook_token = None
     for field, value in changes.items():
         if field == "mac_address" and value == "":
             value = None

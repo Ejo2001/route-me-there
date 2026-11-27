@@ -20,13 +20,20 @@ from app.api.schemas import (
     UserOut,
 )
 from app.core.config import Settings, save_persisted_db_config
-from app.core.security import create_session_token, hash_password_async, verify_password_async
+from app.core.security import create_session_token, hash_password_async, setup_code_matches, verify_password_async
 from app.db.models import GatewaySettings, User, UserRole, utcnow
 from app.db.session import Database, probe_database
 from app.db.urls import DatabaseUrlError, build_database_url, engine_of, ensure_sqlite_inside, redact_database_url
 from app.services.avatars import clear_avatar, replace_avatar
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+# The setup wizard's endpoints need the code RMT prints in its log while no account exists (security.setup_code).
+SETUP_CODE_HEADER = "X-RMT-Setup-Code"
+SETUP_CODE_REQUIRED = (
+    "Enter the setup code from the RMT log: it is printed at start-up while no admin account exists "
+    "(docker logs rmt, kubectl logs deploy/rmt -n rmt)."
+)
 
 
 class LoginRateLimiter:
@@ -89,6 +96,13 @@ async def setup_status(request: Request, session: AsyncSession = Depends(get_db)
     )
 
 
+def _require_setup_code(request: Request) -> None:
+    """Before the first account exists the wizard answers whoever reaches the admin port: without the code from the log
+    nobody can claim the instance or make it probe database hosts."""
+    if not setup_code_matches(request.app.state.secret, request.headers.get(SETUP_CODE_HEADER, "")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SETUP_CODE_REQUIRED)
+
+
 def _database_url_for(config: DatabaseConfig, settings: Settings) -> str:
     try:
         url = build_database_url(
@@ -106,6 +120,7 @@ async def setup_test_database(body: DatabaseConfig, request: Request, session: A
     """Verify connectivity to the PostgreSQL / MySQL server the wizard is about to use. Only before setup completes."""
     if await count_users(session) > 0:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Setup already completed")
+    _require_setup_code(request)
     if request.app.state.settings.database_url_is_forced:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="DATABASE_URL is set in the environment and cannot be changed here")
     if body.is_default_sqlite:
@@ -143,6 +158,7 @@ async def _switch_database(request: Request, url: str, config: DatabaseConfig) -
 async def setup(body: SetupRequest, request: Request, response: Response, session: AsyncSession = Depends(get_db)):
     if await count_users(session) > 0:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Setup already completed")
+    _require_setup_code(request)
     settings = request.app.state.settings
     target_session_factory = request.app.state.db.session_factory
     if not body.database.is_default_sqlite:

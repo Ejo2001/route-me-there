@@ -8,7 +8,8 @@ interface AuthState {
   /** Database information for the first-run wizard (null until setup-status has been fetched). */
   setupInfo: SetupStatus | null;
   login: (username: string, password: string) => Promise<void>;
-  setup: (input: SetupInput) => Promise<void>;
+  /** `setupCode`: the code RMT prints in its log while no admin account exists. */
+  setup: (input: SetupInput, setupCode: string) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
   /** Take the signed-in account as a response returned it (e.g. after an avatar upload); other accounts are ignored. */
@@ -62,8 +63,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       login: async (username, password) => {
         setUser(await api.auth.login(username, password));
       },
-      setup: async (input) => {
-        setUser(await api.auth.setup(input));
+      setup: async (input, setupCode) => {
+        setUser(await api.auth.setup(input, setupCode));
         setNeedsSetup(false);
       },
       logout: async () => {

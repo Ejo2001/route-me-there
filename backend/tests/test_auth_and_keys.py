@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app.core import security
 from app.core.tls import ensure_self_signed_cert
 from app.db.models import ApiKey, BackendServer, ModelRouteRaceTarget
-from tests.conftest import ADMIN_PASSWORD, ADMIN_USER
+from tests.conftest import ADMIN_PASSWORD, ADMIN_USER, wizard_headers
 
 SECRET = "unit-test-jwt-secret-that-is-long-enough-for-hs256"
 
@@ -137,7 +137,7 @@ async def test_first_run_setup_flow(settings, monkeypatch):
 
     application = create_app(Settings())
     async with LifespanManager(application):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t") as c:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t", headers=wizard_headers(application)) as c:
             status = (await c.get("/api/auth/setup-status")).json()
             assert status == {"needs_setup": True, "database_url_forced": False, "database_engine": "sqlite"}
             resp = await c.post("/api/auth/setup", json={"username": "owner", "password": "longpassword1", "gateway_name": "Homelab AI Gateway"})

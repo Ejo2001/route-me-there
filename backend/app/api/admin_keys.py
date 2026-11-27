@@ -24,6 +24,18 @@ from app.db.models import ApiKey, BackendServer, BackendStatus, RequestLog, User
 
 router = APIRouter(prefix="/api/admin", tags=["admin:keys"], dependencies=[Depends(require_user)])
 
+# What an admin sets on someone else's key binds its owner (`ApiKey.admin_limits`): numbers may only go down, the
+# expiry only earlier, the model / server lists only shrink, and an admin's pause holds.
+KEY_LIMITS = {
+    "max_uses": "the maximum number of uses",
+    "rate_limit_rpm": "requests per minute",
+    "rate_limit_rpd": "requests per day",
+    "token_limit_day": "tokens per day",
+    "token_limit_month": "tokens per month",
+}
+KEY_ACLS = {"allowed_models": "models", "allowed_backends": "servers"}
+KEY_BOUND_FIELDS = ("is_active", *KEY_ACLS, *KEY_LIMITS, "expires_at")
+
 
 def _aware(value: datetime | None) -> datetime | None:
     if value is not None and value.tzinfo is None:
@@ -80,6 +92,44 @@ def _key_out(
     return out
 
 
+def _bound_value(value):
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
+def _bind_admin_limits(key: ApiKey, admin: User, fields) -> None:
+    """Remember what an admin set on a key owned by another account: from now on it binds the owner."""
+    if key.user_id is None or key.user_id == admin.id:
+        return
+    bound = [f for f in KEY_BOUND_FIELDS if f in fields]
+    if bound:
+        key.admin_limits = {**(key.admin_limits or {}), **{f: _bound_value(getattr(key, f)) for f in bound}}
+
+
+def _loosens_admin_limits(key: ApiKey, changes: dict, reset_uses: bool) -> str | None:
+    """Why an owner's edit would loosen what an admin set on the key, or None when it stays within it."""
+    bound = key.admin_limits or {}
+    if changes.get("is_active") is True and bound.get("is_active") is False:
+        return "An admin paused this key: only an admin can enable it again."
+    for field, label in KEY_LIMITS.items():
+        ceiling = bound.get(field)
+        if field in changes and ceiling is not None and (changes[field] is None or changes[field] > ceiling):
+            return f"An admin limited this key to {ceiling} ({label}): you can lower it, not raise or remove it."
+    if reset_uses and bound.get("max_uses") is not None:
+        return "An admin limited this key's number of uses: only an admin can reset its use count."
+    ceiling = bound.get("expires_at")
+    if "expires_at" in changes and ceiling is not None:
+        latest = _aware(datetime.fromisoformat(ceiling))
+        wanted = _aware(changes["expires_at"])
+        if wanted is None or wanted > latest:
+            return f"An admin set this key to expire at {latest.isoformat()}: you can bring the expiry forward, not extend or remove it."
+    for field, label in KEY_ACLS.items():
+        ceiling = bound.get(field)
+        if field in changes and changes[field] is not None and ceiling is not None and "*" not in ceiling:
+            if "*" in changes[field] or not {str(v) for v in changes[field]} <= {str(v) for v in ceiling}:
+                return f"An admin restricted the {label} of this key: you can remove some, not add any."
+    return None
+
+
 async def _get_key_for(session: AsyncSession, key_id: int, user: User) -> ApiKey:
     key = await session.get(ApiKey, key_id)
     if key is None or (not user.is_admin and key.user_id != user.id):
@@ -114,6 +164,8 @@ async def create_key(body: ApiKeyCreate, session: AsyncSession = Depends(get_db)
     raw, prefix = generate_api_key()
     data = body.model_dump(exclude={"user_id"})
     key = ApiKey(key_prefix=prefix, key_hash=hash_api_key(raw), user_id=owner_id, **data)
+    if user.is_admin:
+        _bind_admin_limits(key, user, KEY_BOUND_FIELDS)
     session.add(key)
     await session.commit()
     await session.refresh(key)
@@ -126,14 +178,24 @@ async def create_key(body: ApiKeyCreate, session: AsyncSession = Depends(get_db)
 async def update_key(key_id: int, body: ApiKeyUpdate, request: Request, session: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     key = await _get_key_for(session, key_id, user)
     changes = body.model_dump(exclude_unset=True)
-    if changes.pop("clear_rate_limit", False):
+    clear_rate_limit = changes.pop("clear_rate_limit", False)
+    reset_uses = changes.pop("reset_uses", False)
+    # What the edit sets, the legacy clear flag included (an explicit rate_limit_rpm still wins, as below).
+    requested = {"rate_limit_rpm": None, **changes} if clear_rate_limit else changes
+    if not user.is_admin:
+        refused = _loosens_admin_limits(key, requested, reset_uses)
+        if refused:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refused)
+    if clear_rate_limit:
         key.rate_limit_rpm = None
-    if changes.pop("reset_uses", False):
+    if reset_uses:
         key.uses_count = 0
     for field, value in changes.items():
         if field == "rate_limit_rpm" and value is None and "rate_limit_rpm" not in body.model_fields_set:
             continue
         setattr(key, field, value)
+    if user.is_admin:
+        _bind_admin_limits(key, user, requested)
     await session.commit()
     await session.refresh(key)
     limiter = getattr(request.app.state, "api_key_limiter", None)

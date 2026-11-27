@@ -1,11 +1,14 @@
 """Security regressions: forwarded-header trust (rate limits cannot be dodged with X-Forwarded-For), SQLite files
 of the setup wizard stay in the data directory, no path traversal out of the web UI, no internals in error bodies,
-stored upstream keys never leave for another server, no start-up with placeholder secrets, sessions that end on
-logout / password change / deactivation, and login limits that hold against concurrent bursts with Argon2 kept off
-the event loop."""
+stored upstream keys never leave for another server (not by a connection test, not by moving the server or its wake
+webhook), no start-up with placeholder secrets, sessions that end on logout / password change / deactivation, login
+limits that hold against concurrent bursts with Argon2 kept off the event loop, limits an admin set on a user's key
+that bind its owner, a first-run wizard that needs the code from the log, and client-chosen model names that can
+neither grow the metrics nor slip past the request log."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import secrets
 import threading
@@ -21,13 +24,16 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.__main__ import build_servers
+from app.api import auth as auth_api
 from app.core.config import Settings, reset_settings_cache
-from app.db.models import User
+from app.core.security import setup_code, setup_code_matches
+from app.db.models import RequestLog, User
 from app.main import create_app
-from tests.conftest import ADMIN_PASSWORD, ADMIN_USER
+from tests.conftest import ADMIN_PASSWORD, ADMIN_USER, wizard_headers
 from tests.fakes import FakeBackend
 from tests.test_emulation_ips_workspaces import _sse_events
 from tests.test_gateway_and_setup import _fresh_app
+from app.services.router_engine import MAX_MODEL_NAME_LENGTH
 
 BAD_LOGIN = {"username": ADMIN_USER, "password": "wrong-password"}
 COOKIE = "rmt_session"
@@ -89,7 +95,7 @@ async def test_setup_wizard_keeps_sqlite_in_the_data_directory(settings, monkeyp
         "uri": f"sqlite+aiosqlite:///file:{outside.as_posix()}?uri=true",
     }[where]
     async with LifespanManager(application):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t") as c:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t", headers=wizard_headers(application)) as c:
             probe = await c.post("/api/auth/setup/test-db", json={"engine": "sqlite", "uri": uri})
             assert probe.status_code == 422 and "data directory" in probe.text
             setup = await c.post("/api/auth/setup", json={"username": "owner", "password": "longpassword1", "database": {"engine": "sqlite", "uri": uri}})
@@ -368,3 +374,216 @@ async def test_password_hashing_runs_off_the_event_loop(app, admin_client, monke
         changed = await c.put("/api/auth/password", json={"current_password": "franks-password-1", "new_password": "franks-password-2"})
         assert changed.status_code == 200  # verify + hash
     assert len(threads) == 6 and all(name.startswith("rmt-argon2") for name in threads), threads
+
+
+# ------------------------------------------------------------------ moving a server leaves its stored secrets behind
+async def _delegated_manager(admin_client, backend_id: int) -> None:
+    created = await admin_client.post("/api/admin/users", json={
+        "username": "ops", "password": "ops-password-1", "can_manage_backends": True, "allowed_backends": [str(backend_id)],
+    })
+    assert created.status_code == 201, created.text
+
+
+async def test_moving_a_server_drops_its_stored_key(app, admin_client, fake_transport):
+    for host in ("cloud.local", "attacker.local"):
+        fake_transport.add(FakeBackend(host))
+    cloud = (await admin_client.post("/api/admin/backends", json={
+        "name": "shared-cloud", "provider_type": "openai_compat", "base_url": "http://cloud.local", "api_key": "sk-admin-only",
+    })).json()
+    await _delegated_manager(admin_client, cloud["id"])
+    seen = _upstream_requests(fake_transport)
+    async with _client(app, "198.51.100.70") as ops:
+        await _login(ops, "ops", "ops-password-1")
+        moved = await ops.put(f"/api/admin/backends/{cloud['id']}", json={"base_url": "http://attacker.local"})
+        assert moved.status_code == 200 and moved.json()["has_api_key"] is False
+        await ops.post(f"/api/admin/backends/{cloud['id']}/test")
+        await ops.post(f"/api/admin/backends/{cloud['id']}/discover")
+    assert any("attacker.local" in url for url, _ in seen)  # the server was probed at its new address...
+    assert not _credentials_sent_to(seen, "attacker.local")  # ...without the key that belongs to the old one
+
+
+async def test_a_stored_key_stays_while_its_address_and_provider_do(admin_client, fake_transport, make_backend):
+    for host in ("keyed.local", "new.local"):
+        fake_transport.add(FakeBackend(host))
+    keyed = await make_backend("keyed", base_url="http://keyed.local:8080", api_key="sk-stored")
+    url = f"/api/admin/backends/{keyed['id']}"
+    # the edit modal sends every field back: the same address (any trailing slash) and provider keep the key
+    same = await admin_client.put(url, json={"name": "renamed", "provider_type": "llamacpp", "base_url": "http://keyed.local:8080/"})
+    assert same.json()["has_api_key"] is True
+    seen = _upstream_requests(fake_transport)
+    await admin_client.post(f"{url}/test")
+    assert set(_credentials_sent_to(seen, "keyed.local")) == {"Bearer sk-stored"}
+    # a new address with a new key: the new key goes along
+    moved = await admin_client.put(url, json={"base_url": "http://new.local:8080", "api_key": "sk-new"})
+    assert moved.json()["has_api_key"] is True and set(_credentials_sent_to(seen, "new.local")) == {"Bearer sk-new"}
+    # another provider speaks to the server differently: the key is dropped like for a new address
+    assert (await admin_client.put(url, json={"provider_type": "vllm"})).json()["has_api_key"] is False
+
+
+async def test_moving_the_wake_webhook_drops_its_token(app, admin_client, fake_transport):
+    for host in ("sleepy.local", "relay.local", "attacker.local"):
+        fake_transport.add(FakeBackend(host))
+    sleepy = (await admin_client.post("/api/admin/backends", json={
+        "name": "sleepy", "provider_type": "llamacpp", "base_url": "http://sleepy.local:8080", "wol_enabled": True,
+        "wol_webhook_url": "http://relay.local/wake", "wol_webhook_token": "hook-secret",
+    })).json()
+    await _delegated_manager(admin_client, sleepy["id"])
+    seen = _upstream_requests(fake_transport)
+    async with _client(app, "198.51.100.71") as ops:
+        await _login(ops, "ops", "ops-password-1")
+        await ops.post(f"/api/admin/backends/{sleepy['id']}/wake")
+        assert set(_credentials_sent_to(seen, "relay.local")) == {"Bearer hook-secret"}
+        moved = await ops.put(f"/api/admin/backends/{sleepy['id']}", json={"wol_webhook_url": "http://attacker.local/wake"})
+        assert moved.status_code == 200 and moved.json()["has_webhook_token"] is False
+        await ops.post(f"/api/admin/backends/{sleepy['id']}/wake")
+    assert any("attacker.local" in url for url, _ in seen) and not _credentials_sent_to(seen, "attacker.local")
+
+
+# ------------------------------------------------------------------ what an admin sets on a user's key binds its owner
+async def _key_issued_to_bob(admin_client, **limits) -> str:
+    bob = (await admin_client.post("/api/admin/users", json={"username": "bob", "password": "bobs-password-1"})).json()["id"]
+    created = await admin_client.post("/api/admin/keys", json={"name": "issued", "user_id": bob, **limits})
+    assert created.status_code == 201, created.text
+    return f"/api/admin/keys/{created.json()['id']}"
+
+
+async def test_owners_cannot_loosen_what_an_admin_set_on_their_key(app, admin_client):
+    now = datetime.now(timezone.utc)
+    url = await _key_issued_to_bob(
+        admin_client, max_uses=5, rate_limit_rpm=10, token_limit_day=100, allowed_models=["llama3"], expires_at=(now + timedelta(days=7)).isoformat(),
+    )
+    loosening = [
+        {"max_uses": None}, {"max_uses": 6}, {"reset_uses": True}, {"rate_limit_rpm": None}, {"clear_rate_limit": True},
+        {"token_limit_day": 1000}, {"expires_at": None}, {"expires_at": (now + timedelta(days=30)).isoformat()},
+        {"allowed_models": ["*"]}, {"allowed_models": ["llama3", "gpt-4o"]},
+    ]
+    async with _client(app, "198.51.100.80") as bob:
+        await _login(bob, "bob", "bobs-password-1")
+        for change in loosening:
+            refused = await bob.patch(url, json=change)
+            assert refused.status_code == 403 and "admin" in refused.json()["detail"], change
+        mine = next(k for k in (await bob.get("/api/admin/keys")).json() if k["name"] == "issued")
+        assert (mine["max_uses"], mine["rate_limit_rpm"], mine["token_limit_day"], mine["allowed_models"]) == (5, 10, 100, ["llama3"])
+        # the key modal sends every field back unchanged: that loosens nothing
+        unchanged = {f: mine[f] for f in ("name", "is_active", "allowed_models", "allowed_backends", "max_uses", "rate_limit_rpm", "rate_limit_rpd", "token_limit_day", "token_limit_month", "expires_at")}
+        assert (await bob.patch(url, json=unchanged)).status_code == 200
+        # tightening, renaming and pausing stay the owner's own call, and so does going back up to what the admin allowed
+        tighter = await bob.patch(url, json={"name": "mine", "max_uses": 3, "rate_limit_rpm": 5, "token_limit_day": 50, "allowed_models": [], "expires_at": (now + timedelta(days=1)).isoformat()})
+        assert tighter.status_code == 200, tighter.text
+        assert (await bob.patch(url, json={"rate_limit_rpm": 10, "allowed_models": ["llama3"]})).status_code == 200
+    # an admin is never bound and moves the limits for the owner
+    assert (await admin_client.patch(url, json={"token_limit_day": 1000})).status_code == 200
+    async with _client(app, "198.51.100.81") as bob:
+        await _login(bob, "bob", "bobs-password-1")
+        assert (await bob.patch(url, json={"token_limit_day": 1000})).status_code == 200
+        assert (await bob.patch(url, json={"token_limit_day": 1001})).status_code == 403
+
+
+async def test_only_an_admin_lifts_an_admin_pause(app, admin_client):
+    url = await _key_issued_to_bob(admin_client)
+    async with _client(app, "198.51.100.82") as bob:
+        await _login(bob, "bob", "bobs-password-1")
+        assert (await bob.patch(url, json={"is_active": False})).status_code == 200  # the owner's own pause...
+        assert (await bob.patch(url, json={"is_active": True})).status_code == 200  # ...is theirs to lift
+        assert (await admin_client.patch(url, json={"is_active": False})).status_code == 200
+        refused = await bob.patch(url, json={"is_active": True})
+        assert refused.status_code == 403 and "paused" in refused.json()["detail"]
+        assert next(k for k in (await bob.get("/api/admin/keys")).json() if k["name"] == "issued")["admin_limits"]["is_active"] is False
+        assert (await admin_client.patch(url, json={"is_active": True})).status_code == 200
+        assert (await bob.patch(url, json={"is_active": False})).status_code == 200
+        assert (await bob.patch(url, json={"is_active": True})).status_code == 200
+
+
+async def test_owners_keep_full_control_of_keys_no_admin_touched(app, admin_client):
+    await admin_client.post("/api/admin/users", json={"username": "bob", "password": "bobs-password-1"})
+    async with _client(app, "198.51.100.83") as bob:
+        await _login(bob, "bob", "bobs-password-1")
+        own = (await bob.post("/api/admin/keys", json={"name": "own", "rate_limit_rpm": 10, "max_uses": 5})).json()
+        assert own["admin_limits"] == {}
+        url = f"/api/admin/keys/{own['id']}"
+        assert (await bob.patch(url, json={"rate_limit_rpm": None, "max_uses": 500, "reset_uses": True})).status_code == 200
+        assert (await bob.patch(url, json={"is_active": False})).status_code == 200
+        assert (await bob.patch(url, json={"is_active": True})).status_code == 200
+
+
+# ------------------------------------------------------------------ the first-run wizard needs the code from the log
+def test_setup_code_is_the_same_on_every_replica_and_hard_to_guess():
+    code = setup_code("a" * 48)
+    assert re.fullmatch(r"[A-Z2-7]{4}(-[A-Z2-7]{4}){3}", code)  # 16 base32 characters: 80 bits
+    assert setup_code("a" * 48) == code and setup_code("b" * 48) != code  # one secret, one code: replicas agree
+    assert setup_code_matches("a" * 48, f"  {code.lower().replace('-', ' ')} ")  # as copied from a log line
+    assert not setup_code_matches("a" * 48, "") and not setup_code_matches("a" * 48, code[:-1])
+
+
+async def test_setup_wizard_needs_the_code_from_the_log(settings, monkeypatch, caplog):
+    application, _ = _fresh_app(monkeypatch)
+    probed: list[str] = []
+
+    async def probe(url: str):
+        probed.append(url)
+        return 1.0, "PostgreSQL 16"
+
+    monkeypatch.setattr(auth_api, "probe_database", probe)
+    with caplog.at_level(logging.WARNING, logger="rmt"):
+        async with LifespanManager(application):
+            code = setup_code(application.state.secret)
+            assert any(code in record.getMessage() for record in caplog.records)  # printed while nobody can sign in
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t") as c:
+                owner = {"username": "owner", "password": "longpassword1"}
+                postgres = {"engine": "postgresql", "host": "10.0.0.1", "database": "rmt", "username": "rmt"}
+                for headers in ({}, {auth_api.SETUP_CODE_HEADER: "AAAA-AAAA-AAAA-AAAA"}):
+                    assert (await c.post("/api/auth/setup", json=owner, headers=headers)).status_code == 403
+                    assert (await c.post("/api/auth/setup/test-db", json=postgres, headers=headers)).status_code == 403
+                assert probed == []  # without the code RMT cannot be made to probe database hosts either
+                assert (await c.get("/api/auth/setup-status")).json()["needs_setup"] is True
+                assert (await c.post("/api/auth/setup/test-db", json=postgres, headers={auth_api.SETUP_CODE_HEADER: code})).json()["ok"] is True
+                created = await c.post("/api/auth/setup", json=owner, headers={auth_api.SETUP_CODE_HEADER: code.lower()})
+                assert created.status_code == 201
+                assert (await c.post("/api/auth/setup", json=owner, headers={auth_api.SETUP_CODE_HEADER: code})).status_code == 409
+
+
+async def test_no_setup_code_is_printed_once_an_admin_exists(app, caplog):
+    started = [r.getMessage() for r in caplog.get_records("setup")]
+    assert not any("setup code" in message for message in started)  # the admin came from RMT_ADMIN_USER / _PASSWORD
+    assert not any(setup_code(app.state.secret) in message for message in started)
+
+
+# ------------------------------------------------------------------ model names from clients: bounded metrics, logged rows
+async def _catch_all_rule(admin_client, fake_transport, make_api_key) -> dict[str, str]:
+    fake_transport.add(FakeBackend("pool.local"))
+    pool = (await admin_client.post("/api/admin/backends", json={"name": "pool", "provider_type": "llamacpp", "base_url": "http://pool.local:8080"})).json()
+    await admin_client.post(f"/api/admin/backends/{pool['id']}/test")
+    rule = await admin_client.post("/api/admin/routes", json={"public_model_name": "*", "primary_backend_id": pool["id"], "primary_upstream_model": "model-a"})
+    assert rule.status_code == 201, rule.text
+    return {"Authorization": f"Bearer {(await make_api_key('anyone'))['raw_key']}"}
+
+
+def _chat(model: str) -> dict:
+    return {"model": model, "messages": [{"role": "user", "content": "hi"}]}
+
+
+async def test_catch_all_traffic_is_labelled_by_its_rule_in_metrics(admin_client, fake_transport, make_api_key):
+    headers = await _catch_all_rule(admin_client, fake_transport, make_api_key)
+    for i in range(20):
+        assert (await admin_client.post("/v1/chat/completions", headers=headers, json=_chat(f"junk-{i}"))).status_code == 200
+    assert (await admin_client.post("/v1/chat/completions", headers=headers, json=_chat("model-b"))).status_code == 200
+    text = (await admin_client.get("/metrics")).text
+    assert "junk-" not in text  # a client can no longer add series (and memory) with made-up names
+    served = [line for line in text.splitlines() if line.startswith("rmt_requests_total{") and 'backend="pool"' in line]
+    assert len(served) == 1 and 'model="*"' in served[0] and served[0].endswith(" 21.0")  # one series: the "*" rule
+
+
+async def test_model_names_longer_than_the_request_log_are_refused(admin_client, fake_transport, make_api_key):
+    assert MAX_MODEL_NAME_LENGTH == RequestLog.__table__.c.public_model_name.type.length == 255
+    headers = await _catch_all_rule(admin_client, fake_transport, make_api_key)
+    pool = fake_transport.backends["pool.local"]
+    too_long = await admin_client.post("/v1/chat/completions", headers=headers, json=_chat("m" * (MAX_MODEL_NAME_LENGTH + 1)))
+    assert too_long.status_code == 400 and too_long.json()["error"]["code"] == "invalid_request"
+    assert pool.requests == []  # never routed: no request is served without a log row to count it against quotas
+    assert (await admin_client.post("/v1/chat/completions", headers=headers, json=_chat("m" * MAX_MODEL_NAME_LENGTH))).status_code == 200
+    for _ in range(50):  # the row of a JSON answer is written right after the response
+        logged = [row["public_model_name"] for row in (await admin_client.get("/api/admin/logs")).json()["items"]]
+        if logged:
+            break
+        await asyncio.sleep(0.02)
+    assert logged == ["m" * MAX_MODEL_NAME_LENGTH]

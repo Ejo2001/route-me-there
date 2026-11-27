@@ -200,7 +200,8 @@ The lifespan runs on the admin listener only (`main.create_app` → `lifespan`):
 5. `db_config.json` (the setup wizard's database choice, URL encrypted) is applied unless `DATABASE_URL` is set.
 6. `Database(...).init_schema()` runs `create_all` and `schema_sync` (see [3.3](#33-schema-management)).
 7. An admin account is created from `RMT_ADMIN_USER` / `RMT_ADMIN_PASSWORD` if both are set and no user exists.
-8. `bootstrap.start_services` wires the services below and starts the health loop.
+8. While no account exists, `announce_setup_code` logs the setup code the wizard asks for (see [4.6](#46-authentication-sessions-and-api-keys)).
+9. `bootstrap.start_services` wires the services below and starts the health loop.
 
 | `app.state` attribute | Type | Purpose |
 |---|---|---|
@@ -680,9 +681,9 @@ client name a file at all:
 
 **1. The setup wizard's SQLite URL** (`db/urls.ensure_sqlite_inside`, called by `api/auth._database_url_for`)
 
-The first-run wizard is reachable **before any account exists**, that is, without authentication. Without a guard,
-anyone who reached a fresh instance first could point the SQLite engine at an arbitrary file the process can write.
-The guard refuses:
+The first-run wizard is reachable **before any account exists**, that is, without a login; it does need the setup code
+from the log (see [4.6](#46-authentication-sessions-and-api-keys)). Even so, nothing the wizard is sent may point the
+SQLite engine at an arbitrary file the process can write. The guard refuses:
 
 | Input | Result |
 |---|---|
@@ -953,6 +954,11 @@ CIDR when other workloads share the cluster, and **never keep `*` once a Service
 
 - **Accounts.** Passwords are hashed with Argon2 (`argon2-cffi`'s `PasswordHasher`, Argon2id). The first account is
   created in the setup wizard or from `RMT_ADMIN_USER` / `RMT_ADMIN_PASSWORD`.
+- **First-run setup code.** Until that first account exists, `/api/auth/setup` and `/api/auth/setup/test-db` answer
+  `403` without the `X-RMT-Setup-Code` header holding the code logged at start-up (`security.setup_code`: 80 bits,
+  HMAC of the application secret, so every replica and restart prints the same code). Only someone who can read the
+  log claims a fresh instance or makes it probe database hosts. The sample admin Ingress additionally answers
+  private networks only (`whitelist-source-range`).
 - **Brute force.** `LOGIN_MAX_FAILURES_PER_MINUTE` (5) failed logins per client IP in a sliding one-minute window; the
   kiosk passcode endpoint has its own limiter with the same budget.
 - **Sessions.** An HS256 JWT signed with the application secret, expiring after `JWT_EXPIRE_MINUTES` (720), in a cookie
@@ -964,6 +970,12 @@ CIDR when other workloads share the cluster, and **never keep `*` once a Service
 - **API keys.** `rmt-sk-` followed by 40 random URL-safe characters; only the SHA-256 digest and an 8-character prefix
   are stored. Each key can carry an ACL (servers, models), rpm / rpd limits, daily and monthly token quotas, a maximum
   number of uses and an expiry date, on top of its owner's quotas. *Enabled* pauses a key; deleting it is permanent.
+  What an admin sets on a key owned by another account is recorded in `ApiKey.admin_limits` and binds the owner: their
+  edits may lower limits, bring the expiry forward and drop models or servers, never raise, clear or extend them
+  (`403`), and only an admin enables a key an admin paused. Keys no admin touched stay entirely the owner's.
+- **Stored upstream secrets.** A server's API key is sent only to the address and provider it was stored for, its
+  wake-webhook token only to its webhook URL: an edit that moves either drops the stored secret unless it brings a new
+  one, and the connection test reuses a stored key only for an unchanged server the caller may use.
 
 ### 4.7 Privacy of prompts and responses
 

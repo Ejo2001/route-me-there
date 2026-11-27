@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BackendModal, concurrencyLimit, EMPTY, hasCustomWol, healthPathLocked, validateBackend } from "@/components/BackendModal";
+import { BackendModal, concurrencyLimit, droppedSecrets, EMPTY, hasCustomWol, healthPathLocked, validateBackend } from "@/components/BackendModal";
 import type { Backend } from "@/lib/api";
 
 const existing: Backend = {
@@ -139,5 +139,36 @@ describe("Max Concurrent Requests", () => {
     expect(concurrencyLimit("")).toBeNull();
     expect(concurrencyLimit("0")).toBeNull();
     expect(concurrencyLimit(" 4 ")).toBe(4);
+  });
+});
+
+describe("stored secrets stay with the address they were saved for", () => {
+  const keyed: Backend = { ...existing, has_api_key: true, has_webhook_token: true, wol_webhook_url: "https://relay.lan/wake" };
+  const form = (over: Partial<Parameters<typeof droppedSecrets>[1]> = {}) => ({
+    base_url: keyed.base_url, provider_type: keyed.provider_type, api_key: "", wol_webhook_url: "https://relay.lan/wake", wol_webhook_token: "", ...over,
+  });
+
+  it("knows which stored secret a save would drop", () => {
+    expect(droppedSecrets(keyed, form())).toEqual({ apiKey: false, webhookToken: false });
+    expect(droppedSecrets(keyed, form({ base_url: "http://10.0.0.5:11434/ " }))).toEqual({ apiKey: false, webhookToken: false });
+    expect(droppedSecrets(keyed, form({ base_url: "http://elsewhere:11434" })).apiKey).toBe(true);
+    expect(droppedSecrets(keyed, form({ provider_type: "openai_compat" })).apiKey).toBe(true);
+    expect(droppedSecrets(keyed, form({ base_url: "http://elsewhere:11434", api_key: "sk-new" })).apiKey).toBe(false); // a new key goes along
+    expect(droppedSecrets(keyed, form({ base_url: "http://elsewhere:11434" }), true).apiKey).toBe(false); // removed on purpose anyway
+    expect(droppedSecrets({ ...keyed, has_api_key: false }, form({ base_url: "http://elsewhere:11434" })).apiKey).toBe(false);
+    expect(droppedSecrets(keyed, form({ wol_webhook_url: "https://other.lan/wake" })).webhookToken).toBe(true);
+    expect(droppedSecrets(keyed, form({ wol_webhook_url: "" })).webhookToken).toBe(true);
+    expect(droppedSecrets(keyed, form({ wol_webhook_url: "https://other.lan/wake", wol_webhook_token: "t" })).webhookToken).toBe(false);
+    expect(droppedSecrets(null, form({ base_url: "http://elsewhere:11434" }))).toEqual({ apiKey: false, webhookToken: false });
+  });
+
+  it("says so under the API key field before the change is saved", () => {
+    render(<BackendModal open onOpenChange={() => {}} backend={keyed} onSaved={() => {}} />);
+    const warning = /stored key is only sent to the address and provider it was saved for/;
+    expect(screen.queryByText(warning)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "http://elsewhere:11434" } });
+    expect(screen.getByText(warning)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^API key/), { target: { value: "sk-typed-again" } });
+    expect(screen.queryByText(warning)).toBeNull();
   });
 });

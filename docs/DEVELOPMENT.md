@@ -164,8 +164,9 @@ cd backend && uv run python -m app
 | `http://localhost:8000/v1` | the inference API: only `/v1/*`, `/api/<slug>/v1/*` and `/healthz` |
 | `https://localhost:8443/api/docs` | Swagger UI (vendored, works offline) |
 
-The first visit opens the **setup wizard** (database, admin account, gateway name). To skip it, set
-`RMT_ADMIN_USER` and `RMT_ADMIN_PASSWORD` in `backend/.env`.
+The first visit opens the **setup wizard** (setup code, database, admin account, gateway name); the code is printed in
+the terminal at start-up while no admin account exists. To skip the wizard, set `RMT_ADMIN_USER` and
+`RMT_ADMIN_PASSWORD` in `backend/.env`.
 
 ### 5.2 Hot reload for UI work (recommended)
 

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Backend, Route } from "@/lib/api";
+import { adminKeyLock, type ApiKey, type Backend, type Route } from "@/lib/api";
 import { ClientIps, KeyModal } from "@/pages/SecurityAndLogs";
 
 const backend = { id: 5, name: "gpu-box", provider_type: "llamacpp", base_url: "http://gpu:8080", health_check_path: "/health", status: "ONLINE", last_latency_ms: 10, last_checked_at: null, wol_enabled: false, mac_address: null, broadcast_ip: "255.255.255.255", wol_port: 9, wol_webhook_url: null, wol_timeout_seconds: 60, wol_check_interval_seconds: 60, is_enabled: true, discovered_models: ["llama3:8b"], models_synced_at: null, has_api_key: false, has_webhook_token: false, created_at: "", updated_at: "" } as Backend;
@@ -136,5 +136,35 @@ describe("<KeyModal />", () => {
     fireEvent.click(within(servers).getByRole("checkbox", { name: "gpu-box" }));
     expect(within(models).getByTestId("acl-empty")).toHaveTextContent("Select one or more Allowed Servers on the left to see the models and custom routes they serve.");
     expect(within(models).queryByRole("checkbox", { name: "llama3:8b" })).toBeNull();
+  });
+});
+
+describe("limits an admin set on a user's key", () => {
+  const limited: ApiKey = {
+    id: 12, name: "issued", key_prefix: "abcdefgh", display_key: "rmt-sk-abcdefgh…", user_id: 3, username: "bob", is_active: false, allowed_models: ["*"], allowed_backends: ["*"], full_access: true,
+    max_uses: null, uses_count: 0, rate_limit_rpm: 10, rate_limit_rpd: null, token_limit_day: null, token_limit_month: null, expires_at: null, expired: false, tokens_last_day: 0,
+    tokens_last_month: 0, prompt_tokens_total: 0, completion_tokens_total: 0, tokens_total: 0, requests_total: 0, last_ip: null, recent_ips: [], created_at: "", last_used_at: null,
+    admin_limits: { is_active: false, rate_limit_rpm: 10, allowed_models: ["*"], max_uses: null },
+  };
+
+  it("tells which keys an admin bound and which ones an admin paused", () => {
+    expect(adminKeyLock(limited)).toEqual({ paused: true, bound: true });
+    expect(adminKeyLock({ admin_limits: { is_active: true, rate_limit_rpm: null, allowed_models: ["*"], expires_at: null } })).toEqual({ paused: false, bound: false });
+    expect(adminKeyLock({ admin_limits: { allowed_backends: ["2"] } })).toEqual({ paused: false, bound: true });
+    expect(adminKeyLock({ admin_limits: { expires_at: "2030-01-01T00:00:00+00:00" } })).toEqual({ paused: false, bound: true });
+    expect(adminKeyLock({})).toEqual({ paused: false, bound: false }); // older servers send nothing
+  });
+
+  it("shows the owner what binds them and keeps an admin's pause from being undone", () => {
+    render(<KeyModal open onOpenChange={() => {}} existing={limited} backends={[backend]} models={[]} users={[]} admin={false} onSaved={() => {}} />);
+    expect(screen.getByRole("switch", { name: "Enabled" })).toBeDisabled();
+    expect(screen.getByText("paused by an admin")).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent("An admin set limits on this key");
+  });
+
+  it("leaves admins free to change everything", () => {
+    render(<KeyModal open onOpenChange={() => {}} existing={limited} backends={[backend]} models={[]} users={[]} admin onSaved={() => {}} />);
+    expect(screen.getByRole("switch", { name: "Enabled" })).not.toBeDisabled();
+    expect(screen.queryByText("An admin set limits on this key", { exact: false })).toBeNull();
   });
 });

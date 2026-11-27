@@ -57,6 +57,10 @@ describe("First-run setup wizard", () => {
     fireEvent.click(screen.getByRole("radio", { name: /MySQL/ }));
     expect(screen.getByLabelText("Port")).toHaveValue("3306");
     fireEvent.click(screen.getByRole("radio", { name: /SQLite/ }));
+    // the code RMT printed in its log proves the visitor runs this server
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter the setup code from the RMT log first.");
+    fireEvent.change(screen.getByLabelText("Setup code"), { target: { value: " abcd-efgh-ijkl-mnop " } });
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     await screen.findByRole("heading", { name: /Create the admin account/ });
     fireEvent.change(screen.getByLabelText("Gateway display name"), { target: { value: "Homelab AI Gateway" } });
@@ -72,7 +76,32 @@ describe("First-run setup wizard", () => {
       const setupCall = fetchMock.mock.calls.find(([url]) => String(url) === "/api/auth/setup");
       expect(setupCall).toBeDefined();
       expect(JSON.parse(String(setupCall![1]?.body))).toEqual({ username: "owner", password: "longpassword1", gateway_name: "Homelab AI Gateway", database: { engine: "sqlite" } });
+      expect((setupCall![1]?.headers as Record<string, string>)["X-RMT-Setup-Code"]).toBe("abcd-efgh-ijkl-mnop");
     });
+  });
+
+  it("sends the setup code with the database test and never calls the server without one", async () => {
+    const fetchMock = mockApi({
+      "/api/auth/setup-status": { status: 200, body: { needs_setup: true } },
+      "/api/auth/setup/test-db": { status: 403, body: { detail: "Enter the setup code from the RMT log: it is printed at start-up while no admin account exists" } },
+    });
+    render(
+      <MemoryRouter initialEntries={["/setup"]}>
+        <App />
+      </MemoryRouter>,
+    );
+    await screen.findByRole("heading", { name: /Welcome to RMT/ });
+    fireEvent.click(screen.getByRole("radio", { name: /PostgreSQL/ }));
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "db.lan" } });
+    fireEvent.click(screen.getByRole("button", { name: /Test Database Connection/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter the setup code from the RMT log first.");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/test-db"))).toBe(false);
+
+    fireEvent.change(screen.getByLabelText("Setup code"), { target: { value: "WRONG-CODE" } });
+    fireEvent.click(screen.getByRole("button", { name: /Test Database Connection/ }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Enter the setup code from the RMT log");
+    const probe = fetchMock.mock.calls.find(([url]) => String(url).includes("/test-db"));
+    expect((probe![1]?.headers as Record<string, string>)["X-RMT-Setup-Code"]).toBe("WRONG-CODE");
   });
 
   it("sends a visitor of the dashboard to the wizard as well", async () => {

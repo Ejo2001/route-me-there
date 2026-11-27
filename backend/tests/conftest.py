@@ -36,6 +36,14 @@ class FakePsutil:
         return SimpleNamespace(total=self.total, available=self.available, percent=round((self.total - self.available) / self.total * 100, 1))
 
 
+def wizard_headers(application) -> dict[str, str]:
+    """What an operator sends the first-run wizard: the setup code RMT printed in its log (needs a started app)."""
+    from app.api.auth import SETUP_CODE_HEADER
+    from app.core.security import setup_code
+
+    return {SETUP_CODE_HEADER: setup_code(application.state.secret)}
+
+
 @pytest.fixture(autouse=True)
 def fake_hardware(monkeypatch) -> FakePsutil:
     """psutil is never asked about the machine running the tests: every hardware reading is deterministic."""

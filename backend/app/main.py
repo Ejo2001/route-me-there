@@ -17,7 +17,7 @@ from app.api import admin_backends, admin_gateway, admin_keys, admin_routes, adm
 from app.api.auth import LoginRateLimiter
 from app.api.deps import count_users
 from app.core.config import Settings, ensure_data_dir, get_settings, load_persisted_db_config
-from app.core.security import SecretBox, hash_password, load_or_create_secret_key
+from app.core.security import SecretBox, hash_password, load_or_create_secret_key, setup_code
 from app.db.models import User, UserRole
 from app.db.session import Database
 from app.services.alias import EndpointAliasMiddleware
@@ -46,6 +46,14 @@ async def bootstrap_admin(app: FastAPI) -> None:
             log.info("Bootstrapped admin user '%s' from environment", settings.rmt_admin_user)
 
 
+async def announce_setup_code(app: FastAPI) -> None:
+    """While no account exists, log the code the setup wizard asks for (api/auth._require_setup_code)."""
+    async with app.state.db.session_factory() as session:
+        if await count_users(session) > 0:
+            return
+    log.warning("No admin account yet: open the web UI and enter the setup code %s to create it", setup_code(app.state.secret))
+
+
 def create_app(settings: Settings | None = None, http_transport=None, disable_health_loop: bool = False) -> FastAPI:
     settings = settings or get_settings()
 
@@ -64,6 +72,7 @@ def create_app(settings: Settings | None = None, http_transport=None, disable_he
         app.state.db = Database(settings.effective_database_url)
         await app.state.db.init_schema()
         await bootstrap_admin(app)
+        await announce_setup_code(app)
         await _start_services(app)
         try:
             yield

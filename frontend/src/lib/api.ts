@@ -363,8 +363,36 @@ export interface ApiKey {
   /** Latest caller address and the unique recent ones (most recent first). */
   last_ip: string | null;
   recent_ips: ClientIp[];
+  /** What an admin set on this key for its owner (absent on older servers). */
+  admin_limits?: AdminKeyLimits;
   created_at: string;
   last_used_at: string | null;
+}
+
+/**
+ * What an admin set on a key owned by another account. It binds the owner: limits only go down, the expiry only
+ * earlier, models and servers only shrink, and an admin's pause holds (the server refuses anything else with 403).
+ */
+export interface AdminKeyLimits {
+  is_active?: boolean;
+  allowed_models?: string[];
+  allowed_backends?: string[];
+  max_uses?: number | null;
+  rate_limit_rpm?: number | null;
+  rate_limit_rpd?: number | null;
+  token_limit_day?: number | null;
+  token_limit_month?: number | null;
+  expires_at?: string | null;
+}
+
+/** How an admin's choices bind a key's owner: `paused` = only an admin can enable it, `bound` = anything at all. */
+export function adminKeyLock(key: Pick<ApiKey, "admin_limits">): { paused: boolean; bound: boolean } {
+  const limits = key.admin_limits ?? {};
+  const paused = limits.is_active === false;
+  const numbers = [limits.max_uses, limits.rate_limit_rpm, limits.rate_limit_rpd, limits.token_limit_day, limits.token_limit_month];
+  const lists = [limits.allowed_models, limits.allowed_backends];
+  const bound = paused || Boolean(limits.expires_at) || numbers.some((v) => v !== null && v !== undefined) || lists.some((l) => l !== undefined && !l.includes("*"));
+  return { paused, bound };
 }
 
 export interface ClientIp {
@@ -557,6 +585,9 @@ function extractMessage(status: number, body: unknown): string {
   return `Request failed (${status})`;
 }
 
+/** The first-run wizard's endpoints need the setup code RMT prints in its log while no admin account exists. */
+export const SETUP_CODE_HEADER = "X-RMT-Setup-Code";
+
 export async function request<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, headers, ...rest } = init;
   const response = await fetch(path, {
@@ -693,8 +724,9 @@ export const api = {
     me: () => request<User>("/api/auth/me"),
     setupStatus: () => request<SetupStatus>("/api/auth/setup-status"),
     login: (username: string, password: string) => request<User>("/api/auth/login", { method: "POST", json: { username, password } }),
-    setup: (input: SetupInput) => request<User>("/api/auth/setup", { method: "POST", json: input }),
-    testDatabase: (database: DatabaseConfig) => request<DatabaseTestResult>("/api/auth/setup/test-db", { method: "POST", json: database }),
+    setup: (input: SetupInput, setupCode: string) => request<User>("/api/auth/setup", { method: "POST", json: input, headers: { [SETUP_CODE_HEADER]: setupCode } }),
+    testDatabase: (database: DatabaseConfig, setupCode: string) =>
+      request<DatabaseTestResult>("/api/auth/setup/test-db", { method: "POST", json: database, headers: { [SETUP_CODE_HEADER]: setupCode } }),
     logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
     changePassword: (current_password: string, new_password: string) => request<{ ok: boolean }>("/api/auth/password", { method: "PUT", json: { current_password, new_password } }),
     uploadAvatar: (file: Blob) => uploadAvatar<User>("/api/auth/me/avatar", file),

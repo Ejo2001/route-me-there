@@ -214,8 +214,10 @@ Open **`https://localhost:8443`**. Want hot reload while you hack on it? See the
 
 ### 🎉 Your first five minutes
 
-1. **Run the setup wizard.** On the first visit, pick a database (SQLite is the default and needs nothing; PostgreSQL
-   and MySQL / MariaDB are tested before you continue), create your admin account, and name your gateway.
+1. **Run the setup wizard.** On the first visit, enter the **setup code** RMT prints in its log while no admin account
+   exists (`docker logs rmt`, `kubectl logs deploy/rmt -n rmt`), pick a database (SQLite is the default and needs
+   nothing; PostgreSQL and MySQL / MariaDB are tested before you continue), create your admin account, and name your
+   gateway. The code proves you run the server; still, finish this step before the admin port is reachable by others.
 2. **Add a server.** Go to **Backends → Add backend**, choose a preset (Ollama, llama.cpp, vLLM, OpenAI-compatible,
    Anthropic, Gemini …), enter its URL and click **Test Connection**. Its models appear automatically.
 3. **Send a request.** No API key is required out of the box:
@@ -328,7 +330,8 @@ disable deep sleep states that cut power to the NIC.
 <summary>☸️ <b>Kubernetes</b></summary>
 
 `deploy/k8s/` offers two Kustomize paths over a shared base (Namespace, ConfigMap, a Service with `http` (admin) and
-`inference` ports, and an Ingress with separate hosts for the admin UI and the inference API). Both keep `/data` on a
+`inference` ports, and one Ingress per host: `rmt` for the admin UI, answering private networks only, and `rmt-api` for
+the inference API). Both keep `/data` on a
 PersistentVolumeClaim, so uploaded avatars (and, with SQLite, the database) survive pod restarts:
 
 - **`deploy/k8s/standard`** (default): one replica with SQLite on a `ReadWriteOnce` volume and `strategy: Recreate`.

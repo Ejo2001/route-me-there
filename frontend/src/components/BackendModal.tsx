@@ -69,6 +69,25 @@ function fromBackend(b: Backend): FormState {
 }
 
 /** Health path is editable only for the Custom provider, or when the admin explicitly unlocks it. */
+/**
+ * Which stored secrets saving `form` removes. The server sends a stored API key only to the address and provider it
+ * was saved for, and a stored webhook token only to its webhook URL: moving either drops it unless a new one is typed.
+ */
+export function droppedSecrets(
+  backend: Pick<Backend, "base_url" | "provider_type" | "wol_webhook_url" | "has_api_key" | "has_webhook_token"> | null,
+  form: Pick<FormState, "base_url" | "provider_type" | "api_key" | "wol_webhook_url" | "wol_webhook_token">,
+  clearKey = false,
+  clearToken = false,
+): { apiKey: boolean; webhookToken: boolean } {
+  if (!backend) return { apiKey: false, webhookToken: false };
+  const moved = form.base_url.trim().replace(/\/+$/, "") !== backend.base_url || form.provider_type !== backend.provider_type;
+  const hookMoved = form.wol_webhook_url.trim() !== (backend.wol_webhook_url ?? "").trim();
+  return {
+    apiKey: backend.has_api_key && !form.api_key && !clearKey && moved,
+    webhookToken: backend.has_webhook_token && !form.wol_webhook_token && !clearToken && hookMoved,
+  };
+}
+
 export function healthPathLocked(provider: ProviderType, overridden: boolean): boolean {
   return provider !== CUSTOM_PROVIDER && !overridden;
 }
@@ -154,6 +173,7 @@ export function BackendModal({
   }, [open, backend]);
 
   const meta = useMemo(() => PROVIDER_META[form.provider_type], [form.provider_type]);
+  const dropped = droppedSecrets(backend, form, clearKey, clearToken);
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
 
   const onProviderChange = (value: ProviderType) => {
@@ -385,6 +405,11 @@ export function BackendModal({
                   Remove stored key
                 </label>
               )}
+              {dropped.apiKey && (
+                <p role="status" className="text-xs text-amber-600 dark:text-amber-400">
+                  The stored key is only sent to the address and provider it was saved for: saving this change removes it. Enter the key again to keep one.
+                </p>
+              )}
             </div>
           </div>
 
@@ -468,6 +493,11 @@ export function BackendModal({
                       <input type="checkbox" checked={clearToken} onChange={(e) => setClearToken(e.target.checked)} className="accent-emerald-500" />
                       Remove stored token
                     </label>
+                  )}
+                  {dropped.webhookToken && (
+                    <p role="status" className="text-xs text-amber-600 dark:text-amber-400">
+                      The stored token is only sent to the webhook URL it was saved for: saving this change removes it. Enter the token again to keep one.
+                    </p>
                   )}
                 </div>
                 <div className="grid grid-cols-2 gap-2">

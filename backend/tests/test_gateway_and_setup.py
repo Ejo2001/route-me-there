@@ -10,6 +10,7 @@ import pytest
 from asgi_lifespan import LifespanManager
 
 from app.db.urls import DatabaseUrlError, build_database_url, engine_of, normalize_database_url, redact_database_url
+from tests.conftest import wizard_headers
 from tests.fakes import FakeBackend
 
 
@@ -81,7 +82,7 @@ def _fresh_app(monkeypatch):
 async def test_setup_test_db_endpoint(settings, monkeypatch):
     application, _ = _fresh_app(monkeypatch)
     async with LifespanManager(application):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t") as c:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t", headers=wizard_headers(application)) as c:
             ok = await c.post("/api/auth/setup/test-db", json={"engine": "sqlite"})
             assert ok.status_code == 200 and ok.json()["ok"] is True and ok.json()["engine"] == "sqlite"
             sqlite_uri = f"sqlite+aiosqlite:///{(settings.data_dir / 'probe.db').as_posix()}"
@@ -102,7 +103,7 @@ async def test_setup_switches_database_persists_config_and_survives_restart(sett
     other = settings.data_dir / "production.db"
     other_url = f"sqlite+aiosqlite:///{other.as_posix()}"
     async with LifespanManager(application):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t") as c:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t", headers=wizard_headers(application)) as c:
             assert application.state.db.url == app_settings.default_sqlite_url
             # A server that cannot be reached is refused before anything is switched.
             refused = await c.post("/api/auth/setup", json={
@@ -156,7 +157,7 @@ async def test_forced_database_url_blocks_wizard_database_step(settings, monkeyp
     app_settings.apply_persisted_database(None, None)
     async with LifespanManager(application):
         assert application.state.db.url == forced
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t") as c:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t", headers=wizard_headers(application)) as c:
             status = (await c.get("/api/auth/setup-status")).json()
             assert status == {"needs_setup": True, "database_url_forced": True, "database_engine": "sqlite"}
             assert (await c.post("/api/auth/setup/test-db", json={"engine": "postgresql", "host": "h", "database": "d", "username": "u"})).status_code == 409

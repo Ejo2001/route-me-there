@@ -21,6 +21,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
 import {
+  adminKeyLock,
   allKnownModels,
   api,
   ApiError,
@@ -168,6 +169,8 @@ export function KeyModal({
   }, [open, existing]);
   const set = <K extends keyof ApiKeyInput>(k: K, v: ApiKeyInput[K]) => setForm((f) => ({ ...f, [k]: v }));
   const fullAccess = isAllAcl(form.allowed_models) && isAllAcl(form.allowed_backends);
+  // A standard user's own key that an admin limited: the server only accepts edits that stay within those limits.
+  const lock = !admin && existing ? adminKeyLock(existing) : { paused: false, bound: false };
   const backendOptions: AclOption[] = backends.map((b) => ({ value: String(b.id), label: b.name, hint: b.provider_type }));
   // "Models" follows "Servers": only what the selected servers host or custom routes send there.
   const modelOptions: AclOption[] = aclModelOptions(form.allowed_backends, backends, routes, models);
@@ -222,8 +225,8 @@ export function KeyModal({
               <div className="grid content-start gap-1.5">
                 <Label htmlFor="k-enabled">Enabled</Label>
                 <div className="flex h-9 items-center gap-2.5">
-                  <Switch id="k-enabled" checked={form.is_active} onCheckedChange={(v) => set("is_active", v)} aria-label="Enabled" />
-                  <span className="text-sm text-muted-foreground">{form.is_active ? "key accepts requests" : "key is paused"}</span>
+                  <Switch id="k-enabled" checked={form.is_active} onCheckedChange={(v) => set("is_active", v)} aria-label="Enabled" disabled={lock.paused} />
+                  <span className="text-sm text-muted-foreground">{form.is_active ? "key accepts requests" : lock.paused ? "paused by an admin" : "key is paused"}</span>
                 </div>
               </div>
               {admin && !existing && users.length > 1 && (
@@ -269,6 +272,11 @@ export function KeyModal({
           </FormSection>
 
           <FormSection step={3} title="Limits" description="Empty = unlimited. Going over a limit returns HTTP 429.">
+            {lock.bound && (
+              <p role="note" className="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                An admin set limits on this key. You can lower them, bring the expiry forward or remove models and servers, but not raise, remove or extend what the admin set.
+              </p>
+            )}
             <div className="grid gap-4 sm:grid-cols-3">
               <LimitInput id="k-rpm" label="Requests / min" value={form.rate_limit_rpm} onChange={(v) => set("rate_limit_rpm", v)} />
               <LimitInput id="k-rpd" label="Requests / day" value={form.rate_limit_rpd} onChange={(v) => set("rate_limit_rpd", v)} />
@@ -599,7 +607,13 @@ export default function SecurityAndLogs() {
                         </TableCell>
                         <TableCell className="text-sm text-muted-foreground">{timeAgo(k.last_used_at)}</TableCell>
                         <TableCell>
-                          <Switch checked={k.is_active} onCheckedChange={(v) => void toggleKey(k, v)} aria-label={`Toggle ${k.name}`} />
+                          <Switch
+                            checked={k.is_active}
+                            onCheckedChange={(v) => void toggleKey(k, v)}
+                            aria-label={`Toggle ${k.name}`}
+                            disabled={!admin && adminKeyLock(k).paused}
+                            title={!admin && adminKeyLock(k).paused ? "Paused by an admin: only an admin can enable it" : undefined}
+                          />
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex justify-end gap-1">

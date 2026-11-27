@@ -69,6 +69,9 @@ CATCH_ALL = "*"
 RECHECK_AFTER_SECONDS = 5.0
 # Upper bound for stored prompt / completion text when chat logging is enabled.
 MAX_CONTENT_CHARS = 200_000
+# A requested model name must fit the request log: on PostgreSQL / MySQL a longer one makes the log row fail, and a
+# request without a log row counts against no rpd or token quota.
+MAX_MODEL_NAME_LENGTH = RequestLog.__table__.c.public_model_name.type.length
 
 
 class RoutingError(Exception):
@@ -134,6 +137,12 @@ class RequestContext:
         if self.route is None:
             return "AUTO"
         return self.route.routing_mode.value
+
+    @property
+    def metric_model(self) -> str:
+        """The `model` label of the Prometheus series: the matched rule's name ("*" for the catch-all rule, whatever the
+        client asked for) or a model a server reported. Never a free-form client string, so the series stay bounded."""
+        return self.route.public_model_name if self.route is not None else self.model
 
 
 def latency_sort_key(backend: BackendServer) -> tuple[int, float, int]:
@@ -216,6 +225,8 @@ class RouterEngine:
         if not isinstance(model, str) or not model.strip():
             raise RoutingError(400, "The 'model' field is required.", "invalid_request", "invalid_request_error")
         model = model.strip()
+        if len(model) > MAX_MODEL_NAME_LENGTH:
+            raise RoutingError(400, f"The 'model' field may be at most {MAX_MODEL_NAME_LENGTH} characters.", "invalid_request", "invalid_request_error")
         if request.route_override is not None:
             route = request.route_override
             if request.allowed_backend_ids is not None:
@@ -806,7 +817,7 @@ class RouterEngine:
                     else:
                         await start.close()
                         self._release_one(ctx, target.backend.id)
-                        self._metrics.race_cancelled_total.labels(model=ctx.model, backend=target.backend.name).inc()
+                        self._metrics.race_cancelled_total.labels(model=ctx.metric_model, backend=target.backend.name).inc()
         finally:
             if leader is not None and not leader.done():
                 leader.cancel()  # the request itself was cancelled while the ping winner was still starting
@@ -816,7 +827,7 @@ class RouterEngine:
             await self._publish(self._event(ctx, "RACE_FAILED", model=ctx.model, failed=failed))
             return await self._fallback(ctx, "all race candidates failed")
 
-        self._metrics.race_wins_total.labels(model=ctx.model, backend=winner_target.backend.name).inc()
+        self._metrics.race_wins_total.labels(model=ctx.metric_model, backend=winner_target.backend.name).inc()
         await self._publish(
             self._event(
                 ctx,
@@ -875,7 +886,7 @@ class RouterEngine:
                     await result.close()
                     self._release_one(ctx, tasks[task].backend.id)
                 cancelled.append(name)
-                self._metrics.race_cancelled_total.labels(model=ctx.model, backend=name).inc()
+                self._metrics.race_cancelled_total.labels(model=ctx.metric_model, backend=name).inc()
         return cancelled
 
     # ------------------------------------------------------------------ response
@@ -892,7 +903,7 @@ class RouterEngine:
         }
         if ctx.routing_label == "race":
             headers["X-RMT-Race-TTFT-Ms"] = f"{start.ttft_ms:.1f}"
-        self._metrics.time_to_first_token_seconds.labels(model=ctx.model, backend=backend.name).observe(start.ttft_ms / 1000.0)
+        self._metrics.time_to_first_token_seconds.labels(model=ctx.metric_model, backend=backend.name).observe(start.ttft_ms / 1000.0)
         self.load.record_ttft(backend.id, start.ttft_ms)
         if start.is_stream:
 
@@ -916,7 +927,7 @@ class RouterEngine:
 
     async def _tracked_stream(self, ctx: RequestContext, start: UpstreamStart) -> AsyncIterator[bytes]:
         backend = start.backend
-        self._metrics.connection_opened(ctx.model, backend.name)
+        self._metrics.connection_opened(ctx.metric_model, backend.name)
         usage: dict[str, Any] | None = None
         delta_count = 0
         generated_chars = 0
@@ -1010,7 +1021,7 @@ class RouterEngine:
             # slower clean-up below.
             await stream_finished()
             await start.close()
-            self._metrics.connection_closed(ctx.model, backend.name)
+            self._metrics.connection_closed(ctx.metric_model, backend.name)
             if usage is None and (generated_chars or delta_count):
                 # No usage from the upstream: ~4 characters per token (chunk count for deltas without text).
                 completion = max(1, generated_chars // 4) if generated_chars else delta_count
@@ -1047,14 +1058,14 @@ class RouterEngine:
             request_content = request_content_summary(ctx.request.endpoint, ctx.request.payload)[:MAX_CONTENT_CHARS]
             response_content = (response_text or "")[:MAX_CONTENT_CHARS] if response_text is not None else None
         self._metrics.requests_total.labels(
-            model=ctx.model, backend=backend_name, routing_mode=ctx.routing_label,
+            model=ctx.metric_model, backend=backend_name, routing_mode=ctx.routing_label,
             status_code=str(status_code), fallback_used=str(ctx.fallback_used).lower(),
         ).inc()
-        self._metrics.request_duration_seconds.labels(model=ctx.model, backend=backend_name).observe(duration)
+        self._metrics.request_duration_seconds.labels(model=ctx.metric_model, backend=backend_name).observe(duration)
         if prompt_tokens:
-            self._metrics.tokens_processed_total.labels(model=ctx.model, backend=backend_name, direction="prompt").inc(prompt_tokens)
+            self._metrics.tokens_processed_total.labels(model=ctx.metric_model, backend=backend_name, direction="prompt").inc(prompt_tokens)
         if completion_tokens:
-            self._metrics.tokens_processed_total.labels(model=ctx.model, backend=backend_name, direction="completion").inc(completion_tokens)
+            self._metrics.tokens_processed_total.labels(model=ctx.metric_model, backend=backend_name, direction="completion").inc(completion_tokens)
         try:
             async with self._sessions() as session:
                 session.add(

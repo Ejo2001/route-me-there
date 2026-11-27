@@ -1,9 +1,17 @@
+# Two Ingresses, so each host gets its own policy.
+#
+# rmt (admin Web UI + management API, the first-run setup wizard included) answers private networks only: the
+# admin listener should never face the internet. Change the ranges to the networks your admins use. nginx compares
+# the address it sees: behind a cloud LoadBalancer that is the node's unless its Service keeps the client address
+# (externalTrafficPolicy: Local), so check the result before relying on it.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: rmt
   namespace: rmt
   annotations:
+    # RFC 1918, carrier-grade NAT / overlay VPNs (Tailscale) and IPv6 unique local addresses.
+    nginx.ingress.kubernetes.io/whitelist-source-range: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7"
     # Long-lived SSE streams and the topology WebSocket need generous timeouts.
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
@@ -16,10 +24,8 @@ spec:
   tls:
     - hosts:
         - rmt.example.com
-        - api.rmt.example.com
       secretName: rmt-tls
   rules:
-    # Admin Web UI + management API (restrict with an allow-list / auth at the ingress if exposed publicly).
     - host: rmt.example.com
       http:
         paths:
@@ -30,7 +36,29 @@ spec:
                 name: rmt
                 port:
                   name: http
-    # Dedicated inference host: only /v1, /api/<slug>/v1 and /healthz exist on this port; everything else is 404.
+---
+# rmt-api (dedicated inference host): only /v1, /api/<slug>/v1 and /healthz exist on this port; everything else is 404.
+# Clients use it with API keys: turn on "Require API keys for /v1 requests" before it is reachable by anyone you do
+# not fully trust.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rmt-api
+  namespace: rmt
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-body-size: "32m"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - api.rmt.example.com
+      secretName: rmt-api-tls
+  rules:
     - host: api.rmt.example.com
       http:
         paths:

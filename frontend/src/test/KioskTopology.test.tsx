@@ -81,7 +81,8 @@ describe("/kioskTopology", () => {
   it("is linked from the header with a TV icon once an admin enabled it", async () => {
     stubServer({ id: 1, username: "admin", role: "admin" }, { enabled: true });
     renderAt("/");
-    expect(await screen.findByRole("link", { name: "Kiosk mode" })).toHaveAttribute("href", "/kioskTopology");
+    // The whole dashboard renders first: with every test file running in parallel that can outlast the 1 s default.
+    expect(await screen.findByRole("link", { name: "Kiosk mode" }, { timeout: 5000 })).toHaveAttribute("href", "/kioskTopology");
   });
 
   it("unlocks with the 10-digit passcode into a read-only kiosk whose controls hide 5 s after the mouse stops", async () => {

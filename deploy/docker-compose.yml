@@ -1,6 +1,7 @@
 # Standalone deployment: zero configuration required.
 #   docker compose -f deploy/docker-compose.yml up -d
-# then open https://<host>:8443 and create the admin account in the first-run setup wizard.
+# then open https://<host>:8443 and create the admin account in the first-run setup wizard, with the setup code
+# RMT prints in its log (docker logs rmt) while no admin account exists.
 #
 # Two listeners (one process, one database):
 #   8443  Admin Web UI + management API (HTTPS, self-signed certificate generated on first start)

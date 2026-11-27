@@ -166,6 +166,10 @@ class ApiKey(Base):
     # {"ip": ..., "last_seen": ISO timestamp} entries (most recent first, unique per ip).
     last_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     recent_ips: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    # What an admin set on a key owned by someone else ({field: value}, expires_at as ISO text; migration 0015). It binds
+    # the owner: their edits stay within it (lower limits, earlier expiry, fewer models / servers) and an admin's
+    # pause holds until an admin lifts it.
+    admin_limits: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
 
     user: Mapped[User | None] = relationship("User", lazy="selectin")
 
