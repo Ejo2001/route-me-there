@@ -46,16 +46,6 @@ cloud API key or two. Every app you use wants **one** OpenAI-style URL.
 4. 🏁 **races** several servers against each other, or **falls back** to another one, when you tell it to,
 5. 📺 **shows** all of it, live, on a topology map built for a wall-mounted screen.
 
-```mermaid
-flowchart LR
-    A["💻 Your apps<br/>Open WebUI · Cline · SDKs · curl"] -->|"one URL: :8000/v1"| R{{"🛰️ Route Me There"}}
-    R -->|"model: llama3"| S1["🦙 llama.cpp"]
-    R -->|"wake + wait"| S2["💤 vLLM GPU rig"]
-    R -->|"queue when busy"| S3["🐑 Ollama"]
-    R -.->|"optional"| S4["☁️ Anthropic / Gemini"]
-    R ==>|"live events"| T["📺 Topology & kiosk"]
-```
-
 No LiteLLM, no vendor SDKs, no telemetry, no phone-home: just a small, auditable FastAPI gateway and a React UI,
 licensed under the AGPL-3.0.
 
@@ -165,6 +155,10 @@ client = OpenAI(base_url="http://localhost:8000/v1", api_key="rmt-sk-...")  # a 
 reply = client.chat.completions.create(model="llama3:8b", messages=[{"role": "user", "content": "Hi!"}])
 print(reply.choices[0].message.content)
 ```
+
+![How Route Me There works: your apps send every request to one URL; RMT finds the right server, wakes a sleeping one, queues when a server is busy, can use a cloud API, and streams live events to the topology and kiosk](docs/images/how-it-works.svg)
+
+<p align="center"><em>How it fits together: one URL for your apps, and RMT finds, wakes, queues or races the right server while the topology shows every request live.</em></p>
 
 ---
 
