@@ -814,11 +814,6 @@ function BackendNodeComponent({ data }: NodeProps<BackendNodeType>) {
             <Hourglass className="h-5 w-5" /> {queued} queued
           </span>
         )}
-        {backend.wol_enabled && backend.mac_address && !streaming && (
-          <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 font-mono text-lg text-amber-600 dark:text-amber-500">
-            <Cpu className="h-5 w-5" /> {backend.mac_address}
-          </span>
-        )}
       </div>
       {requestList.length > 0 && (
         <ul className="mt-2 grid gap-0.5" data-testid={`backend-requests-${backend.id}`}>
