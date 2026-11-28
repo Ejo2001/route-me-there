@@ -22,7 +22,7 @@
 ![Telemetry: none](https://img.shields.io/badge/telemetry-none-brightgreen)
 ![Offline-first](https://img.shields.io/badge/offline--first-air--gap%20ready-brightgreen)
 
-[**Quickstart**](#-quickstart) · [**Features**](#-features) · [**Screenshots**](#-screenshots) · [**Docs**](#-documentation) · [**Contributing**](CONTRIBUTING.md)
+[**Quickstart**](#-quickstart) · [**Features**](#-features) · [**Guides**](#-guides) · [**Docs**](#-documentation) · [**Contributing**](CONTRIBUTING.md)
 
 </div>
 
@@ -59,104 +59,10 @@ flowchart LR
 No LiteLLM, no vendor SDKs, no telemetry, no phone-home: just a small, auditable FastAPI gateway and a React UI,
 licensed under the AGPL-3.0.
 
----
-
-## ✨ Features
-
-### 🔒 Offline-first security
-
-- 📴 **Works with the internet unplugged.** Built for isolated homelabs and air-gapped VLANs: nothing is downloaded at
-  runtime, and the only outbound connections go to servers *you* configured.
-- 🙈 **Zero telemetry.** No analytics, no crash reporting, no update checks, no phone-home. Ever.
-- 📦 **No CDNs.** Every font, icon and script ships inside the app, and even the Swagger API docs at `/api/docs` are
-  served from a vendored copy instead of a CDN.
-- 🚪 **Two ports, two audiences.** `8000` serves *only* the inference API (`/v1`), so you can expose it to your LAN
-  while the admin UI on `8443` stays private.
-- 🕵️ **Spoof-proof client IPs.** `X-Forwarded-For` is only believed from reverse proxies you list, so nobody can dodge
-  the login rate limit by inventing an address.
-- 🔐 **Sensible secrets.** Argon2 password hashes, HttpOnly `SameSite=Strict` session cookies, hashed API keys,
-  encrypted upstream keys, secret files only RMT's own user can read, and a self-signed TLS certificate generated on
-  first start.
-- 🛑 **Logins that hold up.** Five wrong attempts per minute from one address, then `429`, even for a burst of
-  parallel guesses. An unknown username takes as long as a wrong password, so timing gives no accounts away.
-- 🎟️ **Sessions you can end.** Signing out, a password change or reset, and deactivating an account end that account's
-  sessions on every device, copied cookies included.
-- 🔑 **No drive-by setup.** A fresh install can only be claimed with the setup code printed in its log.
-- 🧾 **Metadata-only logs by default.** Prompts and completions are never stored unless an admin switches it on.
-
-### 🚦 Real-time queuing
-
-- 🎚️ **Max Concurrent Requests per server.** Engines like Ollama slow down for everyone when they get too many
-  parallel requests. Set a limit and RMT **never** sends a server more than that.
-- ↪️ **Overflow first.** A busy server's requests go to its fallback, another group member or another load-balancer
-  member when one is free.
-- 🎟️ **Fair waiting line.** With nowhere else to go, a request **waits at the gateway**, first come first served,
-  and the topology shows its place in line.
-- ⚡ **Live limits.** Raise or clear a limit and waiting requests go immediately.
-- 👋 **No ghosts.** A client that hangs up leaves the line and never reaches the server.
-- ⏱️ **Timeouts still work.** Time spent waiting counts toward a rule's timeout switch, so a slow line can fail over.
-
-### 📊 Hardware telemetry (local only)
-
-- 🧠 **CPU and memory meters** for the gateway host on the gateway card: green, amber from 70 %, red from 90 %.
-- 🔄 **Pushed every 2 seconds** to open topology screens over the same WebSocket as the traffic.
-- 🏠 **Never leaves your network.** Readings come from `psutil` on the host and go only to your own screens. (This is
-  the *only* kind of telemetry RMT has: yours, on your wall.)
-- 📈 **Prometheus & Zabbix friendly:** `/metrics`, `/api/v1/status/summary`, plus `/healthz` and `/readyz` probes.
-
-### 🖥️ Ultrawide kiosk mode
-
-- 📺 **`/kioskTopology`** turns any screen into a live status wall, from a 16:9 TV to a **32:9 ultrawide**.
-- 🎥 **Auto-Fit to Screen.** A smart camera keeps every server, request lane and label in frame as traffic comes and
-  goes, and stays clear of the clock and stats overlays.
-- ↔️ **Made for wide walls.** Busy hops stretch the columns outward (up to a fixed cap) so parallel requests stay
-  readable, and the camera frames the whole spread instead of cropping it.
-- 🔢 **Locked by default.** It is off until an admin enables it, and is unlocked with a **10-digit passcode** (stored
-  only as an Argon2 hash). A kiosk session can only *read* the topology and never holds admin rights.
-- 🫥 **Privacy switches.** Choose which users, API keys and model names appear on the wall; MAC addresses never do.
-- 🖱️ **Clean screen.** Controls and the cursor fade out after 5 seconds without mouse movement.
-- 🏡 **Embeddable.** Put the wall in a Home Assistant dashboard: `/kioskTopology` is the one RMT page a dashboard may
-  frame, when both are served from the same site ([details](docs/ARCHITECTURE.md#510-running-a-wall-display)).
-
-### 🧰 And everything else
-
-| | |
-|---|---|
-| 🧭 **Smart Auto-Routing** | Every model a server reports on `/v1/models` (or Ollama's `/api/tags`) is reachable by name with zero configuration. Several servers with the same model form a pool: free servers first, then the lowest latency, with automatic failover. |
-| 🧩 **Visual routing builder** | Drag-and-drop canvas: *Incoming Model Request ➔ Route to Server ➔ If Offline / Fails ➔ another server*, plus Race, Timeout Switch, Group and Load Balancer blocks, workspaces, and a Test Request block that sends a real request through your unsaved draft. |
-| 🏁 **Multi-server race** | Send one request to several servers; the first to finish (or to answer, or to produce a token) wins, the rest are cancelled. |
-| 💤 **Energy-saving Wake-on-LAN** | Sleeping servers are checked with a bare TCP connect (never an HTTP request that resets idle timers), woken with a magic packet or a webhook relay, and the request is held until they are up. |
-| 👥 **Multi-user RBAC & quotas** | Users with feature permissions, allowed servers and models, and request / token quotas per minute, hour, day, week and month. Users only see their own keys, logs and traffic. |
-| 🔑 **Fine-grained API keys** | Full access or a custom ACL, max uses, requests per minute / day, tokens per day / month, expiry dates. |
-| 🔁 **Anthropic & Gemini without SDKs** | Small, auditable translators turn OpenAI requests into Anthropic `/v1/messages` and Gemini `:generateContent` calls (tools, images and streaming included). Old Ollama builds without `/v1` use its native API automatically. |
-| 🎭 **Model name emulation** | A rule that routes `bonsai-2:27b` to `gemma4:e4b` still answers with `"model": "bonsai-2:27b"`; `X-RMT-Upstream-Model` names the model that really answered. |
-| 🧮 **Honest token accounting** | Always split into prompt, completion and total; streamed usage is read from OpenAI, Ollama and llama.cpp formats. |
-| ☸️ **Docker & Kubernetes** | A digest-pinned multi-stage image, a zero-config Compose file, and a Kustomize base with PostgreSQL and Redis for several replicas. |
-
----
-
-## 📸 Screenshots
-
-<table>
-<tr>
-<td width="50%">
-
-![Backend Example](docs/images/backend.png)
-
-**Backends:** add a server, test the connection, enable Wake-on-LAN and set its concurrency limit. Models are
-discovered automatically.
-
-</td>
-<td width="50%">
-
 ![Route Example](docs/images/route.png)
 
-**Model Routes:** wire triggers, servers, races, timeout switches, groups and load balancers on the canvas, then
-test the draft with a real request before saving.
-
-</td>
-</tr>
-</table>
+<p align="center"><em>The visual routing builder: snap triggers, servers, races, timeout switches, groups and load
+balancers together like building blocks, then test the draft with a real request before saving.</em></p>
 
 ---
 
@@ -228,6 +134,14 @@ Open **`https://localhost:8443`**. Want hot reload while you hack on it? See the
    gateway. The code proves you run the server; still, finish this step before the admin port is reachable by others.
 2. **Add a server.** Go to **Backends → Add backend**, choose a preset (Ollama, llama.cpp, vLLM, OpenAI-compatible,
    Anthropic, Gemini …), enter its URL and click **Test Connection**. Its models appear automatically.
+
+   <details>
+   <summary>📸 <b>What the Backends page looks like</b></summary>
+
+   ![Backend Example](docs/images/backend.png)
+
+   </details>
+
 3. **Send a request.** No API key is required out of the box:
 
    ```bash
@@ -251,6 +165,106 @@ client = OpenAI(base_url="http://localhost:8000/v1", api_key="rmt-sk-...")  # a 
 reply = client.chat.completions.create(model="llama3:8b", messages=[{"role": "user", "content": "Hi!"}])
 print(reply.choices[0].message.content)
 ```
+
+---
+
+## ✨ Features
+
+- 🧭 **Zero-config routing.** Every model your servers report is reachable by name, pooled with automatic failover.
+- 🧩 **Visual routing builder.** Drag-and-drop fallbacks, races and load balancers, and test a draft before saving.
+- 🚦 **Fair queuing.** Per-server concurrency limits, overflow to free servers, then a first-come, first-served line.
+- 💤 **Energy-saving Wake-on-LAN.** Sleeping servers wake on demand, and the request waits until they are up.
+- 🔒 **Offline-first & private.** Runs air-gapped: zero telemetry, no CDNs, and the admin UI on its own port.
+- 🖥️ **Ultrawide kiosk mode.** A live, passcode-locked status wall, from a 16:9 TV to a 32:9 ultrawide.
+- 👥 **Multi-user RBAC & quotas.** Per-user and per-key model access, plus request and token limits.
+- 🔁 **Anthropic & Gemini without SDKs.** Small, auditable translators instead of vendor libraries.
+- 📊 **Local hardware meters.** Live CPU and memory on the wall, plus `/metrics` and health probes for monitoring.
+- ☸️ **Docker & Kubernetes.** A zero-config Compose file and Kustomize bases for one replica or several.
+
+<details>
+<summary>🔒 <b>Offline-first security</b>: spoof-proof client IPs, hardened logins, sessions you can end</summary>
+
+- 📴 **Works with the internet unplugged.** Built for isolated homelabs and air-gapped VLANs: nothing is downloaded at
+  runtime, and the only outbound connections go to servers *you* configured.
+- 🙈 **Zero telemetry.** No analytics, no crash reporting, no update checks, no phone-home. Ever.
+- 📦 **No CDNs.** Every font, icon and script ships inside the app, and even the Swagger API docs at `/api/docs` are
+  served from a vendored copy instead of a CDN.
+- 🚪 **Two ports, two audiences.** `8000` serves *only* the inference API (`/v1`), so you can expose it to your LAN
+  while the admin UI on `8443` stays private.
+- 🕵️ **Spoof-proof client IPs.** `X-Forwarded-For` is only believed from reverse proxies you list, so nobody can dodge
+  the login rate limit by inventing an address.
+- 🔐 **Sensible secrets.** Argon2 password hashes, HttpOnly `SameSite=Strict` session cookies, hashed API keys,
+  encrypted upstream keys, secret files only RMT's own user can read, and a self-signed TLS certificate generated on
+  first start.
+- 🛑 **Logins that hold up.** Five wrong attempts per minute from one address, then `429`, even for a burst of
+  parallel guesses. An unknown username takes as long as a wrong password, so timing gives no accounts away.
+- 🎟️ **Sessions you can end.** Signing out, a password change or reset, and deactivating an account end that account's
+  sessions on every device, copied cookies included.
+- 🔑 **No drive-by setup.** A fresh install can only be claimed with the setup code printed in its log.
+- 🧾 **Metadata-only logs by default.** Prompts and completions are never stored unless an admin switches it on.
+
+</details>
+
+<details>
+<summary>🚦 <b>Real-time queuing</b>: overflow, the fair waiting line, live limits, timeouts</summary>
+
+- 🎚️ **Max Concurrent Requests per server.** Engines like Ollama slow down for everyone when they get too many
+  parallel requests. Set a limit and RMT **never** sends a server more than that.
+- ↪️ **Overflow first.** A busy server's requests go to its fallback, another group member or another load-balancer
+  member when one is free.
+- 🎟️ **Fair waiting line.** With nowhere else to go, a request **waits at the gateway**, first come first served,
+  and the topology shows its place in line.
+- ⚡ **Live limits.** Raise or clear a limit and waiting requests go immediately.
+- 👋 **No ghosts.** A client that hangs up leaves the line and never reaches the server.
+- ⏱️ **Timeouts still work.** Time spent waiting counts toward a rule's timeout switch, so a slow line can fail over.
+
+</details>
+
+<details>
+<summary>📊 <b>Hardware telemetry (local only)</b>: what is measured and where it goes</summary>
+
+- 🧠 **CPU and memory meters** for the gateway host on the gateway card: green, amber from 70 %, red from 90 %.
+- 🔄 **Pushed every 2 seconds** to open topology screens over the same WebSocket as the traffic.
+- 🏠 **Never leaves your network.** Readings come from `psutil` on the host and go only to your own screens. (This is
+  the *only* kind of telemetry RMT has: yours, on your wall.)
+- 📈 **Prometheus & Zabbix friendly:** `/metrics`, `/api/v1/status/summary`, plus `/healthz` and `/readyz` probes.
+
+</details>
+
+<details>
+<summary>🖥️ <b>Ultrawide kiosk mode</b>: auto-fit camera, passcode lock, privacy switches, Home Assistant</summary>
+
+- 📺 **`/kioskTopology`** turns any screen into a live status wall, from a 16:9 TV to a **32:9 ultrawide**.
+- 🎥 **Auto-Fit to Screen.** A smart camera keeps every server, request lane and label in frame as traffic comes and
+  goes, and stays clear of the clock and stats overlays.
+- ↔️ **Made for wide walls.** Busy hops stretch the columns outward (up to a fixed cap) so parallel requests stay
+  readable, and the camera frames the whole spread instead of cropping it.
+- 🔢 **Locked by default.** It is off until an admin enables it, and is unlocked with a **10-digit passcode** (stored
+  only as an Argon2 hash). A kiosk session can only *read* the topology and never holds admin rights.
+- 🫥 **Privacy switches.** Choose which users, API keys and model names appear on the wall; MAC addresses never do.
+- 🖱️ **Clean screen.** Controls and the cursor fade out after 5 seconds without mouse movement.
+- 🏡 **Embeddable.** Put the wall in a Home Assistant dashboard: `/kioskTopology` is the one RMT page a dashboard may
+  frame, when both are served from the same site ([details](docs/ARCHITECTURE.md#510-running-a-wall-display)).
+
+</details>
+
+<details>
+<summary>🧰 <b>And everything else</b>: auto-routing pools, races, API keys, model emulation, token accounting</summary>
+
+| | |
+|---|---|
+| 🧭 **Smart Auto-Routing** | Every model a server reports on `/v1/models` (or Ollama's `/api/tags`) is reachable by name with zero configuration. Several servers with the same model form a pool: free servers first, then the lowest latency, with automatic failover. |
+| 🧩 **Visual routing builder** | Drag-and-drop canvas: *Incoming Model Request ➔ Route to Server ➔ If Offline / Fails ➔ another server*, plus Race, Timeout Switch, Group and Load Balancer blocks, workspaces, and a Test Request block that sends a real request through your unsaved draft. |
+| 🏁 **Multi-server race** | Send one request to several servers; the first to finish (or to answer, or to produce a token) wins, the rest are cancelled. |
+| 💤 **Energy-saving Wake-on-LAN** | Sleeping servers are checked with a bare TCP connect (never an HTTP request that resets idle timers), woken with a magic packet or a webhook relay, and the request is held until they are up. |
+| 👥 **Multi-user RBAC & quotas** | Users with feature permissions, allowed servers and models, and request / token quotas per minute, hour, day, week and month. Users only see their own keys, logs and traffic. |
+| 🔑 **Fine-grained API keys** | Full access or a custom ACL, max uses, requests per minute / day, tokens per day / month, expiry dates. |
+| 🔁 **Anthropic & Gemini without SDKs** | Small, auditable translators turn OpenAI requests into Anthropic `/v1/messages` and Gemini `:generateContent` calls (tools, images and streaming included). Old Ollama builds without `/v1` use its native API automatically. |
+| 🎭 **Model name emulation** | A rule that routes `bonsai-2:27b` to `gemma4:e4b` still answers with `"model": "bonsai-2:27b"`; `X-RMT-Upstream-Model` names the model that really answered. |
+| 🧮 **Honest token accounting** | Always split into prompt, completion and total; streamed usage is read from OpenAI, Ollama and llama.cpp formats. |
+| ☸️ **Docker & Kubernetes** | A digest-pinned multi-stage image, a zero-config Compose file, and a Kustomize base with PostgreSQL and Redis for several replicas. |
+
+</details>
 
 ---
 
