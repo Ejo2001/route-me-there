@@ -17,7 +17,7 @@ import { useToast } from "@/components/ui/toast";
 import { useAuth } from "@/auth";
 import { LockedBadge } from "@/components/LockedOverlay";
 import { api, ApiError, canManageBackends, canManageRoutes, type Backend, type DiscoveredModel, type Route } from "@/lib/api";
-import { formatMs, timeAgo } from "@/lib/utils";
+import { cn, formatMs, timeAgo } from "@/lib/utils";
 import { useRealtime } from "@/realtime";
 
 /** Requested ➔ upstream pairs of the rules that send a model to this server under a different name. */
@@ -189,7 +189,7 @@ export default function Backends() {
               const action = busy[b.id];
               return (
                 <motion.div key={b.id} layout initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.97 }}>
-                  <Card className="flex h-full flex-col gap-4 p-4">
+                  <Card className="flex h-full flex-col gap-4 p-4" data-testid={`backend-card-${b.id}`}>
                     <div className="flex items-start gap-3">
                       <Avatar url={b.avatar_url} label={`${b.name} avatar`} fallback={<ProviderIcon provider={b.provider_type} className="h-9 w-9 text-sm" />} className="h-9 w-9 rounded-md" />
                       <div className="min-w-0 flex-1">
@@ -243,13 +243,15 @@ export default function Backends() {
                         </div>
                       )}
                     </div>
-                    <div className="mt-auto grid grid-cols-3 gap-2">
+                    <div className={cn("mt-auto grid gap-2", b.wol_enabled ? "grid-cols-3" : "grid-cols-2")}>
                       <Button variant="outline" size="sm" onClick={() => void test(b)} disabled={Boolean(action)}>
                         {action === "Test connection" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />} Test
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => void wake(b)} disabled={Boolean(action) || !(b.mac_address || b.wol_webhook_url)} title={b.mac_address || b.wol_webhook_url ? "Send Wake-on-LAN" : "Configure a MAC address or webhook first"}>
-                        {action === "Wake now" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Power className="h-3.5 w-3.5" />} Wake
-                      </Button>
+                      {b.wol_enabled && (
+                        <Button variant="outline" size="sm" onClick={() => void wake(b)} disabled={Boolean(action) || !(b.mac_address || b.wol_webhook_url)} title={b.mac_address || b.wol_webhook_url ? "Send Wake-on-LAN" : "Configure a MAC address or webhook first"}>
+                          {action === "Wake now" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Power className="h-3.5 w-3.5" />} Wake
+                        </Button>
+                      )}
                       <Button variant="outline" size="sm" onClick={() => void discover(b)} disabled={Boolean(action)}>
                         {action === "Discover models" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />} Discover
                       </Button>

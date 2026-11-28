@@ -43,6 +43,14 @@ describe("<TopologyGraph />", () => {
     }
   });
 
+  it("never shows a server's MAC address on its card, asleep or awake", () => {
+    const mac = "aa:bb:cc:dd:ee:ff";
+    const sleeping: BackendLive = { ...backend, id: 2, name: "sleepy", status: "OFFLINE", latency_ms: null, wol_enabled: true, mac_address: mac };
+    const awake: BackendLive = { ...backend, id: 3, name: "awake", wol_enabled: true, mac_address: mac };
+    render(<TopologyGraph {...base} backends={[sleeping, awake]} />);
+    for (const id of [2, 3]) expect(screen.getByTestId(`backend-node-${id}`)).not.toHaveTextContent(new RegExp(mac, "i"));
+  });
+
   it("shows a user's avatar on their card and falls back to the user badge without a usable one", () => {
     const pic = `/api/avatars/user-${"a".repeat(32)}.webp`;
     const keys = [key, { ...key, id: 8, name: "Dave's", user_id: 9, username: "dave" }, { ...key, id: 11, name: "Spare", user_id: null, username: null }] as ApiKey[];
