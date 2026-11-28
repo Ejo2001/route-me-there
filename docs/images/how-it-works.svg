@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="640" viewBox="0 0 1600 640" role="img" aria-labelledby="title desc">
+  <title id="title">How Route Me There works</title>
+  <desc id="desc">Your apps (Open WebUI, Cline, OpenAI SDKs, curl) send every request to one URL on port 8000. Route Me There finds the server that hosts the model (llama.cpp), wakes a sleeping one and waits (vLLM GPU rig), queues the request when a server is busy (Ollama), optionally uses a cloud API (Anthropic or Gemini), and streams live events to the topology map and kiosk.</desc>
+  <style>
+    .t { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+    .m { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .title { font-size: 20px; font-weight: 600; fill: #e6eeec; }
+    .sub { font-size: 14px; fill: #94a3b8; }
+    .card { fill: #14171a; stroke: #2a2f35; stroke-width: 1.5; }
+    .tile { fill: #1c2024; stroke: #2f353b; stroke-width: 1; }
+    .chip { fill: #1c2024; stroke: #2f353b; stroke-width: 1; }
+    .chip-text { font-size: 13px; fill: #cbd5e1; }
+    .plate { stroke: #0c0e10; stroke-width: 3; }
+    .plate-text { font-size: 13px; font-weight: 700; fill: #0b1120; }
+    .pill-text { font-size: 13px; font-weight: 600; }
+    .stat { fill: #0c1714; stroke: #24443a; stroke-width: 1; }
+    .stat-text { font-size: 12px; font-weight: 700; letter-spacing: 1px; fill: #34d399; }
+    .icon { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+  <defs>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1.2" fill="#262b30"/>
+    </pattern>
+    <marker id="arrow-light" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1L11 6L1 11Z" fill="#cbd5e1"/></marker>
+    <marker id="arrow-emerald" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1L11 6L1 11Z" fill="#34d399"/></marker>
+    <marker id="arrow-indigo" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1L11 6L1 11Z" fill="#818cf8"/></marker>
+    <marker id="arrow-yellow" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1L11 6L1 11Z" fill="#facc15"/></marker>
+    <marker id="arrow-slate" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1L11 6L1 11Z" fill="#64748b"/></marker>
+    <marker id="arrow-sky" viewBox="0 0 16 16" refX="15" refY="8" markerWidth="16" markerHeight="16" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1L15 8L1 15Z" fill="#38bdf8"/></marker>
+  </defs>
+
+  <!-- canvas -->
+  <rect x="0.5" y="0.5" width="1599" height="639" rx="24" fill="#0c0e10" stroke="#1f2328"/>
+  <rect x="0.5" y="0.5" width="1599" height="639" rx="24" fill="url(#dots)"/>
+
+  <!-- wires -->
+  <g fill="none" stroke-width="2.5" stroke-linecap="round">
+    <path d="M380 294H598" stroke="#cbd5e1" marker-end="url(#arrow-light)"/>
+    <path d="M940 250C1070 250 1070 108 1198 108" stroke="#34d399" marker-end="url(#arrow-emerald)"/>
+    <path d="M940 278C1070 278 1070 232 1198 232" stroke="#818cf8" marker-end="url(#arrow-indigo)"/>
+    <path d="M940 310C1070 310 1070 356 1198 356" stroke="#facc15" marker-end="url(#arrow-yellow)"/>
+    <path d="M940 338C1070 338 1070 480 1198 480" stroke="#64748b" stroke-dasharray="7 6" marker-end="url(#arrow-slate)"/>
+    <path d="M770 374V496" stroke="#38bdf8" stroke-width="4" marker-end="url(#arrow-sky)"/>
+  </g>
+
+  <!-- cable tags on the wires -->
+  <g class="m" text-anchor="middle">
+    <rect class="plate" x="406" y="281" width="166" height="26" rx="13" fill="#cbd5e1"/>
+    <text class="plate-text" x="489" y="298.5">one URL · :8000/v1</text>
+    <rect class="plate" x="1007" y="166" width="126" height="26" rx="13" fill="#34d399"/>
+    <text class="plate-text" x="1070" y="183.5">model: llama3</text>
+    <rect class="plate" x="1015" y="242" width="110" height="26" rx="13" fill="#818cf8"/>
+    <text class="plate-text" x="1070" y="259.5">wake + wait</text>
+    <rect class="plate" x="1007" y="320" width="126" height="26" rx="13" fill="#facc15"/>
+    <text class="plate-text" x="1070" y="337.5">queue if busy</text>
+    <rect class="plate" x="1026" y="396" width="88" height="26" rx="13" fill="#334155"/>
+    <text class="plate-text" x="1070" y="413.5" style="fill:#e2e8f0">optional</text>
+    <rect class="plate" x="715" y="423" width="110" height="26" rx="13" fill="#38bdf8"/>
+    <text class="plate-text" x="770" y="440.5">live events</text>
+  </g>
+
+  <!-- your apps -->
+  <rect class="card" x="40" y="222" width="340" height="144" rx="16"/>
+  <rect class="tile" x="64" y="246" width="48" height="48" rx="12"/>
+  <g class="icon" stroke="#e6eeec" transform="translate(74 256) scale(1.1667)"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></g>
+  <text class="t title" x="128" y="268">Your apps</text>
+  <text class="t sub" x="128" y="290">any OpenAI client</text>
+  <g class="m" text-anchor="middle">
+    <rect class="chip" x="64" y="314" width="98" height="26" rx="6"/><text class="chip-text" x="113" y="332">Open WebUI</text>
+    <rect class="chip" x="170" y="314" width="58" height="26" rx="6"/><text class="chip-text" x="199" y="332">Cline</text>
+    <rect class="chip" x="236" y="314" width="50" height="26" rx="6"/><text class="chip-text" x="261" y="332">SDKs</text>
+    <rect class="chip" x="294" y="314" width="50" height="26" rx="6"/><text class="chip-text" x="319" y="332">curl</text>
+  </g>
+
+  <!-- gateway -->
+  <rect x="600" y="214" width="340" height="160" rx="16" fill="#0f1c18" stroke="#1f6b52" stroke-width="1.5"/>
+  <rect x="624" y="238" width="48" height="48" rx="12" fill="#0c1417" stroke="#1f6b52"/>
+  <svg x="630" y="244" width="36" height="36" viewBox="1.55 3.3 113.4 113.4"><path d="M26 60C55 60 61 22 100 22M26 60C55 60 61 98 100 98M91 13L103 22L91 31M91 89L103 98L91 107" fill="none" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" stroke="#E6EEEC"/><path d="M26 60H102M91 51L103 60L91 69" fill="none" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" stroke="#34D399"/><circle cx="22" cy="60" r="14" fill="#FBBF24"/></svg>
+  <text class="t title" x="688" y="260" style="font-size:22px">Route Me There</text>
+  <text class="t sub" x="688" y="282">one URL for every model</text>
+  <g class="m" text-anchor="middle">
+    <rect class="stat" x="624" y="310" width="67" height="36" rx="8"/><text class="stat-text" x="657.5" y="333">FINDS</text>
+    <rect class="stat" x="699" y="310" width="67" height="36" rx="8"/><text class="stat-text" x="732.5" y="333">WAKES</text>
+    <rect class="stat" x="774" y="310" width="67" height="36" rx="8"/><text class="stat-text" x="807.5" y="333">QUEUES</text>
+    <rect class="stat" x="849" y="310" width="67" height="36" rx="8"/><text class="stat-text" x="882.5" y="333">RACES</text>
+  </g>
+
+  <!-- servers -->
+  <rect class="card" x="1200" y="60" width="360" height="96" rx="16"/>
+  <rect class="tile" x="1220" y="84" width="48" height="48" rx="12"/>
+  <g class="icon" stroke="#e6eeec" transform="translate(1230 94) scale(1.1667)"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></g>
+  <text class="t title" x="1284" y="102">llama.cpp</text>
+  <rect x="1284" y="116" width="76" height="24" rx="12" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.45"/>
+  <text class="t pill-text" x="1322" y="132.5" text-anchor="middle" fill="#34d399">Online</text>
+
+  <rect class="card" x="1200" y="184" width="360" height="96" rx="16" style="stroke:#6366f1;stroke-opacity:0.55"/>
+  <rect class="tile" x="1220" y="208" width="48" height="48" rx="12"/>
+  <g class="icon" stroke="#818cf8" transform="translate(1230 218) scale(1.1667)"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></g>
+  <text class="t title" x="1284" y="226">vLLM GPU rig</text>
+  <rect x="1284" y="240" width="190" height="24" rx="12" fill="#818cf8" fill-opacity="0.12" stroke="#818cf8" stroke-opacity="0.45"/>
+  <text class="t pill-text" x="1379" y="256.5" text-anchor="middle" fill="#818cf8">Sleeping (WoL ready)</text>
+
+  <rect class="card" x="1200" y="308" width="360" height="96" rx="16"/>
+  <rect class="tile" x="1220" y="332" width="48" height="48" rx="12"/>
+  <g class="icon" stroke="#facc15" transform="translate(1230 342) scale(1.1667)"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></g>
+  <text class="t title" x="1284" y="350">Ollama</text>
+  <rect x="1284" y="364" width="150" height="24" rx="12" fill="#facc15" fill-opacity="0.12" stroke="#facc15" stroke-opacity="0.45"/>
+  <text class="t pill-text" x="1359" y="380.5" text-anchor="middle" fill="#facc15">Busy · 3 queued</text>
+
+  <rect class="card" x="1200" y="432" width="360" height="96" rx="16" style="stroke:#3b424a;stroke-dasharray:6 5"/>
+  <rect class="tile" x="1220" y="456" width="48" height="48" rx="12"/>
+  <g class="icon" stroke="#94a3b8" transform="translate(1230 466) scale(1.1667)"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></g>
+  <text class="t title" x="1284" y="474">Anthropic / Gemini</text>
+  <rect x="1284" y="488" width="100" height="24" rx="12" fill="#94a3b8" fill-opacity="0.12" stroke="#94a3b8" stroke-opacity="0.45"/>
+  <text class="t pill-text" x="1334" y="504.5" text-anchor="middle" fill="#94a3b8">Cloud API</text>
+
+  <!-- topology & kiosk -->
+  <rect class="card" x="600" y="500" width="340" height="96" rx="16"/>
+  <rect class="tile" x="624" y="524" width="48" height="48" rx="12"/>
+  <g class="icon" stroke="#38bdf8" transform="translate(634 534) scale(1.1667)"><rect width="20" height="15" x="2" y="7" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></g>
+  <text class="t title" x="688" y="542">Topology &amp; kiosk</text>
+  <text class="t sub" x="688" y="566">every request, live</text>
+</svg>
