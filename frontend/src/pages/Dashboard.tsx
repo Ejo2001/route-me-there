@@ -1,15 +1,12 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { Activity, ArrowDownToLine, ArrowUpFromLine, Coins, Cpu, Gauge, Hash, KeyRound, Server, Tag, Timer, Users } from "lucide-react";
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { useAuth } from "@/auth";
 import { EndpointBanner } from "@/components/EndpointBanner";
 import { AnimatedNumber } from "@/components/KpiCard";
 import { TopologyGraph } from "@/components/TopologyGraph";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { canManageBackends } from "@/lib/api";
 import { modelLabel, type LiveEvent } from "@/lib/events";
 import { cn, formatMs, formatNumber } from "@/lib/utils";
 import { usePersistedToggle, useTopologyData } from "@/hooks/useTopologyData";
@@ -111,9 +108,7 @@ function StatusBarItem({ icon: Icon, label, value, textValue, accent, hint, test
 const ALL_USERS = "all";
 
 export default function Dashboard() {
-  const navigate = useNavigate();
-  const { user } = useAuth();
-  const { realtime, admin, maxLanes, stats, apiKeys, users, backends, modelsByBackend, allModels, inFlight, streaming, online, sleeping, rpm, ttft, activeStreams, now, wakingIds, wake } = useTopologyData();
+  const { realtime, admin, maxLanes, stats, apiKeys, users, backends, modelsByBackend, allModels, inFlight, streaming, online, sleeping, rpm, ttft, activeStreams, now } = useTopologyData();
   const [showKeys, setShowKeys] = usePersistedToggle("rmt-topology-keys", false);
   const [showUsers, setShowUsers] = usePersistedToggle("rmt-topology-users", false);
   const [showTags, setShowTags] = usePersistedToggle("rmt-topology-tags", true);
@@ -212,13 +207,10 @@ export default function Dashboard() {
         showKeys={showKeys}
         showUsers={admin && showUsers}
         userFilter={admin ? selectedUser : null}
-        wakingIds={wakingIds}
         maxLanes={maxLanes}
         showTags={showTags}
         showHardware={showHardware}
         hardware={realtime.hardware}
-        onWake={(b) => void wake(b)}
-        onConfigure={canManageBackends(user) ? (b) => navigate("/backends", { state: { edit: b.id } }) : undefined}
       />
 
       <div className="rounded-xl border border-border bg-card">

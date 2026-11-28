@@ -21,12 +21,11 @@ import {
   type Rect,
 } from "@xyflow/react";
 import { motion } from "framer-motion";
-import { ArrowDownToLine, Cpu, Hourglass, KeyRound, Maximize, MemoryStick, Power, Settings2, UserRound, Zap } from "lucide-react";
+import { ArrowDownToLine, Cpu, Hourglass, KeyRound, Maximize, MemoryStick, UserRound, Zap } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Avatar } from "@/components/Avatar";
 import { ProviderIcon, providerLabel } from "@/components/ProviderIcon";
 import { StatusBadge } from "@/components/StatusBadge";
-import { Button } from "@/components/ui/button";
 import { displayState, type ApiKey } from "@/lib/api";
 import { armLift, armLiftFor, capLanes, edgeKey, heldAtGateway, MAX_LANES_PER_HOP, formatElapsed, keyEdgeKey, modelLabel, requestArms, type BackendLive, type ClientSeen, type EdgeKind, type EdgeState, type HardwareSample, type InFlightStream, type RequestPhase } from "@/lib/events";
 import { finite, mergeNodes } from "@/lib/graph";
@@ -69,9 +68,6 @@ interface BackendData extends Record<string, unknown> {
   now: number;
   requests: number;
   color?: string;
-  onWake?: (backend: BackendLive) => void;
-  onConfigure?: (backend: BackendLive) => void;
-  waking: boolean;
 }
 interface ClientData extends Record<string, unknown> {
   kind: "key" | "user" | "anonymous";
@@ -762,7 +758,7 @@ export const BACKEND_REQUESTS_SHOWN = 3;
 export const BACKEND_MODELS_SHOWN = 4;
 
 function BackendNodeComponent({ data }: NodeProps<BackendNodeType>) {
-  const { backend, edge, models, waking, streams, pending, queued, now, requests } = data;
+  const { backend, edge, models, streams, pending, queued, now, requests } = data;
   // The models really answering here right now go first and are highlighted (the upstream name, not the alias).
   const answering = [...new Set(streams.map((s) => s.upstreamModel))];
   const asked = [...new Set(pending.map((s) => s.upstreamModel))].filter((m) => !answering.includes(m));
@@ -788,13 +784,12 @@ function BackendNodeComponent({ data }: NodeProps<BackendNodeType>) {
                 : state === "offline"
                   ? "border-red-500/30"
                   : "border-border";
-  const canWake = backend.wol_enabled && state !== "online" && state !== "degraded";
   const requestList = [...streams, ...pending];
   return (
     <div className={cn("relative w-[500px] rounded-2xl border bg-card p-6 shadow-xl transition-colors duration-100", border)} style={streaming && data.color ? { borderColor: data.color, boxShadow: `0 0 24px ${data.color}66` } : undefined} data-testid={`backend-node-${backend.id}`}>
       <Handle type="target" position={Position.Left} />
       {streaming && <span className="pointer-events-none absolute -inset-1 rounded-2xl border-2 border-cyan-400/50 animate-pulse" />}
-      {(waking || state === "waking") && (
+      {state === "waking" && (
         <>
           <span className="pointer-events-none absolute -inset-1 rounded-2xl border-2 border-amber-400/70 animate-pulse-ring" />
           <span className="pointer-events-none absolute -inset-1 rounded-2xl border-2 border-amber-400/50 animate-pulse-ring" style={{ animationDelay: "0.6s" }} />
@@ -870,18 +865,6 @@ function BackendNodeComponent({ data }: NodeProps<BackendNodeType>) {
           </ul>
         )}
       </div>
-      <div className="nodrag nopan mt-3 flex gap-2">
-        {canWake ? (
-          <Button className="flex-1 bg-amber-500 text-xl text-zinc-950 hover:bg-amber-400" onClick={() => data.onWake?.(backend)} disabled={state === "waking"}>
-            <Power className="h-[22px] w-[22px]" /> {state === "waking" ? "Waking…" : "Wake"}
-          </Button>
-        ) : null}
-        {data.onConfigure && (
-          <Button variant="outline" className={cn("text-xl", canWake ? "" : "flex-1")} onClick={() => data.onConfigure?.(backend)}>
-            <Settings2 className="h-[22px] w-[22px]" /> Configure
-          </Button>
-        )}
-      </div>
     </div>
   );
 }
@@ -922,9 +905,6 @@ export interface TopologyGraphProps {
   showUsers: boolean;
   /** Only show traffic of this user (admin view). */
   userFilter: number | null;
-  wakingIds?: Set<number>;
-  onWake?: (backend: BackendLive) => void;
-  onConfigure?: (backend: BackendLive) => void;
   className?: string;
   /**
    * Wall display: the mouse wheel zooms and dragging pans, the graph may shrink much further, and it re-fits itself
@@ -1292,7 +1272,7 @@ export function TopologyGraph(props: TopologyGraphProps) {
 }
 
 function TopologyCanvas(props: TopologyGraphProps) {
-  const { backends, modelsByBackend, totalModels, edges, inFlight, now, activeStreams, rpm, totalRequests, totalTokens, promptTokens = 0, completionTokens = 0, requestsByBackend, mode, apiKeys, keysSeen, users, usersSeen, anonymousRequests, showKeys, showUsers, userFilter, wakingIds, onWake, onConfigure, className, kiosk = false, autoFit = true, maxLanes = MAX_LANES_PER_HOP, showTags = true, showHardware = false, hardware = null } = props;
+  const { backends, modelsByBackend, totalModels, edges, inFlight, now, activeStreams, rpm, totalRequests, totalTokens, promptTokens = 0, completionTokens = 0, requestsByBackend, mode, apiKeys, keysSeen, users, usersSeen, anonymousRequests, showKeys, showUsers, userFilter, className, kiosk = false, autoFit = true, maxLanes = MAX_LANES_PER_HOP, showTags = true, showHardware = false, hardware = null } = props;
   const racing = Object.values(edges).some((e) => e.kind === "race");
   const gatewayHeight = gatewayCardHeight(showHardware);
 
@@ -1488,7 +1468,7 @@ function TopologyCanvas(props: TopologyGraphProps) {
         id: `backend-${b.id}`,
         type: "backend",
         position: { x: COL.backends + balance.backendShiftX, y: backendY(i) - BACKEND_CARD_HEIGHT / 2 },
-        data: { backend: b, models: modelsByBackend[b.id] ?? [], edge: edge?.kind ?? "idle", streams, pending, queued: held.filter((s) => s.queuedAt === b.id).length, now, requests: requestsByBackend[b.id] ?? 0, color: showKeys || showUsers ? color : undefined, onWake, onConfigure, waking: Boolean(wakingIds?.has(b.id)) },
+        data: { backend: b, models: modelsByBackend[b.id] ?? [], edge: edge?.kind ?? "idle", streams, pending, queued: held.filter((s) => s.queuedAt === b.id).length, now, requests: requestsByBackend[b.id] ?? 0, color: showKeys || showUsers ? color : undefined },
         draggable: true,
       });
       flowEdges.push({ id: key, source: "gateway", target: `backend-${b.id}`, type: "animated", data: { kind: edge?.kind ?? "idle", label: edge?.label, color: showKeys || showUsers ? color : undefined } });
@@ -1532,7 +1512,7 @@ function TopologyCanvas(props: TopologyGraphProps) {
     // Laid-out card sizes: the kiosk fit frames a card at least this large even before React Flow has measured it.
     const sizes = new Map<string, { width: number; height: number }>([...cards.map((c) => [c.id, { width: USER_CARD_WIDTH, height: c.height }] as const), [GATEWAY_ID, { width: GATEWAY_CARD_WIDTH, height: gatewayHeight }], ...backends.map((b) => [`backend-${b.id}`, { width: BACKEND_CARD_WIDTH, height: BACKEND_CARD_HEIGHT }] as const)]);
     return { nodes, flowEdges, sizes };
-  }, [backends, modelsByBackend, totalModels, edges, inFlight, now, activeStreams, rpm, totalRequests, totalTokens, promptTokens, completionTokens, requestsByBackend, mode, apiKeys, keysSeen, users, usersSeen, anonymousRequests, showKeys, showUsers, userFilter, racing, wakingIds, onWake, onConfigure, maxLanes, showTags, kiosk, showHardware, hardware, gatewayHeight]);
+  }, [backends, modelsByBackend, totalModels, edges, inFlight, now, activeStreams, rpm, totalRequests, totalTokens, promptTokens, completionTokens, requestsByBackend, mode, apiKeys, keysSeen, users, usersSeen, anonymousRequests, showKeys, showUsers, userFilter, racing, maxLanes, showTags, kiosk, showHardware, hardware, gatewayHeight]);
 
   // React Flow owns the node objects (measured size, dragged positions); each new layout is merged into them
   // instead of replacing them, so live events and re-renders never unmount or hide a node.

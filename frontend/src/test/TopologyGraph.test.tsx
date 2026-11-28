@@ -33,6 +33,16 @@ describe("<TopologyGraph />", () => {
     expect(within(screen.getByTestId("backend-node-2")).queryByRole("img")).toBeNull(); // no avatar: the provider badge stays
   });
 
+  it("draws server cards without action buttons, a sleeping Wake-on-LAN server included", () => {
+    const sleeping: BackendLive = { ...backend, id: 2, name: "sleepy", status: "OFFLINE", latency_ms: null, wol_enabled: true, mac_address: "aa:bb:cc:dd:ee:ff" };
+    render(<TopologyGraph {...base} backends={[backend, sleeping]} />);
+    for (const id of [1, 2]) {
+      const card = within(screen.getByTestId(`backend-node-${id}`));
+      expect(card.queryAllByRole("button", { hidden: true })).toHaveLength(0);
+      expect(card.queryByText(/^(Wake|Waking…|Configure)$/)).toBeNull();
+    }
+  });
+
   it("shows a user's avatar on their card and falls back to the user badge without a usable one", () => {
     const pic = `/api/avatars/user-${"a".repeat(32)}.webp`;
     const keys = [key, { ...key, id: 8, name: "Dave's", user_id: 9, username: "dave" }, { ...key, id: 11, name: "Spare", user_id: null, username: null }] as ApiKey[];

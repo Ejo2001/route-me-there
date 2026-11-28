@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/auth";
 import type { TopologyUser } from "@/components/TopologyGraph";
-import { useToast } from "@/components/ui/toast";
-import { allKnownModels, api, ApiError, isAdmin, type ApiKey, type Backend, type Route, type Stats } from "@/lib/api";
+import { allKnownModels, api, isAdmin, type ApiKey, type Backend, type Route, type Stats } from "@/lib/api";
 import { averageTtft, backendLive, inFlightList, requestsPerMinute, type BackendLive } from "@/lib/events";
 import { useRealtime } from "@/realtime";
 
@@ -33,7 +32,6 @@ export function usePersistedToggle(key: string, initial: boolean): [boolean, (v:
 /** Everything the live topology needs: polled server state, the realtime reducer and derived counters. */
 export function useTopologyData() {
   const realtime = useRealtime();
-  const { toast } = useToast();
   const { user } = useAuth();
   const admin = isAdmin(user);
   const [stats, setStats] = useState<Stats | null>(null);
@@ -41,7 +39,6 @@ export function useTopologyData() {
   const [routes, setRoutes] = useState<Route[]>([]);
   const [servers, setServers] = useState<Backend[]>([]);
   const [listed, setListed] = useState<TopologyUser[]>([]);
-  const [wakingIds, setWakingIds] = useState<Set<number>>(new Set());
   const [maxLanes, setMaxLanes] = useState<number | undefined>(undefined);
 
   const refresh = useCallback(async () => {
@@ -97,25 +94,6 @@ export function useTopologyData() {
   const inFlight = useMemo(() => inFlightList(realtime), [realtime]);
   const streaming = useMemo(() => inFlight.filter((s) => s.phase === "response"), [inFlight]);
 
-  const wake = useCallback(
-    async (backend: BackendLive) => {
-      setWakingIds((s) => new Set(s).add(backend.id));
-      try {
-        const result = await api.backends.wake(backend.id);
-        toast({ title: result.ok ? `Wake signal sent to ${backend.name}` : `Wake failed for ${backend.name}`, description: result.ok ? `via ${result.methods.join(" + ")}` : result.detail ?? undefined, variant: result.ok ? "success" : "error" });
-      } catch (err) {
-        toast({ title: "Wake failed", description: err instanceof ApiError ? err.message : undefined, variant: "error" });
-      } finally {
-        setTimeout(() => setWakingIds((s) => {
-          const next = new Set(s);
-          next.delete(backend.id);
-          return next;
-        }), 4000);
-      }
-    },
-    [toast],
-  );
-
   return {
     realtime,
     admin,
@@ -134,7 +112,5 @@ export function useTopologyData() {
     ttft: averageTtft(realtime) ?? stats?.avg_ttft_ms ?? null,
     activeStreams: Math.max(realtime.activeStreams, streaming.length),
     now: realtime.now || Date.now(),
-    wakingIds,
-    wake,
   };
 }

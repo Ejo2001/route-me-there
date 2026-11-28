@@ -2,7 +2,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Loader2, Pencil, Plus, Power, Radar, RefreshCw, Search, Trash2, Zap } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { Avatar } from "@/components/Avatar";
 import { BackendModal } from "@/components/BackendModal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -42,7 +42,6 @@ export default function Backends() {
   const canRoute = canManageRoutes(user);
   const realtime = useRealtime();
   const navigate = useNavigate();
-  const location = useLocation();
   const [backends, setBackends] = useState<Backend[]>([]);
   const [routes, setRoutes] = useState<Route[]>([]);
   const [loading, setLoading] = useState(true);
@@ -67,19 +66,6 @@ export default function Backends() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  // "Configure" from the topology graph opens the editor for that backend.
-  useEffect(() => {
-    const state = location.state as { edit?: number } | null;
-    if (state?.edit && backends.length) {
-      const target = backends.find((b) => b.id === state.edit);
-      if (target) {
-        setEditing(target);
-        setModalOpen(true);
-        navigate(location.pathname, { replace: true, state: null });
-      }
-    }
-  }, [location, backends, navigate]);
 
   // Merge live status/latency updates from the WebSocket into the list.
   const merged = useMemo(
