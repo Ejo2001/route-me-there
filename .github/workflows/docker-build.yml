@@ -70,6 +70,7 @@ jobs:
           push: false
           load: true # hand the image to the local Docker daemon for the smoke test below (arm64 runs under QEMU)
           tags: ${{ env.IMAGE }}
+          build-args: RMT_GIT_SHA=${{ github.sha }} # shown next to the version in the banner and Settings → About
           provenance: false # nothing is pushed, so there is nothing to attest
           cache-from: type=gha,scope=rmt-image-${{ matrix.arch }}
           cache-to: type=gha,scope=rmt-image-${{ matrix.arch }},mode=max
@@ -113,6 +114,13 @@ jobs:
           expect 200 http://127.0.0.1:8000/v1/models
           expect 404 http://127.0.0.1:8000/api/auth/setup-status   # no admin API on the inference port
           expect 404 http://127.0.0.1:8000/                        # no web UI either
+
+          # the startup banner names the version from backend/pyproject.toml and the commit passed as RMT_GIT_SHA
+          banner="Route Me There v$(python3 scripts/bump_version.py --check) (${GITHUB_SHA:0:7})"
+          if ! docker logs rmt-smoke 2>&1 | grep --fixed-strings --quiet "$banner"; then
+            echo "::error::the container log does not contain '$banner'"; exit 1
+          fi
+          echo "log: $banner"
 
       - name: Container logs
         if: always()

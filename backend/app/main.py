@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from app.api import admin_backends, admin_gateway, admin_keys, admin_routes, admin_users, auth, kiosk
+from app.api import about, admin_backends, admin_gateway, admin_keys, admin_routes, admin_users, auth, kiosk
 from app.api.auth import LoginRateLimiter
 from app.api.deps import count_users
 from app.core.config import Settings, ensure_data_dir, get_settings, load_persisted_db_config
@@ -23,6 +23,7 @@ from app.db.session import Database
 from app.services.alias import EndpointAliasMiddleware
 from app.services.avatars import ensure_avatars_dir, mount_avatars
 from app.services.gateway_state import GatewayRuntime
+from app.version import get_version
 
 log = logging.getLogger("rmt")
 
@@ -80,7 +81,8 @@ def create_app(settings: Settings | None = None, http_transport=None, disable_he
             await _stop_services(app)
             await app.state.db.dispose()
 
-    app = FastAPI(title="RMT - Route Me There", version="1.0.0", lifespan=lifespan, docs_url=None, redoc_url=None)
+    # The version comes from backend/pyproject.toml (app/version.py); Swagger UI shows it next to the title.
+    app = FastAPI(title="RMT - Route Me There", version=get_version(), lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.settings = settings
     app.state.http_transport = http_transport
     app.state.disable_health_loop = disable_health_loop
@@ -94,6 +96,7 @@ def create_app(settings: Settings | None = None, http_transport=None, disable_he
             allow_headers=["*"],
         )
 
+    app.include_router(about.router)
     app.include_router(auth.router)
     app.include_router(admin_backends.router)
     app.include_router(admin_routes.router)
@@ -129,7 +132,7 @@ def _mount_api_docs(app: FastAPI) -> None:
         root = request.scope.get("root_path", "").rstrip("/")
         return get_swagger_ui_html(
             openapi_url=f"{root}{app.openapi_url}",
-            title=f"{app.title} - Swagger UI",
+            title=f"{app.title} v{app.version} - Swagger UI",
             swagger_js_url=f"{root}{static}/swagger-ui-bundle.js",
             swagger_css_url=f"{root}{static}/swagger-ui.css",
             swagger_favicon_url=f"{root}{static}/favicon-32x32.png",

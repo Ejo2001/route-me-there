@@ -6,13 +6,16 @@
   /api/<slug>/v1/* and /healthz. Everything else answers 404 so the port can be exposed on a LAN safely.
 
 Both Uvicorn servers run in one event loop and share one FastAPI app (one database engine, one router engine,
-one event bus). SIGTERM / SIGINT stop both gracefully.
+one event bus). SIGTERM / SIGINT stop both gracefully. `python -m app --version` prints the version and exits.
 """
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
 import signal
+import sys
+from collections.abc import Sequence
 
 import uvicorn
 from pydantic import ValidationError
@@ -21,6 +24,7 @@ from app.banner import print_banner
 from app.core.config import Settings, ensure_data_dir, get_settings
 from app.core.tls import ensure_self_signed_cert
 from app.services.ports import InferenceApp
+from app.version import product_line
 
 log = logging.getLogger("rmt.server")
 
@@ -59,10 +63,10 @@ def listener_urls(settings: Settings) -> tuple[str, str | None]:
 
 
 def banner_lines(settings: Settings) -> list[str]:
-    """The listener lines printed under the startup banner."""
+    """The lines printed under the startup banner: the version, then the listeners."""
     admin, api = listener_urls(settings)
     inference = f"{api}/v1" if api else f"{admin}/v1 (admin port)"
-    return [f"inference  {inference}", f"admin      {admin}"]
+    return [product_line(), f"inference  {inference}", f"admin      {admin}"]
 
 
 async def serve(servers: list[uvicorn.Server]) -> None:
@@ -80,7 +84,14 @@ async def serve(servers: list[uvicorn.Server]) -> None:
     await asyncio.gather(*(server._serve() for server in servers))
 
 
-def main() -> None:
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="python -m app", description="Route Me There: the admin and inference listeners.")
+    parser.add_argument("--version", action="version", version=product_line())
+    return parser.parse_args(list(argv))
+
+
+def main(argv: Sequence[str] = ()) -> None:
+    parse_args(argv)  # --version exits here, before the environment is read
     try:
         settings = get_settings()
     except ValidationError as exc:  # e.g. a placeholder RMT_SECRET_KEY: say why in one place, no traceback
@@ -99,4 +110,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

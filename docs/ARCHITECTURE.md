@@ -1068,7 +1068,7 @@ wake servers through webhook relays.
 | GitHub Actions | every `uses:` pinned to a full commit SHA, release tag in a comment | the CI pin check |
 | Vendored Swagger UI | byte-identical copy of `swagger-ui-dist@5.34.1`, `sha512` recorded | README in `backend/app/vendor/swagger-ui/` |
 
-The CI pipelines that enforce this are described in [DEVELOPMENT.md](DEVELOPMENT.md#9-continuous-integration).
+The CI pipelines that enforce this are described in [DEVELOPMENT.md](DEVELOPMENT.md#10-continuous-integration).
 
 **The build toolchain is pinned as well.** `uv.lock` pins the dependency tree but not the build backend, and uv
 builds this project whenever it installs it (for example during the image's final `uv sync --frozen --no-dev`).

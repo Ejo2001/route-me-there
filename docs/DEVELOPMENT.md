@@ -17,8 +17,9 @@ Everything you need to build, run and test Route Me There from a source checkout
 6. [Running the test suites](#6-running-the-test-suites)
 7. [Everyday workflows](#7-everyday-workflows)
 8. [Coding conventions](#8-coding-conventions)
-9. [Continuous integration](#9-continuous-integration)
-10. [Troubleshooting](#10-troubleshooting)
+9. [Versioning and releases](#9-versioning-and-releases)
+10. [Continuous integration](#10-continuous-integration)
+11. [Troubleshooting](#11-troubleshooting)
 
 ---
 
@@ -105,8 +106,10 @@ route-me-there/
 ├── deploy/                     Dockerfile, docker-compose.yml, k8s/ (Kustomize: base, standard, ha), healthcheck.py
 ├── docs/                       ARCHITECTURE.md, DEVELOPMENT.md, images/
 ├── .github/                    workflows/, scripts/check_pins.py, issue and pull request templates
+├── scripts/                    bump_version.py (one version everywhere), changelog_section.py (release notes)
 ├── .env.example                every environment variable, for source checkouts
 ├── AGENT.md                    code map and repository rules
+├── CHANGELOG.md                what changed in each release (Keep a Changelog)
 └── SPEC.md                     the original product specification
 ```
 
@@ -291,6 +294,7 @@ How the suite works:
 | Real-time topology | `test_in_flight_snapshot.py`, `test_ws_handshake.py`, `test_hardware_telemetry.py` |
 | Wake-on-LAN, metrics | `test_wol_and_metrics.py` |
 | Deployment artefacts | `test_deploy_manifests.py` (Dockerfile digests, Compose, Kubernetes consistency), `test_static_ui.py` |
+| Versioning | `test_version.py` (`/api/version`, `--version`, API docs), `test_versioning_scripts.py` (bump and changelog scripts), `test_banner.py` |
 
 ### 6.2 Frontend: Vitest
 
@@ -315,7 +319,7 @@ npm run build                             # type-check + production bundle in fr
 
 ### 6.3 The full check before a pull request
 
-The same commands CI runs ([section 9](#9-continuous-integration)):
+The same commands CI runs ([section 10](#10-continuous-integration)):
 
 ```bash
 (cd backend  && uv run pytest)
@@ -341,7 +345,7 @@ Schema changes must be additive (no dropped or renamed columns; see [CONTRIBUTIN
 ### 7.2 Adding or upgrading a dependency
 
 Dependencies are a deliberate decision in RMT: no telemetry, analytics or crash-reporting packages, no vendor SDKs,
-and every version pinned exactly. CI rejects anything else ([section 9](#9-continuous-integration)).
+and every version pinned exactly. CI rejects anything else ([section 10](#10-continuous-integration)).
 
 **Python**
 
@@ -379,9 +383,9 @@ Commit `package.json` and `package-lock.json` together, then run the [full check
 ### 7.3 Building and running the Docker image
 
 ```bash
-# from the repository root
-docker build -f deploy/Dockerfile -t rmt:dev .
-docker run --rm -e TLS_ENABLED=false -p 8080:8080 -p 8000:8000 rmt:dev
+# from the repository root; RMT_GIT_SHA is optional (default "dev") and shown next to the version
+docker build -f deploy/Dockerfile --build-arg RMT_GIT_SHA=$(git rev-parse HEAD) -t rmt:dev .
+docker run --rm -e TLS_ENABLED=false -p 8080:8080 -p 8000:8000 rmt:dev   # banner: Route Me There v1.1.0 (abc1234)
 ```
 
 The image builds for `linux/amd64` and `linux/arm64` (a Raspberry Pi 4 / 5 with a 64-bit OS builds it natively with
@@ -426,15 +430,75 @@ Follow `backend/app/vendor/swagger-ui/README.md`: download the `swagger-ui-dist`
 
 ---
 
-## 9. Continuous integration
+## 9. Versioning and releases
+
+### 9.1 Policy
+
+- **Semantic Versioning** ([SemVer 2.0.0](https://semver.org)): `MAJOR.MINOR.PATCH`. A patch release fixes bugs, a
+  minor release adds features, and only a new major version may break anything.
+- **No breaking changes within 1.x.** Every 1.x release keeps the API (`/v1/*`, `/api/*`, `X-RMT-*`), the database,
+  environment variables, ports, the `/data` volume and established UI features working, as
+  [CONTRIBUTING.md](../CONTRIBUTING.md#1--no-breaking-changes) requires of every change.
+- **Migrations are forward-only.** An upgrade adds columns (`schema_sync.apply_NNNN` and an Alembic revision) and
+  never removes any. There are no down-migrations: going back to an older version means restoring the backup taken
+  before the upgrade.
+- **Back up `/data` before upgrading.** It holds the SQLite database, the encryption secret and the TLS certificate
+  (with PostgreSQL or MySQL, back up that database as well). With Docker:
+  `docker run --rm -v rmt_data:/data -v "$PWD":/backup alpine tar czf /backup/rmt-data.tgz -C /data .` (or copy the
+  volume's directory while RMT is stopped).
+- **No update checker.** RMT never phones home, so it will never tell you a new version exists. Watch the
+  [GitHub releases](https://github.com/Ejo2001/route-me-there/releases) (*Watch → Custom → Releases*) and read
+  [CHANGELOG.md](../CHANGELOG.md) before upgrading.
+
+### 9.2 One version, one source
+
+`backend/pyproject.toml` is the single source of truth. Never edit a version by hand: change it with the bump script,
+which also updates every copy that has to match.
+
+| Where | How it gets the version |
+|---|---|
+| `backend/pyproject.toml` | the source |
+| backend at runtime | `app/version.py` reads the installed package (`importlib.metadata`), `0.0.0+unknown` when not installed |
+| `backend/uv.lock` | written by the bump script (`uv sync --locked` fails when it differs) |
+| `frontend/package.json`, `package-lock.json` | written by the bump script |
+| web UI | `vite.config.ts` puts `package.json`'s version into the bundle as `__APP_VERSION__` (`src/lib/version.ts`) |
+
+```bash
+python3 scripts/bump_version.py 1.2.0          # pyproject.toml, uv.lock, package.json, package-lock.json
+python3 scripts/bump_version.py --check        # do they agree? (CI: "Versions · pyproject.toml = package.json")
+```
+
+The script accepts SemVer without build metadata; pre-releases are `-alpha.N`, `-beta.N` or `-rc.N` (Python
+packaging stores `1.2.0-rc.1` as `1.2.0rc1`, and `app/version.py` shows it as SemVer again). Run `uv sync` afterwards
+so your local environment reports the new version.
+
+The image also records the commit it was built from: the build argument `RMT_GIT_SHA` (default `dev`) becomes an
+environment variable of the same name. CI passes the commit; for a local build pass it yourself
+(`--build-arg RMT_GIT_SHA=$(git rev-parse HEAD)`, see [7.3](#73-building-and-running-the-docker-image)).
+
+### 9.3 Where the version is shown
+
+| Where | Shows |
+|---|---|
+| startup banner (`docker logs rmt`) | `Route Me There v1.1.0 (abc1234)` |
+| `python -m app --version` (`docker exec rmt python -m app --version`) | the same line |
+| `GET /api/version` (any signed-in account) | `{"version": "1.1.0", "git_sha": "<full commit>"}` |
+| `/api/docs` | the version next to the title |
+| web UI | next to the logo in the header, and Settings → About (UI and server version, build commit) |
+
+The inference port and `/healthz` never report the version.
+
+---
+
+## 10. Continuous integration
 
 Four GitHub Actions workflows live in `.github/workflows/`. All of them run on pull requests to `main`; every action
 is pinned to a full commit SHA, and jobs run with read-only repository permissions unless they need more.
 
 | Workflow | Triggers | Jobs | Run it locally |
 |---|---|---|---|
-| **CI Tests** (`ci-tests.yml`) | pull requests and pushes to `main`, manual | `uv sync --locked` + `uv run pytest`; `npm ci` + `npm test` + `npm run build` | [6.3](#63-the-full-check-before-a-pull-request) |
-| **Docker Build** (`docker-build.yml`) | pull requests and pushes to `main`, manual | builds `deploy/Dockerfile` for linux/amd64 and linux/arm64 (arm64 under QEMU; BuildKit cache per architecture), checks each image's platform and that it runs as non-root, boots it and probes both listeners, including the dual-port 404s | [7.3](#73-building-and-running-the-docker-image) |
+| **CI Tests** (`ci-tests.yml`) | pull requests and pushes to `main`, manual | `uv sync --locked` + `uv run pytest`; `npm ci` + `npm test` + `npm run build`; `scripts/bump_version.py --check` (one version in `pyproject.toml`, `package.json` and both lockfiles) | [6.3](#63-the-full-check-before-a-pull-request), [9.2](#92-one-version-one-source) |
+| **Docker Build** (`docker-build.yml`) | pull requests and pushes to `main`, manual | builds `deploy/Dockerfile` for linux/amd64 and linux/arm64 (arm64 under QEMU; BuildKit cache per architecture), checks each image's platform and that it runs as non-root, boots it and probes both listeners, including the dual-port 404s, and that its log names the version and commit | [7.3](#73-building-and-running-the-docker-image) |
 | **Security Scan** (`security-scan.yml`) | pull requests and pushes to `main`, **weekly** (Mondays 04:17 UTC), manual | CodeQL (Python, JavaScript/TypeScript, workflow files; `security-extended`), dependency review of new dependencies, `npm audit` + `npm audit signatures`, `pip-audit` over the hashed `uv.lock` export | [7.2](#72-adding-or-upgrading-a-dependency) |
 | **Dependency Pin Check** (`dependency-pin-check.yml`) | pull requests and pushes to `main`, manual | `uv lock --check`, then `.github/scripts/check_pins.py` | [6.3](#63-the-full-check-before-a-pull-request) |
 
@@ -461,7 +525,8 @@ reported without failing the build (run the script with `--strict` to turn warni
 
 ### Recommended repository settings
 
-- Protect `main` and require the jobs above (`Backend · pytest`, `Frontend · vitest, tsc, vite build`,
+- Protect `main` and require the jobs above (`Versions · pyproject.toml = package.json`, `Backend · pytest`,
+  `Frontend · vitest, tsc, vite build`,
   `Build & smoke-test the image (linux/amd64)`, `Build & smoke-test the image (linux/arm64)`,
   `Exact pins, image digests & lockfiles`, the CodeQL jobs and
   `npm audit` / `pip-audit`) before merging.
@@ -472,7 +537,7 @@ reported without failing the build (run the script with `--strict` to turn warni
 
 ---
 
-## 10. Troubleshooting
+## 11. Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|

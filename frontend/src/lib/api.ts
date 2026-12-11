@@ -239,6 +239,13 @@ export interface SetupStatus {
   database_engine: DatabaseEngine;
 }
 
+/** GET /api/version: what the server runs (the web UI's own version is `APP_VERSION`, lib/version.ts). */
+export interface VersionInfo {
+  version: string;
+  /** The commit the image was built from (RMT_GIT_SHA), "dev" for a source checkout. */
+  git_sha: string;
+}
+
 export interface SetupInput {
   username: string;
   password: string;
@@ -787,6 +794,7 @@ export const api = {
     list: (params: Record<string, string | number | boolean | undefined | null>) => request<RequestLogPage>(`/api/admin/logs${query(params)}`),
   },
   stats: () => request<Stats>("/api/admin/stats"),
+  version: () => request<VersionInfo>("/api/version"),
 };
 
 export function websocketUrl(path = "/api/ws/events"): string {
