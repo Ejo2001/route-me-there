@@ -877,13 +877,13 @@ host in `index.html`, `src/index.css` or `tailwind.config.js`.
 running it does not:
 
 ```bash
-# on a connected machine
-docker build -f deploy/Dockerfile -t rmt:latest .
-docker save rmt:latest | gzip > rmt-image.tar.gz
+# on a connected machine: the published image the Compose file names (or build it: deploy/README.md)
+docker pull --platform linux/amd64 ejo2001/route-me-there:1   # linux/arm64 for a Raspberry Pi
+docker save ejo2001/route-me-there:1 | gzip > rmt-image.tar.gz
 
 # copy rmt-image.tar.gz and the repository's deploy/ folder across, then on the isolated host
 docker load < rmt-image.tar.gz
-docker compose -f deploy/docker-compose.yml up -d --no-build
+docker compose -f deploy/docker-compose.yml up -d --pull never
 ```
 
 On an air-gapped Kubernetes cluster, push the image to the internal registry (pinned by digest) and replace the

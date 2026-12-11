@@ -1,5 +1,6 @@
-"""scripts/bump_version.py keeps every recorded copy of the version equal to backend/pyproject.toml, and
-scripts/changelog_section.py gives the release workflow its notes. Both run on temporary copies here."""
+"""scripts/bump_version.py keeps every recorded copy of the version equal to backend/pyproject.toml;
+scripts/changelog_section.py and scripts/release_tags.py give the release workflow its notes and Docker Hub tags.
+They run on temporary copies here."""
 from __future__ import annotations
 
 import importlib.util
@@ -25,6 +26,7 @@ def _script(name: str) -> ModuleType:
 
 bump_version = _script("bump_version")
 changelog_section = _script("changelog_section")
+release_tags = _script("release_tags")
 
 
 @pytest.fixture
@@ -157,3 +159,43 @@ def test_the_changelog_has_the_released_versions(tmp_path, capsys):
     missing = tmp_path / "CHANGELOG.md"
     missing.write_text(CHANGELOG, encoding="utf-8")
     assert changelog_section.main(["3.0.0", "--file", str(missing)]) == 1
+
+
+LS_REMOTE = [
+    "7557c8d114a6808f6fd71d8329dc388cfa5eb6e9\trefs/tags/v1.0.0",
+    "1111111111111111111111111111111111111111\trefs/tags/v1.1.0-rc.1",
+    "2222222222222222222222222222222222222222\trefs/tags/v1.1.0",
+    "3333333333333333333333333333333333333333\trefs/tags/not-a-version",
+]
+
+
+def test_a_final_release_moves_every_floating_tag():
+    assert release_tags.release_tags("1.1.0", LS_REMOTE) == ["1.1.0", "1.1", "1", "latest"]
+    assert release_tags.release_tags("1.1.1", LS_REMOTE) == ["1.1.1", "1.1", "1", "latest"]
+    assert release_tags.release_tags("2.0.0", LS_REMOTE) == ["2.0.0", "2.0", "2", "latest"]
+    assert release_tags.release_tags("1.0.0", []) == ["1.0.0", "1.0", "1", "latest"]
+
+
+def test_a_prerelease_gets_only_its_exact_tag():
+    assert release_tags.release_tags("1.2.0-rc.1", LS_REMOTE) == ["1.2.0-rc.1"]
+    assert release_tags.release_tags("2.0.0-beta.3", []) == ["2.0.0-beta.3"]
+
+
+def test_floating_tags_never_move_backwards():
+    # a patch for an older line after 1.1.0: `1` and `latest` stay where they are
+    assert release_tags.release_tags("1.0.5", LS_REMOTE) == ["1.0.5", "1.0"]
+    assert release_tags.release_tags("1.0.5", [*LS_REMOTE, "x\trefs/tags/v1.0.7"]) == ["1.0.5"]
+    # the newest 1.x after 2.0.0 keeps `1`, but `latest` stays on 2.x
+    assert release_tags.release_tags("1.2.0", [*LS_REMOTE, "x\trefs/tags/v2.0.0"]) == ["1.2.0", "1.2", "1"]
+    # pre-release tags never count as released
+    assert release_tags.release_tags("1.1.0", ["x\trefs/tags/v1.2.0-rc.1"]) == ["1.1.0", "1.1", "1", "latest"]
+
+
+def test_release_tags_cli(monkeypatch, capsys):
+    import io
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("\n".join(LS_REMOTE)))
+    assert release_tags.main(["1.1.1"]) == 0
+    assert capsys.readouterr().out.split() == ["1.1.1", "1.1", "1", "latest"]
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert release_tags.main(["1.1"]) == 2

@@ -140,7 +140,18 @@ port (`InferenceApp`) or in `/healthz`. The web UI's version is `package.json`'s
 `define` as `__APP_VERSION__` (`lib/version.ts` `APP_VERSION`, `versionLabel`): a label next to the Navbar logo and
 Settings → About, which also shows `/api/version` and warns when the two differ (a stale page after an upgrade).
 Policy (SemVer, no breaking changes within 1.x, forward-only migrations, no update checker): `docs/DEVELOPMENT.md` §9;
-release notes: `CHANGELOG.md` (Keep a Changelog, entries go under `[Unreleased]`).
+release notes: `CHANGELOG.md` (Keep a Changelog, entries go under `[Unreleased]`). **Releases** (`RELEASING.md`):
+a pushed `v*.*.*` tag runs `.github/workflows/release.yml`, which has **no `uses:` at all** (plain `git` checkout,
+the runner's `docker buildx` / `gh`; images it pulls are `*_IMAGE` env values pinned by digest, which
+`check_pins.py` enforces). The `verify` job checks `bump_version.py --check <tag>` and `changelog_section.py`,
+computes the Docker Hub tags with `scripts/release_tags.py` (exact version always; `MAJOR.MINOR`, `MAJOR`, `latest`
+only for a final release that is the newest it covers; pre-releases only the exact tag), and runs both suites in the
+base images `deploy/Dockerfile` pins. `publish` (the only job with `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`) boots an
+amd64 build before logging in, then pushes `docker.io/ejo2001/route-me-there` for amd64 + arm64 (QEMU) with
+provenance `mode=max` and an SBOM, and no BuildKit cache. `release` (`contents: write`, no checkout) runs
+`gh release create`. `deploy/docker-compose.yml` pulls `ejo2001/route-me-there:1`, the one tag-only image
+`check_pins.ALLOWED_UNPINNED_IMAGES` allows for that file; `deploy/DOCKERHUB.md` is the Docker Hub overview, updated
+by hand.
 
 ### Upstream transport
 `proxy_stream.start_upstream` picks: Anthropic/Gemini → `start_translated_upstream` with the matching `Translator`

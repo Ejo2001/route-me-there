@@ -97,7 +97,10 @@ def test_docker_compose_is_zero_config():
     text = (DEPLOY / "docker-compose.yml").read_text()
     compose = yaml.safe_load(text)
     svc = compose["services"]["rmt"]
-    assert svc["build"]["dockerfile"] == "deploy/Dockerfile" and svc["build"]["context"] == ".."
+    # The published image, following the 1.x line (check_pins.py allows exactly this tag here); building from source
+    # stays one uncomment away.
+    assert svc["image"] == "ejo2001/route-me-there:1" and "build" not in svc
+    assert "#   dockerfile: deploy/Dockerfile" in text and "#   context: .." in text
     env = svc["environment"]
     # No `${VAR:?error}` required variables anywhere: `docker compose up` must work with no .env file.
     assert ":?" not in text

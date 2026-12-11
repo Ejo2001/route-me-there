@@ -103,13 +103,14 @@ route-me-there/
 │   ├── package.json            exact dependency versions
 │   ├── package-lock.json       full locked tree with integrity hashes
 │   └── .npmrc                  save-exact=true
-├── deploy/                     Dockerfile, docker-compose.yml, k8s/ (Kustomize: base, standard, ha), healthcheck.py
+├── deploy/                     Dockerfile, docker-compose.yml, k8s/ (Kustomize: base, standard, ha), healthcheck.py, DOCKERHUB.md
 ├── docs/                       ARCHITECTURE.md, DEVELOPMENT.md, images/
 ├── .github/                    workflows/, scripts/check_pins.py, issue and pull request templates
-├── scripts/                    bump_version.py (one version everywhere), changelog_section.py (release notes)
+├── scripts/                    bump_version.py (one version everywhere), changelog_section.py, release_tags.py (releases)
 ├── .env.example                every environment variable, for source checkouts
 ├── AGENT.md                    code map and repository rules
 ├── CHANGELOG.md                what changed in each release (Keep a Changelog)
+├── RELEASING.md                how a version is tagged and published to Docker Hub
 └── SPEC.md                     the original product specification
 ```
 
@@ -294,7 +295,7 @@ How the suite works:
 | Real-time topology | `test_in_flight_snapshot.py`, `test_ws_handshake.py`, `test_hardware_telemetry.py` |
 | Wake-on-LAN, metrics | `test_wol_and_metrics.py` |
 | Deployment artefacts | `test_deploy_manifests.py` (Dockerfile digests, Compose, Kubernetes consistency), `test_static_ui.py` |
-| Versioning | `test_version.py` (`/api/version`, `--version`, API docs), `test_versioning_scripts.py` (bump and changelog scripts), `test_banner.py` |
+| Versioning and releases | `test_version.py` (`/api/version`, `--version`, API docs), `test_versioning_scripts.py` (bump, changelog and release-tag scripts), `test_banner.py`, `test_pin_check.py` (pin-check exceptions and `*_IMAGE` rule) |
 
 ### 6.2 Frontend: Vitest
 
@@ -488,12 +489,27 @@ environment variable of the same name. CI passes the commit; for a local build p
 
 The inference port and `/healthz` never report the version.
 
+### 9.4 Releases
+
+A release is a `vX.Y.Z` tag on `main`. Pushing it runs `release.yml`, which:
+
+1. checks that the tag matches every recorded version and that `CHANGELOG.md` has a section for it;
+2. runs both test suites;
+3. smoke-tests the image;
+4. pushes `linux/amd64` + `linux/arm64` to Docker Hub as `ejo2001/route-me-there`, with provenance and an SBOM;
+5. creates the GitHub Release.
+
+The steps, the tag scheme and the one-time setup (Docker Hub token, repository secrets, tag ruleset) are in
+[RELEASING.md](../RELEASING.md). Changes waiting for the next release go under `## [Unreleased]` in
+[CHANGELOG.md](../CHANGELOG.md), added in the same pull request as the change.
+
 ---
 
 ## 10. Continuous integration
 
-Four GitHub Actions workflows live in `.github/workflows/`. All of them run on pull requests to `main`; every action
-is pinned to a full commit SHA, and jobs run with read-only repository permissions unless they need more.
+Five GitHub Actions workflows live in `.github/workflows/`. Four run on pull requests to `main`; the fifth, **Release**,
+runs only for pushed version tags. Every action is pinned to a full commit SHA, and jobs run with read-only repository
+permissions unless they need more.
 
 | Workflow | Triggers | Jobs | Run it locally |
 |---|---|---|---|
@@ -501,6 +517,7 @@ is pinned to a full commit SHA, and jobs run with read-only repository permissio
 | **Docker Build** (`docker-build.yml`) | pull requests and pushes to `main`, manual | builds `deploy/Dockerfile` for linux/amd64 and linux/arm64 (arm64 under QEMU; BuildKit cache per architecture), checks each image's platform and that it runs as non-root, boots it and probes both listeners, including the dual-port 404s, and that its log names the version and commit | [7.3](#73-building-and-running-the-docker-image) |
 | **Security Scan** (`security-scan.yml`) | pull requests and pushes to `main`, **weekly** (Mondays 04:17 UTC), manual | CodeQL (Python, JavaScript/TypeScript, workflow files; `security-extended`), dependency review of new dependencies, `npm audit` + `npm audit signatures`, `pip-audit` over the hashed `uv.lock` export | [7.2](#72-adding-or-upgrading-a-dependency) |
 | **Dependency Pin Check** (`dependency-pin-check.yml`) | pull requests and pushes to `main`, manual | `uv lock --check`, then `.github/scripts/check_pins.py` | [6.3](#63-the-full-check-before-a-pull-request) |
+| **Release** (`release.yml`) | pushed `v*.*.*` tags only, never pull requests | the tag equals every recorded version and has a CHANGELOG section; both test suites in the Dockerfile's pinned base images; an amd64 smoke test; a `linux/amd64` + `linux/arm64` push to Docker Hub with OCI labels, provenance and an SBOM; the GitHub Release. No third-party actions: plain `git`, `docker buildx`, `gh` and digest-pinned images | [RELEASING.md](../RELEASING.md) |
 
 ### The dependency pin check
 
@@ -511,7 +528,7 @@ is pinned to a full commit SHA, and jobs run with read-only repository permissio
 | Python (`pyproject.toml`) | any requirement that is not `name==version` (ranges, `~=`, wildcards such as `==1.*`, no version, URLs); a missing `uv.lock` |
 | npm (`package.json`) | `^`, `~`, `*`, `x`, ranges, dist-tags (`latest`), Git or URL specifiers; a missing lockfile; a lockfile whose declared dependencies differ from `package.json`; lockfile entries resolved from anywhere but `https://registry.npmjs.org` or without an integrity hash; `.npmrc` without `save-exact=true` |
 | Docker | `# syntax=`, `FROM`, `COPY --from` and `RUN --mount from=` images without `@sha256:`; remote `ADD` without `--checksum`; Compose services that pull an image by tag; Kubernetes container images and kustomize image overrides without a digest |
-| GitHub Actions | any `uses:` that is not a full 40-character commit SHA; job and service containers without a digest |
+| GitHub Actions | any `uses:` that is not a full 40-character commit SHA; job and service containers without a digest; `env:` values named `*_IMAGE` (images that `run:` steps pull, such as `release.yml`'s BuildKit and SBOM scanner images) without a digest |
 
 Findings appear as annotations on the pull request diff and as a table in the run summary. Some findings are
 reported without failing the build (run the script with `--strict` to turn warnings into failures):
@@ -522,6 +539,10 @@ reported without failing the build (run the script with `--strict` to turn warni
 - **Notice:** `deploy/k8s/standard/deployment.yaml` and `deploy/k8s/ha/deployment.yaml` use the placeholder `ghcr.io/example/rmt:1.0.0`. It is on the script's
   explicit allowlist (`ALLOWED_UNPINNED_IMAGES`) because it has to be replaced by your own image anyway; deploy that
   image by digest.
+- **Notice:** `deploy/docker-compose.yml` uses RMT's own published image by tag, `ejo2001/route-me-there:1`. This
+  one file and this one tag are allowlisted on purpose: the Compose file follows the 1.x line, so
+  `docker compose pull` brings users every 1.x patch (no breaking changes within 1.x), which a digest would
+  freeze. Any other file, image or tag still fails.
 
 ### Recommended repository settings
 

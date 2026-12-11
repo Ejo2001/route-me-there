@@ -14,7 +14,8 @@ RMT pins everything it pulls, so a build today and a build next month install th
            digest, a remote ADD carries --checksum. Compose services that do not build their own image, Kubernetes
            manifests and kustomize image overrides reference images by digest.
 * Actions  every `uses:` in .github/workflows and .github/actions is a full 40-character commit SHA; job and
-           service containers carry a digest.
+           service containers carry a digest, and so does every `env:` value whose name ends in _IMAGE (images that
+           `run:` steps pull, such as release.yml's BuildKit image).
 
 Run it from the repository root (PyYAML comes from the backend's locked dev group):
 
@@ -57,6 +58,12 @@ PLACEHOLDER_IMAGE_REASON = (
 ALLOWED_UNPINNED_IMAGES: dict[tuple[str, str], str] = {
     ("deploy/k8s/standard/deployment.yaml", "ghcr.io/example/rmt:1.0.0"): PLACEHOLDER_IMAGE_REASON,
     ("deploy/k8s/ha/deployment.yaml", "ghcr.io/example/rmt:1.0.0"): PLACEHOLDER_IMAGE_REASON,
+    # The user-facing Compose file follows the 1.x line on purpose: `docker compose pull` brings every 1.x patch and
+    # minor release (no breaking changes within 1.x), which a digest would freeze. Only this file and this tag.
+    ("deploy/docker-compose.yml", "ejo2001/route-me-there:1"): (
+        "RMT's own published image, tracking the 1.x line on purpose so users get its patches with `docker compose pull`; "
+        "pin it as ejo2001/route-me-there:<version>@sha256:<digest> to freeze a deployment"
+    ),
 }
 
 
@@ -430,14 +437,23 @@ def check_container(report: Report, path: str, node: yaml.Node | None, what: str
         check_image(report, path, line_of(image), image.value, what)
 
 
+def check_image_env(report: Report, path: str, env: yaml.Node | None, where: str) -> None:
+    """`env:` values named *_IMAGE are images a `run:` step pulls (docker run, buildx --driver-opt image=...)."""
+    for key, value in env.value if isinstance(env, yaml.MappingNode) else []:
+        if isinstance(key, yaml.ScalarNode) and key.value.endswith("_IMAGE") and isinstance(value, yaml.ScalarNode):
+            check_image(report, path, line_of(value), value.value, f"{where} env {key.value}")
+
+
 def check_workflow(report: Report, root: Path, path: Path) -> None:
     rel = path.relative_to(root).as_posix()
     for doc in yaml_documents(path.read_text(encoding="utf-8")):
+        check_image_env(report, rel, mget(doc, "env"), "workflow")
         jobs = mget(doc, "jobs")
         for key, job in jobs.value if isinstance(jobs, yaml.MappingNode) else []:
             if (uses := mget(job, "uses")) is not None:
                 check_uses(report, rel, uses)  # a reusable workflow
             check_container(report, rel, mget(job, "container"), f"job '{key.value}' container")
+            check_image_env(report, rel, mget(job, "env"), f"job '{key.value}'")
             services = mget(job, "services")
             for name, service in services.value if isinstance(services, yaml.MappingNode) else []:
                 check_container(report, rel, service, f"job '{key.value}' service '{name.value}'")
@@ -445,6 +461,7 @@ def check_workflow(report: Report, root: Path, path: Path) -> None:
             for step in steps.value if isinstance(steps, yaml.SequenceNode) else []:
                 if (uses := mget(step, "uses")) is not None:
                     check_uses(report, rel, uses)
+                check_image_env(report, rel, mget(step, "env"), f"job '{key.value}' step")
         runs = mget(doc, "runs")  # a composite or container action (.github/actions/*/action.yml)
         steps = mget(runs, "steps")
         for step in steps.value if isinstance(steps, yaml.SequenceNode) else []:

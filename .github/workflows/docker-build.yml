@@ -2,7 +2,7 @@
 # keeps its dual-port contract.
 #
 # Nothing is pushed anywhere: the image is loaded into the runner's Docker daemon, started with TLS off and probed
-# over plain HTTP. A disabled Docker Hub publish job waits at the bottom of this file.
+# over plain HTTP. Publishing to Docker Hub is release.yml's job, for version tags only (RELEASING.md).
 name: Docker Build
 
 on:
@@ -10,7 +10,6 @@ on:
     branches: [main]
   push:
     branches: [main] # fills the BuildKit layer cache that pull requests read from
-    # tags: ["v*.*.*"] # uncomment together with the publish job below
   workflow_dispatch:
 
 permissions:
@@ -130,76 +129,3 @@ jobs:
 
       - name: Image size
         run: docker image ls "$IMAGE"
-
-  # ------------------------------------------------------------------------------------------------------------------
-  # Publish to Docker Hub: a disabled placeholder. To turn it on:
-  #   1. Create a Docker Hub access token with Read & Write scope (Docker Hub → Account settings → Personal access
-  #      tokens).
-  #   2. Add the repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN and the repository variable
-  #      DOCKERHUB_REPOSITORY, e.g. yourname/route-me-there (Settings → Secrets and variables → Actions).
-  #   3. Uncomment `tags: ["v*.*.*"]` under `push:` at the top of this file.
-  #   4. Uncomment the job below. It runs only for pushed version tags, never for pull requests, so the token never
-  #      reaches code from a fork. Add `environment: release` to the job to require a manual approval as well.
-  #   5. Deploy what it pushed by digest (deploy/k8s/standard or ha, compose): <repository>:<tag>@sha256:<digest>, as printed in the
-  #      run summary. dependency-pin-check.yml rejects manifests that reference the image by tag only.
-  #
-  # publish:
-  #   name: Publish the multi-arch image to Docker Hub
-  #   needs: build
-  #   if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-  #   runs-on: ubuntu-24.04
-  #   timeout-minutes: 90
-  #   permissions:
-  #     contents: read
-  #   steps:
-  #     - name: Check out the repository
-  #       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-  #       with:
-  #         persist-credentials: false
-  #
-  #     - name: Set up QEMU (arm64 builds on an amd64 runner)
-  #       uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-  #       with:
-  #         image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-  #         platforms: arm64
-  #
-  #     - name: Set up Docker Buildx
-  #       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-  #
-  #     - name: Log in to Docker Hub
-  #       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-  #       with:
-  #         username: ${{ secrets.DOCKERHUB_USERNAME }}
-  #         password: ${{ secrets.DOCKERHUB_TOKEN }}
-  #
-  #     - name: Image tags and OCI labels
-  #       id: meta
-  #       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-  #       with:
-  #         images: docker.io/${{ vars.DOCKERHUB_REPOSITORY }}
-  #         tags: |
-  #           type=semver,pattern={{version}}
-  #           type=semver,pattern={{major}}.{{minor}}
-  #
-  #     - name: Build and push linux/amd64 + linux/arm64
-  #       id: push
-  #       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-  #       with:
-  #         context: .
-  #         file: deploy/Dockerfile
-  #         platforms: linux/amd64,linux/arm64
-  #         push: true
-  #         tags: ${{ steps.meta.outputs.tags }}
-  #         labels: ${{ steps.meta.outputs.labels }}
-  #         provenance: mode=max
-  #         sbom: true
-  #         cache-from: |
-  #           type=gha,scope=rmt-image-amd64
-  #           type=gha,scope=rmt-image-arm64
-  #
-  #     - name: Print the digest to deploy
-  #       env:
-  #         REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
-  #         DIGEST: ${{ steps.push.outputs.digest }}
-  #         VERSION: ${{ steps.meta.outputs.version }}
-  #       run: echo "Deploy as \`docker.io/$REPOSITORY:$VERSION@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"

@@ -20,11 +20,21 @@ the database, environment variables, ports or established UI features
 - `scripts/bump_version.py` sets the version in `backend/pyproject.toml`, `frontend/package.json` and both lockfiles
   in one step and refuses anything that is not SemVer. CI fails when the copies differ.
 - This changelog and a documented versioning policy.
+- Published images on Docker Hub: `ejo2001/route-me-there`, multi-arch (`linux/amd64`, `linux/arm64`) with OCI
+  labels, an SBOM and build provenance. Tags: `1.1.0`, `1.1`, `1` and `latest`. Release candidates get only their
+  exact tag.
+- A release workflow that runs when a version tag is pushed. It checks the tag against the recorded versions, runs
+  both test suites, smoke-tests the image, pushes it and creates the GitHub Release from this changelog. It uses no
+  third-party actions. See `RELEASING.md`.
 
 ### Changed
 
 - `backend/pyproject.toml` is the single source of the version. The backend reads it from the installed package
   and the web UI from `frontend/package.json`, which the bump script keeps equal to it.
+- `deploy/docker-compose.yml` pulls the published image `ejo2001/route-me-there:1` instead of building one, so
+  `docker compose pull` brings every 1.x update. The `rmt_data` volume and container name are unchanged. To keep
+  building from source, uncomment the `build:` block.
+- The README quickstart starts from Docker Hub (`docker run` or Compose). Building from source is the alternative.
 
 ## [1.0.0] - 2026-11-27
 
