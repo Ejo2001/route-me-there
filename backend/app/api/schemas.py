@@ -344,6 +344,9 @@ DEFAULT_HEALTH_PATHS: dict[ProviderType, str] = {
     ProviderType.OPENAI: "/v1/models",
     ProviderType.ANTHROPIC: "/v1/models",
     ProviderType.GEMINI: "/v1/models",
+    ProviderType.PIPER: "/health",
+    ProviderType.VOICEBOX: "/health",
+    ProviderType.WHISPERCPP: "/health",
 }
 
 

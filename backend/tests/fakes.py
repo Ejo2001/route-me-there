@@ -71,6 +71,10 @@ def ollama_ndjson(text_parts: tuple[str, ...] = ("Hel", "lo")) -> list[bytes]:
     return out
 
 
+# Media personalities: "media" (OpenAI-shaped), "piper", "voicebox" (OpenAI routes + native API; put the OpenAI paths
+# in `missing_paths` for an older build) and "whispercpp".
+MEDIA_KINDS = ("media", "piper", "voicebox", "whispercpp")
+WAV_CHUNKS = [b"RIFF\x24\x08\x00\x00WAVEfmt ", b"\x10\x00" * 256, b"data" + b"\x01\x02" * 256]
 AUDIO_CHUNKS = [b"ID3\x04\x00", b"\xff\xfb" * 512, b"\x00\x01" * 512, b"TAIL"]
 
 
@@ -114,6 +118,7 @@ class FakeBackend:
     # kind="media": the models / voices it lists and the paths it does not have (404), e.g. an older build
     media_models: list[str] = field(default_factory=lambda: ["whisper-1", "tts-1"])
     missing_paths: set[str] = field(default_factory=set)
+    busy: bool = False  # voicebox: its native /transcribe answers 202 while its model downloads
 
     requests: list[dict[str, Any]] = field(default_factory=list)
     health_probes: int = 0
@@ -189,7 +194,7 @@ class FakeTransport(httpx.AsyncBaseTransport):
         if fb is None or fb.fail_connect:
             raise httpx.ConnectError("connection refused", request=request)
         path = request.url.path
-        if fb.kind == "media":
+        if fb.kind in MEDIA_KINDS:
             return await self._handle_media(fb, request, path)
         if request.method == "GET":
             if fb.health_delay:
@@ -298,10 +303,14 @@ class FakeTransport(httpx.AsyncBaseTransport):
         if request.method == "GET":
             if fb.health_delay:
                 await asyncio.sleep(fb.health_delay)
-            if path.endswith("/v1/models") or path.endswith("/health"):
+            if path in fb.missing_paths:
+                return httpx.Response(404, json={"detail": "Not Found"}, request=request)
+            if path.endswith("/health") or (path.endswith("/v1/models") and fb.kind in ("media", "voicebox")):
                 status = fb.next_health_status()
-                body = {"object": "list", "data": [{"id": m, "owned_by": "fake"} for m in fb.media_models]} if path.endswith("/models") else {"status": "ok"}
-                return httpx.Response(status, json=body if status < 400 else {"error": "unhealthy"}, request=request)
+                body = {"object": "list", "data": [{"id": m, "owned_by": "fake"} for m in fb.media_models]} if path.endswith("/models") else {"status": "healthy" if fb.kind == "piper" else "ok"}
+                return httpx.Response(status, json=body if status < 400 else {"status": "loading model"}, request=request)
+            if path == "/voices" and fb.kind == "piper":
+                return httpx.Response(200, json={voice: {"audio": {"sample_rate": 22050}} for voice in fb.media_models}, request=request)
             return await self._media_get(fb, request, path)
         raw = await request.aread()
         content_type = request.headers.get("content-type", "")
@@ -321,6 +330,8 @@ class FakeTransport(httpx.AsyncBaseTransport):
         fields = body.get("fields", body) if isinstance(body, dict) else {}
         if fb.json_body is not None:
             return httpx.Response(200, json=fb.json_body, request=request)
+        if fb.kind != "media":
+            return self._native_media(fb, request, path, body, fields)
         if path.endswith(("/audio/transcriptions", "/audio/translations")):
             if fields.get("response_format") == "text":
                 return httpx.Response(200, text=f"heard by {fb.host}", headers={"content-type": "text/plain; charset=utf-8"}, request=request)
@@ -329,6 +340,29 @@ class FakeTransport(httpx.AsyncBaseTransport):
             kind = {"wav": "audio/wav", "flac": "audio/flac", "pcm": "audio/pcm", "opus": "audio/ogg"}.get(fields.get("response_format"), "audio/mpeg")
             fb.chunks = fb.chunks if fb.chunks is not None else list(AUDIO_CHUNKS)
             return httpx.Response(200, headers={"content-type": kind}, stream=FakeStream(fb), request=request)
+        return httpx.Response(404, json={"detail": "Not Found"}, request=request)
+
+    def _native_media(self, fb: FakeBackend, request: httpx.Request, path: str, body: Any, fields: dict[str, Any]) -> httpx.Response:
+        """Piper, whisper.cpp and Voicebox as their servers answer (see app/services/media_adapters.py)."""
+        def wav() -> httpx.Response:
+            fb.chunks = fb.chunks if fb.chunks is not None else list(WAV_CHUNKS)
+            return httpx.Response(200, headers={"content-type": "audio/wav"}, stream=FakeStream(fb), request=request)
+
+        if fb.kind == "piper" and path == "/synthesize":
+            return wav()
+        if fb.kind == "whispercpp" and path == "/inference":
+            if fields.get("response_format") == "text":
+                return httpx.Response(200, text="heard by whisper.cpp\n", headers={"content-type": "text/plain; charset=utf-8"}, request=request)
+            return httpx.Response(200, json={"text": f"heard by {fb.host}"}, request=request)
+        if fb.kind == "voicebox":
+            if path in ("/v1/audio/speech", "/generate/stream"):
+                return wav()
+            if path == "/v1/audio/transcriptions":
+                return httpx.Response(200, json={"text": f"heard by {fb.host}"}, request=request)
+            if path == "/transcribe":
+                if fb.busy:
+                    return httpx.Response(202, json={"detail": {"message": "model is downloading"}}, request=request)
+                return httpx.Response(200, json={"text": f"heard by {fb.host}", "duration": 1.5, "language": "en"}, request=request)
         return httpx.Response(404, json={"detail": "Not Found"}, request=request)
 
     async def _media_get(self, fb: FakeBackend, request: httpx.Request, path: str) -> httpx.Response:

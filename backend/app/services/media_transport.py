@@ -111,6 +111,9 @@ async def _start(
         raise UpstreamError(f"{backend.name}: connection failed ({exc.__class__.__name__}: {exc})", 502) from exc
     if response.status_code >= 400:
         await _raise_for_status(backend, response)
+    if response.status_code in call.busy_statuses:
+        await response.aclose()
+        raise UpstreamError(f"{backend.name}: not ready yet (HTTP {response.status_code})", 503)
     if on_connect is not None:
         on_connect()
     if call.response == "json":

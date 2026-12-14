@@ -36,6 +36,10 @@ class ProviderType(str, enum.Enum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     GEMINI = "gemini"
+    # Media servers (stored like every value above: a VARCHAR(32), no database change needed).
+    PIPER = "piper"  # OHF-Voice/piper1-gpl HTTP server: text to speech
+    VOICEBOX = "voicebox"  # jamiepine/voicebox: text to speech and speech to text
+    WHISPERCPP = "whispercpp"  # whisper.cpp server: speech to text
 
 
 class BackendStatus(str, enum.Enum):
@@ -73,8 +77,16 @@ DEFAULT_CAPABILITIES = ("chat", "completions", "embeddings")
 PROVIDER_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {
     ProviderType.ANTHROPIC: DEFAULT_CAPABILITIES,
     ProviderType.GEMINI: DEFAULT_CAPABILITIES,
+    ProviderType.PIPER: ("tts",),
+    ProviderType.VOICEBOX: ("stt", "tts"),
+    ProviderType.WHISPERCPP: ("stt",),
 }
-PROVIDER_DEFAULT_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {}
+# A media server is sent what it serves; every other provider defaults to the text endpoints.
+PROVIDER_DEFAULT_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {
+    ProviderType.PIPER: ("tts",),
+    ProviderType.VOICEBOX: ("stt", "tts"),
+    ProviderType.WHISPERCPP: ("stt",),
+}
 
 
 def provider_capabilities(provider: ProviderType) -> tuple[str, ...]:
