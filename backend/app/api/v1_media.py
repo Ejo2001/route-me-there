@@ -1,4 +1,5 @@
-"""OpenAI-compatible media endpoints: /v1/audio/transcriptions, /v1/audio/translations and /v1/audio/speech.
+"""OpenAI-compatible media endpoints: /v1/audio/transcriptions, /v1/audio/translations, /v1/audio/speech,
+/v1/images/generations and /v1/images/edits.
 
 They share everything with chat: `authenticate_api_key` (keys, expiry, max uses, rpm / rpd and the user's quotas),
 the model ACL, `RouterEngine.handle` (rules, fallbacks, groups, WoL, the gateway queue, capabilities) and the client
@@ -57,6 +58,12 @@ def _check_speech(payload: dict[str, Any]) -> None:
         return
     if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(speed) or not MIN_SPEED <= speed <= MAX_SPEED:
         raise _invalid(f"'speed' must be a number from {MIN_SPEED:g} to {MAX_SPEED:g}.", "invalid_speed")
+
+
+def _check_prompt(payload: dict[str, Any]) -> None:
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise _invalid("The 'prompt' field (what to draw) is required.")
 
 
 def _wants_stream(payload: dict[str, Any]) -> bool:
@@ -152,3 +159,13 @@ async def audio_translations(request: Request, identity: ClientIdentity = Depend
 @router.post("/audio/speech")
 async def audio_speech(request: Request, identity: ClientIdentity = Depends(authenticate_api_key)):
     return await proxy_media(request, identity, "audio.speech", check=_check_speech)
+
+
+@router.post("/images/generations")
+async def images_generations(request: Request, identity: ClientIdentity = Depends(authenticate_api_key)):
+    return await proxy_media(request, identity, "images.generations", check=_check_prompt)
+
+
+@router.post("/images/edits")
+async def images_edits(request: Request, identity: ClientIdentity = Depends(authenticate_api_key)):
+    return await proxy_media(request, identity, "images.edits", check=_check_prompt)

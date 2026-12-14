@@ -75,6 +75,7 @@ def ollama_ndjson(text_parts: tuple[str, ...] = ("Hel", "lo")) -> list[bytes]:
 # in `missing_paths` for an older build) and "whispercpp".
 MEDIA_KINDS = ("media", "piper", "voicebox", "whispercpp")
 WAV_CHUNKS = [b"RIFF\x24\x08\x00\x00WAVEfmt ", b"\x10\x00" * 256, b"data" + b"\x01\x02" * 256]
+IMAGE_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
 AUDIO_CHUNKS = [b"ID3\x04\x00", b"\xff\xfb" * 512, b"\x00\x01" * 512, b"TAIL"]
 
 
@@ -340,6 +341,10 @@ class FakeTransport(httpx.AsyncBaseTransport):
             kind = {"wav": "audio/wav", "flac": "audio/flac", "pcm": "audio/pcm", "opus": "audio/ogg"}.get(fields.get("response_format"), "audio/mpeg")
             fb.chunks = fb.chunks if fb.chunks is not None else list(AUDIO_CHUNKS)
             return httpx.Response(200, headers={"content-type": kind}, stream=FakeStream(fb), request=request)
+        if path.endswith(("/images/generations", "/images/edits")):
+            count = int(fields.get("n") or 1)
+            item = {"b64_json": IMAGE_B64} if fields.get("response_format") == "b64_json" else {"url": f"http://{fb.host}:8000/files/image.png"}
+            return httpx.Response(200, json={"created": 1765700000, "data": [dict(item) for _ in range(count)], "model": fields.get("model")}, request=request)
         return httpx.Response(404, json={"detail": "Not Found"}, request=request)
 
     def _native_media(self, fb: FakeBackend, request: httpx.Request, path: str, body: Any, fields: dict[str, Any]) -> httpx.Response:
