@@ -528,7 +528,7 @@ permissions unless they need more.
 | Python (`pyproject.toml`) | any requirement that is not `name==version` (ranges, `~=`, wildcards such as `==1.*`, no version, URLs); a missing `uv.lock` |
 | npm (`package.json`) | `^`, `~`, `*`, `x`, ranges, dist-tags (`latest`), Git or URL specifiers; a missing lockfile; a lockfile whose declared dependencies differ from `package.json`; lockfile entries resolved from anywhere but `https://registry.npmjs.org` or without an integrity hash; `.npmrc` without `save-exact=true` |
 | Docker | `# syntax=`, `FROM`, `COPY --from` and `RUN --mount from=` images without `@sha256:`; remote `ADD` without `--checksum`; Compose services that pull an image by tag; Kubernetes container images and kustomize image overrides without a digest |
-| GitHub Actions | any `uses:` that is not a full 40-character commit SHA; job and service containers without a digest; `env:` values named `*_IMAGE` (images that `run:` steps pull, such as `release.yml`'s BuildKit and SBOM scanner images) without a digest |
+| GitHub Actions | any `uses:` that is not a full 40-character commit SHA; job and service containers without a digest; `env:` values named `*_IMAGE` (images that `run:` steps or action inputs pull, such as the BuildKit image `docker-build.yml` and `release.yml` build with, and `release.yml`'s SBOM scanner) without a digest |
 
 Findings appear as annotations on the pull request diff and as a table in the run summary. Some findings are
 reported without failing the build (run the script with `--strict` to turn warnings into failures):

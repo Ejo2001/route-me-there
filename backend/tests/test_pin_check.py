@@ -1,5 +1,5 @@
 """.github/scripts/check_pins.py: the Compose exception for RMT's own image is exactly one file and one tag, and images
-that workflow `run:` steps pull (`*_IMAGE` env values) must carry a digest."""
+that workflow steps pull (`*_IMAGE` env values) must carry a digest."""
 from __future__ import annotations
 
 import importlib.util

@@ -15,7 +15,7 @@ RMT pins everything it pulls, so a build today and a build next month install th
            manifests and kustomize image overrides reference images by digest.
 * Actions  every `uses:` in .github/workflows and .github/actions is a full 40-character commit SHA; job and
            service containers carry a digest, and so does every `env:` value whose name ends in _IMAGE (images that
-           `run:` steps pull, such as release.yml's BuildKit image).
+           `run:` steps or action inputs pull, such as the BuildKit image both docker workflows build with).
 
 Run it from the repository root (PyYAML comes from the backend's locked dev group):
 
@@ -438,7 +438,8 @@ def check_container(report: Report, path: str, node: yaml.Node | None, what: str
 
 
 def check_image_env(report: Report, path: str, env: yaml.Node | None, where: str) -> None:
-    """`env:` values named *_IMAGE are images a `run:` step pulls (docker run, buildx --driver-opt image=...)."""
+    """`env:` values named *_IMAGE are images a `run:` step or an action input pulls (docker run, buildx
+    --driver-opt image=..., setup-buildx-action's driver-opts)."""
     for key, value in env.value if isinstance(env, yaml.MappingNode) else []:
         if isinstance(key, yaml.ScalarNode) and key.value.endswith("_IMAGE") and isinstance(value, yaml.ScalarNode):
             check_image(report, path, line_of(value), value.value, f"{where} env {key.value}")
