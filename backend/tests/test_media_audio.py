@@ -589,3 +589,11 @@ async def test_media_time_to_first_byte_stays_out_of_the_ttft_histogram(app, cli
     assert observed("kokoro") == 0
     chat = await client.post("/v1/chat/completions", json={"model": "model-a", "messages": [{"role": "user", "content": "hi"}]}, headers=auth_header(key["raw_key"]))
     assert chat.status_code == 200 and observed("llm") == 1  # chat still observes it
+
+
+async def test_passed_through_media_bodies_are_never_sniffed(client, make_backend, make_api_key, fake_transport, auth_header):
+    """A media answer carries the server's own Content-Type: browsers must take it as declared, never guess."""
+    srv, fake = await _media(make_backend, fake_transport, "kokoro")
+    key = await make_api_key()
+    for resp in (await _speak(client, key, auth_header), await _transcribe(client, key, auth_header, response_format="text")):
+        assert resp.status_code == 200 and resp.headers["x-content-type-options"] == "nosniff"

@@ -40,6 +40,8 @@ router = APIRouter(prefix="/v1", tags=["openai-gateway"])
 
 # OpenAI's range for /v1/audio/speech `speed`; checked before any adapter sees it (Piper maps it to 1 / speed).
 MIN_SPEED, MAX_SPEED = 0.25, 4.0
+# On every body passed through from a media server, which carries that server's own Content-Type.
+NOSNIFF = {"X-Content-Type-Options": "nosniff"}
 
 
 class MediaRequestError(Exception):
@@ -124,8 +126,9 @@ def media_response(routed: RoutedResponse | Response) -> Response:
         return routed
     headers = dict(routed.headers)
     if routed.body_iter is not None:
-        # The upstream's own Content-Type, untouched (a media_type would get a charset appended to text types).
-        headers.update({"content-type": routed.media_type, "Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        # The upstream's own Content-Type, untouched (a media_type would get a charset appended to text types), and
+        # taken as declared: a browser never sniffs a server's bytes into something else (HTML, script).
+        headers.update({"content-type": routed.media_type, "Cache-Control": "no-cache", "X-Accel-Buffering": "no", **NOSNIFF})
         return TrackedStreamingResponse(routed.body_iter, status_code=routed.status_code, headers=headers)
     return JSONResponse(content=routed.json_body, status_code=routed.status_code, headers=headers)
 
@@ -300,7 +303,7 @@ async def get_video_content(video_id: str, request: Request, identity: ClientIde
     job, backend, response = await _open(request, identity, video_id, content=True)
     if job is None:
         return response
-    headers = {**_job_headers(job, backend), "content-type": response.headers.get("content-type", "application/octet-stream"), "Cache-Control": "no-cache"}
+    headers = {**_job_headers(job, backend), "content-type": response.headers.get("content-type", "application/octet-stream"), "Cache-Control": "no-cache", **NOSNIFF}
     if "content-disposition" in response.headers:
         headers["Content-Disposition"] = response.headers["content-disposition"]
     return TrackedStreamingResponse(_UpstreamBody(response), status_code=response.status_code, headers=headers)

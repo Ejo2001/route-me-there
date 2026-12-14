@@ -70,6 +70,7 @@ async def test_a_job_gets_rmts_own_id_and_every_read_goes_to_its_server(app, cli
     assert polled.headers["x-rmt-routed-backend"] == ("alpha" if owner is fa else "beta")
     content = await client.get(f"/v1/videos/{job['id']}/content", headers=_bearer(key))
     assert content.status_code == 200 and content.content == VIDEO and content.headers["content-type"] == "video/mp4"
+    assert content.headers["x-content-type-options"] == "nosniff"  # the server's Content-Type, never sniffed
     thumb = await client.get(f"/v1/videos/{job['id']}/content?variant=thumbnail&secret=no", headers=_bearer(key))
     assert thumb.headers["content-type"] == "image/webp"
     reads = [r for r in owner.requests if r.get("method") == "GET"]

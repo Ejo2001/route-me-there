@@ -469,8 +469,8 @@ switch measures time to the first byte of the answer.
 - JSON media bodies (speech, image generation, a JSON video job) are parsed in memory, so they have their own cap,
   `MAX_JSON_BODY_KB` (default 1024), checked like the upload cap (`413 body_too_large`). A body that does not parse,
   nested too deep included, is a `400 invalid_json`.
-- The answer streams back with the upstream status and `Content-Type`; nothing is buffered, parsed or rewritten (no
-  model emulation for media). `X-RMT-*` headers are sent as for chat. Video job objects are the exception: they are
+- The answer streams back with the upstream status and `Content-Type`, with `X-Content-Type-Options: nosniff` so a
+  browser takes that type as declared; nothing is buffered, parsed or rewritten (no model emulation for media). `X-RMT-*` headers are sent as for chat. Video job objects are the exception: they are
   read whole so RMT can hand out its own job id.
 - A `MediaAdapter` per provider type builds each attempt. The default passes OpenAI-shaped requests through, which
   covers Speaches, faster-whisper-server, openedai-speech, Kokoro-FastAPI, LocalAI and OpenAI (`openai_compat` /
