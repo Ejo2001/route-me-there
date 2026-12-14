@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 from starlette.requests import Request
 
+from app.api import v1_media
 from app.api.v1_media import route_media
 from app.api.v1_proxy import ClientIdentity
 from app.db.models import GatewaySettings, RequestLog
@@ -553,3 +554,20 @@ async def test_an_upload_that_cannot_be_re_sent_is_a_400_with_its_event_and_log_
     [log] = await _logs(app)
     assert (log.endpoint, log.status_code, log.public_model_name) == ("audio.transcriptions", 400, "whisper--XyZ")
     assert app.state.router_engine.load.active(srv["id"]) == 0 and not len(app.state.router_engine.in_flight)
+
+
+async def test_a_refused_model_closes_the_spooled_upload(client, make_backend, make_api_key, fake_transport, auth_header, monkeypatch):
+    """Every way out of route_media closes the spool: a 403 for the model as much as a routed or abandoned request."""
+    srv, fake = await _media(make_backend, fake_transport, "speaches")
+    narrow = await make_api_key("narrow", allowed_models=["tts-1"])
+    spooled = []
+    original = v1_media.spool_upload
+
+    async def spy(request, max_bytes):
+        spooled.append(await original(request, max_bytes))
+        return spooled[-1]
+
+    monkeypatch.setattr(v1_media, "spool_upload", spy)
+    resp = await _transcribe(client, narrow, auth_header, model="whisper-1")
+    assert resp.status_code == 403 and resp.json()["error"]["code"] == "model_not_permitted"
+    assert len(spooled) == 1 and spooled[0]._spool.closed and fake.requests == []

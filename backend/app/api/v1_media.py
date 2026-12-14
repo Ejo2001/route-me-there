@@ -90,25 +90,25 @@ def _wants_stream(payload: dict[str, Any]) -> bool:
 async def route_media(
     request: Request, identity: ClientIdentity, endpoint: str, payload: dict[str, Any], upload: MultipartUpload | None,
 ) -> RoutedResponse | Response:
-    """Authorise the model and route one media request. The upload is closed once routing is over: by then every
-    attempt has sent its body."""
-    model = payload.get("model")
-    if isinstance(model, str) and model.strip() and not identity.model_allowed(model.strip()):
-        return openai_error(403, f"The model '{model.strip()}' is not permitted for this API key. Contact admin to request access.", "model_not_permitted", "permission_error")
-    proxy_request = ProxyRequest(
-        endpoint=endpoint,
-        payload=payload,
-        stream=_wants_stream(payload),
-        api_key_id=identity.api_key_id,
-        request_id=uuid.uuid4().hex,
-        api_key_name=identity.api_key_name,
-        user_id=identity.user_id,
-        username=identity.username,
-        allowed_backend_ids=identity.allowed_backend_ids,
-        client_ip=identity.client_ip,
-        upload=upload,
-    )
+    """Authorise the model and route one media request. The upload is closed however this ends (refused, routed,
+    abandoned): once routing is over every attempt has sent its body."""
     try:
+        model = payload.get("model")
+        if isinstance(model, str) and model.strip() and not identity.model_allowed(model.strip()):
+            return openai_error(403, f"The model '{model.strip()}' is not permitted for this API key. Contact admin to request access.", "model_not_permitted", "permission_error")
+        proxy_request = ProxyRequest(
+            endpoint=endpoint,
+            payload=payload,
+            stream=_wants_stream(payload),
+            api_key_id=identity.api_key_id,
+            request_id=uuid.uuid4().hex,
+            api_key_name=identity.api_key_name,
+            user_id=identity.user_id,
+            username=identity.username,
+            allowed_backend_ids=identity.allowed_backend_ids,
+            client_ip=identity.client_ip,
+            upload=upload,
+        )
         routed = await _route_while_connected(request, proxy_request)
     finally:
         if upload is not None:
