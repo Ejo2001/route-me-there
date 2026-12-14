@@ -277,6 +277,10 @@ class ModelRoute(Base):
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # Visual builder workspace / group tab this rule belongs to (purely organisational; routing ignores it).
     workspace: Mapped[str] = mapped_column(String(64), default=DEFAULT_WORKSPACE, nullable=False)
+    # Advanced Settings of the primary / fallback target (services/target_settings.py, migration 0016): generation
+    # parameters, thinking level, extra body and encrypted custom headers. NULL = the request passes as the client sent it.
+    primary_params: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    fallback_params: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -311,6 +315,8 @@ class ModelRouteRaceTarget(Base):
     priority_weight: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     # Race step "Wake via WoL & wait": when no candidate is online, wake this one and hold the request for it.
     wake_if_sleeping: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Advanced Settings of this member (race, group or load balancer), like ModelRoute.primary_params. NULL = none.
+    params: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
     route: Mapped[ModelRoute] = relationship("ModelRoute", back_populates="race_targets")
     backend: Mapped[BackendServer] = relationship("BackendServer", lazy="selectin")
