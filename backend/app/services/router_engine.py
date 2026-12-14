@@ -51,13 +51,16 @@ from app.db.models import (
     RoutingMode,
 )
 from app.services.backend_load import BackendLoad
+from app.services.endpoints import TEXT_ENDPOINTS, capability_of, is_media, path_of
 from app.services.event_bus import InMemoryEventBus, make_event
 from app.services.in_flight import InFlightRequests
 from app.services.gateway_state import GatewayRuntime
 from app.services.health_worker import HealthWorker
+from app.services.media_transport import start_media_upstream
 from app.services.metrics import Metrics
+from app.services.multipart import UploadError
 from app.services.proxy_stream import SSE_DONE, UpstreamError, UpstreamStart, read_until, start_upstream
-from app.services.target_settings import resolve as resolve_settings
+from app.services.target_settings import FALLBACK_SLOT, PRIMARY_SLOT, member_slot, resolve as resolve_settings
 from app.services.translators import delta_chars, estimate_prompt_tokens, estimate_tokens, extract_delta_text, extract_response_text, request_content_summary, stream_usage
 from app.services.wol_service import WolService
 
@@ -70,6 +73,10 @@ CATCH_ALL = "*"
 RECHECK_AFTER_SECONDS = 5.0
 # Upper bound for stored prompt / completion text when chat logging is enabled.
 MAX_CONTENT_CHARS = 200_000
+# The endpoints whose text "Log chat prompts & responses" may store.
+CONTENT_ENDPOINTS = ("chat", "completions")
+# A client that left before its answer was read ("client closed request").
+CLIENT_GONE = 499
 # A requested model name must fit the request log: on PostgreSQL / MySQL a longer one makes the log row fail, and a
 # request without a log row counts against no rpd or token quota.
 MAX_MODEL_NAME_LENGTH = RequestLog.__table__.c.public_model_name.type.length
@@ -91,7 +98,8 @@ class RoutingError(Exception):
 
 @dataclass
 class ProxyRequest:
-    endpoint: str  # chat | completions | embeddings
+    endpoint: str  # an `endpoints.ENDPOINTS` name: chat | completions | embeddings | audio.speech | ...
+    # The JSON body, or for a multipart upload its text fields (`model`, `language`, ...).
     payload: dict[str, Any]
     stream: bool
     api_key_id: int | None = None
@@ -104,6 +112,8 @@ class ProxyRequest:
     client_ip: str | None = None
     # Visual builder test of an unsaved draft: follow this (detached) rule instead of looking one up.
     route_override: ModelRoute | None = None
+    # A media upload (multipart/form-data), spooled by the handler and re-sent from the spool on every attempt.
+    upload: Any = None
 
     @property
     def tags(self) -> dict[str, Any]:
@@ -154,6 +164,12 @@ def latency_sort_key(backend: BackendServer) -> tuple[int, float, int]:
     return (degraded, float(backend.last_latency_ms), backend.id)
 
 
+class MediaStreamAborted(Exception):
+    """A media answer cut off upstream after its headers went out. Raised in place of the transport error (already
+    logged as one warning) so the response ends without its last chunk and the client sees the file is incomplete;
+    `bootstrap.quiet_aborted_media_streams` keeps the ASGI server from logging it again as a traceback."""
+
+
 class TrackedBody:
     """A response body that knows whether it was ever iterated. `close()` (called by the HTTP layer once the
     response is over, however it ended) runs `on_abandon` for a body nobody read: an async generator that never
@@ -184,6 +200,12 @@ class RoutedResponse:
     media_type: str
     body_iter: AsyncIterator[bytes] | None = None
     json_body: dict[str, Any] | None = None
+    # A media job (video): the server that answered, the model it ran and the rule target that sent it there (rule
+    # id + slot), so the handler can send every later read of the job there with that target's current headers.
+    backend_id: int | None = None
+    upstream_model: str | None = None
+    route_id: int | None = None
+    target_slot: str | None = None
 
 
 class RouterEngine:
@@ -213,7 +235,8 @@ class RouterEngine:
         self.in_flight = InFlightRequests()
 
     def _event(self, ctx: "RequestContext", event_type: str, **payload: Any) -> dict[str, Any]:
-        return make_event(event_type, **payload, **ctx.request.tags)
+        # Every request event names its endpoint (chat, audio.speech, ...) next to who sent it.
+        return make_event(event_type, **{"endpoint": ctx.request.endpoint, **payload}, **ctx.request.tags)
 
     async def _publish(self, event: dict[str, Any]) -> None:
         """Every engine event goes through here: `in_flight` follows each request for late-joining topologies."""
@@ -228,19 +251,45 @@ class RouterEngine:
         model = model.strip()
         if len(model) > MAX_MODEL_NAME_LENGTH:
             raise RoutingError(400, f"The 'model' field may be at most {MAX_MODEL_NAME_LENGTH} characters.", "invalid_request", "invalid_request_error")
+        # Servers are only sent what they serve (`BackendServer.capabilities`). Servers without stored capabilities serve
+        # chat / completions / embeddings, so for those endpoints every filter below keeps every server.
+        capability = capability_of(request.endpoint)
         if request.route_override is not None:
             route = request.route_override
             if request.allowed_backend_ids is not None:
                 _restrict_route(route, request.allowed_backend_ids)
         else:
             route = await self._load_route(model, request.allowed_backend_ids)
+            if (
+                route is not None and route.public_model_name == CATCH_ALL and model != CATCH_ALL
+                and self._gateway.smart_auto_routing_enabled and _incapable_targets(route, capability)
+            ):
+                route = None  # a "*" rule none of whose servers serves this endpoint: smart auto-routing may still
+        if route is not None:
+            incapable = _incapable_targets(route, capability)
+            if incapable:
+                lack = ", ".join(sorted({b.name for b in incapable}))
+                raise RoutingError(
+                    400,
+                    f"No server of rule '{route.public_model_name}' can serve {path_of(request.endpoint)}: it needs the "
+                    f"'{capability}' capability ({lack} {'lacks' if len(incapable) == 1 else 'lack'} it).",
+                    "capability_not_supported", "invalid_request_error",
+                )
+            _restrict_capability(route, capability)
         candidates: list[BackendServer] = []
         if route is None and not self._gateway.smart_auto_routing_enabled:
             raise RoutingError(
                 404, f"Model '{model}' is not routed (Smart Auto-Routing is disabled).", "model_not_routed", "invalid_request_error",
             )
         if route is None:
-            candidates = await self._load_auto_candidates(model, request.allowed_backend_ids)
+            hosting = await self._load_auto_candidates(model, request.allowed_backend_ids)
+            candidates = [b for b in hosting if b.supports(capability)]
+            if hosting and not candidates:
+                raise RoutingError(
+                    400,
+                    f"The servers hosting '{model}' cannot serve {path_of(request.endpoint)}: none has the '{capability}' capability.",
+                    "capability_not_supported", "invalid_request_error",
+                )
             if not candidates:
                 if request.allowed_backend_ids is not None and await self._load_auto_candidates(model, None):
                     raise RoutingError(403, f"The servers hosting '{model}' are not permitted for this API key. Contact admin to request access.", "backend_not_permitted", "permission_error")
@@ -255,6 +304,10 @@ class RouterEngine:
         try:
             if route is None:
                 start = await self._route_auto_pool(ctx, candidates)
+            elif route.routing_mode == RoutingMode.RACE_FASTEST and is_media(request.endpoint):
+                # A race would upload the file to every server and render it several times: for media a race rule
+                # balances its members instead (ranked, one attempt at a time, nothing buffered).
+                start = await self._route_group(ctx, balancer=True, race=True)
             elif route.routing_mode == RoutingMode.RACE_FASTEST:
                 start = await self._route_race(ctx)
             elif route.routing_mode in (RoutingMode.LOAD_BALANCE, RoutingMode.BALANCER):
@@ -265,6 +318,13 @@ class RouterEngine:
             await self._record(ctx, None, exc.status_code, None, None)
             await self._publish(self._event(ctx, "REQUEST_FAILED", model=ctx.model, status_code=exc.status_code, message=exc.message))
             raise
+        except UploadError as exc:
+            # The upload cannot be sent as this attempt needs it (no boundary of RMT's own that its parts leave free,
+            # ...): the client's error, finished like a routing error instead of escaping as a 500.
+            error = RoutingError(exc.status_code, exc.message, exc.code, "invalid_request_error" if exc.status_code < 500 else "server_error")
+            await self._record(ctx, None, error.status_code, None, None)
+            await self._publish(self._event(ctx, "REQUEST_FAILED", model=ctx.model, status_code=error.status_code, message=error.message))
+            raise error from None
         except asyncio.CancelledError:
             # The client hung up while the request was still being routed (waiting for a slot, a wake-up or the first
             # token): free what it held and close it like an abandoned body, so no topology keeps a ghost.
@@ -282,8 +342,8 @@ class RouterEngine:
         return self._build_response(ctx, start)
 
     async def list_public_models(self, allowed_backend_ids: set[int] | None = None) -> list[dict[str, Any]]:
-        """Deduplicated union of every enabled server's discovered models plus the names of enabled flow rules
-        (the "*" catch-all rule is never listed). With `allowed_backend_ids`, only those servers contribute."""
+        """Deduplicated union of every enabled server's discovered (and hand-listed) models plus the names of enabled
+        flow rules (the "*" catch-all rule is never listed). With `allowed_backend_ids`, only those servers contribute."""
         async with self._sessions() as session:
             route_rows = (
                 await session.execute(
@@ -292,7 +352,7 @@ class RouterEngine:
                     )
                 )
             ).all()
-            stmt = select(BackendServer.discovered_models, BackendServer.created_at).where(BackendServer.is_enabled.is_(True))
+            stmt = select(BackendServer.discovered_models, BackendServer.manual_models, BackendServer.created_at).where(BackendServer.is_enabled.is_(True))
             if allowed_backend_ids is not None:
                 stmt = stmt.where(BackendServer.id.in_(allowed_backend_ids or [-1]))
             backend_rows = (await session.execute(stmt)).all()
@@ -304,9 +364,9 @@ class RouterEngine:
         created_by_name: dict[str, int] = {}
         for name, created in route_rows:
             created_by_name.setdefault(name, int(created.timestamp()) if created else int(time.time()))
-        for models, created in backend_rows:
+        for models, manual, created in backend_rows:
             stamp = int(created.timestamp()) if created else int(time.time())
-            for name in models or []:
+            for name in [*(models or []), *(manual or [])]:
                 created_by_name.setdefault(name, stamp)
         return [
             {"id": name, "object": "model", "created": created_by_name[name], "owned_by": "rmt"}
@@ -352,15 +412,19 @@ class RouterEngine:
     # ------------------------------------------------------------------ helpers
     async def _attempt(
         self, ctx: RequestContext, backend: BackendServer, upstream_model: str, on_connect: Callable[[], None] | None = None,
-        settings: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None, slot: str | None = None,
     ) -> UpstreamStart:
         """One upstream attempt. `settings`: the Advanced Settings of the target being tried (the rule's primary /
-        fallback params or the member's), applied to this attempt's own copy of the payload only."""
+        fallback params or the member's), applied to this attempt's own copy of the payload only. `slot`: which target
+        of the rule that is (None for smart auto-routing)."""
         if upstream_model in ("", CATCH_ALL):
             upstream_model = ctx.model  # catch-all rules and "same as requested" steps pass the client's name through
         # Translated providers build their OpenAI payloads themselves: hand them the name the client should see.
         response_model = ctx.model if self._gateway.emulate_requested_model else upstream_model
-        tuned = resolve_settings(ctx.request.endpoint, ctx.request.payload, settings, backend.provider_type.value, self._box) if settings else None
+        tuned = (
+            resolve_settings(ctx.request.endpoint, ctx.request.payload, settings, backend.provider_type.value, self._box, multipart=ctx.request.upload is not None)
+            if settings else None
+        )
         # Concurrency limit: with every slot of the server taken the request waits here, at the gateway, until one
         # frees. The server counts as loaded from then until the request ends (or this attempt is dropped).
         await self.load.acquire_slot(backend, on_queued=lambda position: self._queued_event(ctx, backend, upstream_model, position))
@@ -374,14 +438,21 @@ class RouterEngine:
                     fallback_used=ctx.fallback_used, **_models(ctx.model, upstream_model), **(tuned.event_fields if tuned else {}),
                 )
             )
-            start = await start_upstream(
-                self._http, self._box, backend, ctx.request.endpoint, tuned.payload if tuned else ctx.request.payload,
-                upstream_model, ctx.request.stream, response_model, on_connect, tuned.overrides if tuned else None,
-            )
+            if is_media(ctx.request.endpoint):
+                start = await start_media_upstream(
+                    self._http, self._box, backend, ctx.request.endpoint, tuned.payload if tuned else ctx.request.payload,
+                    ctx.request.upload, upstream_model, on_connect, tuned.overrides if tuned else None,
+                )
+            else:
+                start = await start_upstream(
+                    self._http, self._box, backend, ctx.request.endpoint, tuned.payload if tuned else ctx.request.payload,
+                    upstream_model, ctx.request.stream, response_model, on_connect, tuned.overrides if tuned else None,
+                )
         except BaseException:
             self.load.release(backend.id)
             raise
         ctx.held.append(backend.id)
+        start.target_slot = slot
         return start
 
     def _release_one(self, ctx: RequestContext, backend_id: int) -> None:
@@ -489,7 +560,7 @@ class RouterEngine:
             self._event(ctx, "FALLBACK", backend_id=fb.id, backend=fb.name, reason=reason, **_models(ctx.model, upstream))
         )
         try:
-            return await self._attempt(ctx, fb, upstream, settings=route.fallback_params)
+            return await self._attempt(ctx, fb, upstream, settings=route.fallback_params, slot=FALLBACK_SLOT)
         except UpstreamError as exc:
             ctx.errors.append(str(exc))
             status = exc.status_code if not exc.retriable and 400 <= exc.status_code < 500 else 502
@@ -506,6 +577,11 @@ class RouterEngine:
         assert route is not None
         policy = route.offline_policy
         primary = route.primary_backend
+        capability = capability_of(ctx.request.endpoint)
+        if primary is not None and not primary.supports(capability):
+            # Not a candidate for this endpoint at all (whatever its health): the fallback is the rule's server for it.
+            ctx.errors.append(f"{primary.name}: no '{capability}' capability")
+            return await self._fallback(ctx, f"primary lacks the '{capability}' capability")
         if primary is None:
             ctx.errors.append("no primary server assigned")
             if policy == OfflinePolicy.FALLBACK_MODEL:
@@ -542,10 +618,10 @@ class RouterEngine:
         try:
             ctx.routing_label = "primary"
             if not route.timeout_seconds:
-                return await self._attempt(ctx, primary, upstream, settings=route.primary_params)
+                return await self._attempt(ctx, primary, upstream, settings=route.primary_params, slot=PRIMARY_SLOT)
             # Timeout switch: wait_for cancels the attempt, which closes the upstream connection.
             return await asyncio.wait_for(
-                self._attempt(ctx, primary, upstream, settings=route.primary_params), timeout=float(route.timeout_seconds)
+                self._attempt(ctx, primary, upstream, settings=route.primary_params, slot=PRIMARY_SLOT), timeout=float(route.timeout_seconds)
             )
         except asyncio.TimeoutError:
             reason = f"{primary.name}: no response within {route.timeout_seconds:g}s"
@@ -633,17 +709,18 @@ class RouterEngine:
 
         def hosts(target: ModelRouteRaceTarget) -> bool:
             backend = target.backend
-            if not backend.discovered_models:
+            if not backend.model_names:
                 return True
             return backend.hosts_model(_upstream_name(ctx.model, target.upstream_model_name))
 
         hosting = [t for t in members if hosts(t)] or members
         return sorted(hosting, key=lambda t: self.load.rank_key(t.backend))
 
-    async def _route_group(self, ctx: RequestContext, balancer: bool = False) -> UpstreamStart:
+    async def _route_group(self, ctx: RequestContext, balancer: bool = False, race: bool = False) -> UpstreamStart:
         """Group / Load Balancer block: send the request to the member with the lowest current load and the best
         recent responsiveness; if it fails, the next best member answers; then the rule's fallback, then a wake-up.
-        `balancer` (BALANCER rule): the members are the servers wired to the block's BACKENDS port."""
+        `balancer` (BALANCER rule): the members are the servers wired to the block's BACKENDS port. `race`: a race
+        rule serving a media request, balanced over its candidates."""
         route = ctx.route
         assert route is not None
         members = [t for t in route.race_targets if t.backend is not None]
@@ -658,7 +735,7 @@ class RouterEngine:
             await self._publish(
                 self._event(
                     ctx, "GROUP_SELECTED", model=ctx.model, backend_id=ordered[0].backend.id, backend=ordered[0].backend.name,
-                    **({"balancer": True} if balancer else {}),
+                    **({"balancer": True} if balancer else {}), **({"race_as_balance": True} if race else {}),
                     candidates=[
                         {"backend_id": t.backend.id, "backend": t.backend.name, "active": self.load.active(t.backend.id), "busy": self.load.is_busy(t.backend), "ttft_ms": self.load.ttft_ms(t.backend.id)}
                         for t in ordered
@@ -669,7 +746,7 @@ class RouterEngine:
             if index > 0:
                 ctx.fallback_used = True
             try:
-                return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
+                return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params, slot=member_slot(target.backend.id))
             except UpstreamError as exc:
                 ctx.errors.append(str(exc))
                 if not exc.retriable and exc.status_code != 404:
@@ -693,7 +770,7 @@ class RouterEngine:
             await self._wake(ctx, target.backend, hold=True)
             if await self._hold_until_online(target.backend):
                 try:
-                    return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
+                    return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params, slot=member_slot(target.backend.id))
                 except UpstreamError as exc:
                     ctx.errors.append(str(exc))
                     raise RoutingError(502, f"'{ctx.model}' failed on {target.backend.name} after wake-up: {exc}", "upstream_failed")
@@ -730,7 +807,7 @@ class RouterEngine:
                 if await self._hold_until_online(target.backend):
                     ctx.routing_label = "primary"
                     try:
-                        return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
+                        return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params, slot=member_slot(target.backend.id))
                     except UpstreamError as exc:
                         ctx.errors.append(str(exc))
                         raise RoutingError(502, f"All backends failed for '{ctx.model}': {exc}", "upstream_failed")
@@ -749,7 +826,7 @@ class RouterEngine:
         if len(online) == 1:
             target = online[0]
             try:
-                return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
+                return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params, slot=member_slot(target.backend.id))
             except UpstreamError as exc:
                 ctx.errors.append(str(exc))
                 if not exc.retriable:
@@ -868,7 +945,7 @@ class RouterEngine:
         """One race candidate, finished at the point its win condition is met: "complete" reads the whole answer
         (replayed to the client once it has won), "token" reads up to the first generated text, "ping" returns at
         the first chunk (the winner was already decided by `on_connect`)."""
-        start = await self._attempt(ctx, target.backend, target.upstream_model_name, on_connect, target.params)
+        start = await self._attempt(ctx, target.backend, target.upstream_model_name, on_connect, target.params, member_slot(target.backend.id))
         if not start.is_stream or strategy == "ping":
             return start
         try:
@@ -911,6 +988,10 @@ class RouterEngine:
         }
         if ctx.routing_label == "race":
             headers["X-RMT-Race-TTFT-Ms"] = f"{start.ttft_ms:.1f}"
+        if is_media(ctx.request.endpoint):
+            # Time to the first byte of an image or a sound is not a first token: it stays out of the ranking and out
+            # of the time-to-first-token histogram.
+            return self._media_response(ctx, start, headers)
         self._metrics.time_to_first_token_seconds.labels(model=ctx.metric_model, backend=backend.name).observe(start.ttft_ms / 1000.0)
         self.load.record_ttft(backend.id, start.ttft_ms)
         if start.is_stream:
@@ -932,6 +1013,57 @@ class RouterEngine:
         text = extract_response_text(ctx.request.endpoint, body) if self._gateway.log_chat_content else None
         asyncio.get_running_loop().create_task(self._record(ctx, start, 200, usage, start.ttft_ms, response_text=text))
         return RoutedResponse(status_code=200, headers=headers, media_type="application/json", json_body=body)
+
+    def _media_response(self, ctx: RequestContext, start: UpstreamStart, headers: dict[str, str]) -> RoutedResponse:
+        """A media answer: the upstream status, Content-Type and bytes, as they arrive. No model rewriting, no tokens,
+        nothing of the content logged."""
+        if start.json_body is not None:  # a job object (video): the handler gives it RMT's own id
+            asyncio.get_running_loop().create_task(self._record(ctx, start, start.status_code, None, start.ttft_ms))
+            return RoutedResponse(
+                status_code=start.status_code, headers=headers, media_type="application/json", json_body=dict(start.json_body),
+                backend_id=start.backend.id, upstream_model=start.upstream_model, target_slot=start.target_slot,
+                route_id=ctx.route.id if ctx.route is not None and start.target_slot else None,
+            )
+        upstream = {k.lower(): v for k, v in start.headers.items()}
+        if "content-disposition" in upstream:
+            headers["Content-Disposition"] = upstream["content-disposition"]
+
+        async def abandoned() -> None:
+            await start.close()
+            await self._record(ctx, start, CLIENT_GONE, None, start.ttft_ms)
+
+        return RoutedResponse(
+            status_code=start.status_code, headers=headers, media_type=upstream.get("content-type") or "application/octet-stream",
+            body_iter=TrackedBody(self._media_stream(ctx, start), abandoned),
+        )
+
+    async def _media_stream(self, ctx: RequestContext, start: UpstreamStart) -> AsyncIterator[bytes]:
+        backend = start.backend
+        self._metrics.connection_opened(ctx.metric_model, backend.name)
+        status_code = start.status_code
+        models = _models(ctx.model, start.upstream_model)
+        await self._publish(
+            self._event(ctx, "STREAM_STARTED", backend_id=backend.id, backend=backend.name, routing_mode=ctx.routing_label, fallback_used=ctx.fallback_used, **models)
+        )
+        try:
+            async for chunk in start.iter_bytes():
+                yield chunk
+        except (httpx.HTTPError, UpstreamError) as exc:
+            # Headers and part of the body are out: ending the response without its last chunk is the only honest
+            # signal left (a truncated file must not look complete). Logged here, once.
+            status_code = 502
+            log.warning("media response from %s aborted: %s", backend.name, exc)
+            raise MediaStreamAborted(f"{backend.name}: {exc}") from None
+        except asyncio.CancelledError:
+            status_code = CLIENT_GONE
+            raise
+        finally:
+            await self._publish(
+                self._event(ctx, "STREAM_FINISHED", backend_id=backend.id, backend=backend.name, status_code=status_code, **models)
+            )
+            await start.close()
+            self._metrics.connection_closed(ctx.metric_model, backend.name)
+            await self._record(ctx, start, status_code, None, start.ttft_ms)
 
     async def _tracked_stream(self, ctx: RequestContext, start: UpstreamStart) -> AsyncIterator[bytes]:
         backend = start.backend
@@ -1052,7 +1184,7 @@ class RouterEngine:
         prompt_tokens = _token_count((usage or {}).get("prompt_tokens"))
         completion_tokens = _token_count((usage or {}).get("completion_tokens"))
         estimated = bool((usage or {}).get("approximate"))
-        if start is not None and status_code < 400:
+        if start is not None and status_code < 400 and ctx.request.endpoint in TEXT_ENDPOINTS:
             # Upstreams that report no usage (or only part of it): estimate so quotas still apply.
             if not prompt_tokens:
                 prompt_tokens = estimate_prompt_tokens(ctx.request.endpoint, ctx.request.payload)
@@ -1062,7 +1194,8 @@ class RouterEngine:
                 estimated = True
         total_tokens = prompt_tokens + completion_tokens
         request_content = response_content = None
-        if self._gateway.log_chat_content and ctx.request.endpoint != "embeddings":
+        # Prompts and answers of chat and completions only: never embeddings, audio, transcripts, images or video.
+        if self._gateway.log_chat_content and ctx.request.endpoint in CONTENT_ENDPOINTS:
             request_content = request_content_summary(ctx.request.endpoint, ctx.request.payload)[:MAX_CONTENT_CHARS]
             response_content = (response_text or "")[:MAX_CONTENT_CHARS] if response_text is not None else None
         self._metrics.requests_total.labels(
@@ -1166,6 +1299,34 @@ def _restrict_route(route: ModelRoute, allowed: set[int]) -> None:
         route.fallback_backend = None
         route.fallback_backend_id = None
     route.race_targets = [t for t in route.race_targets if t.backend is not None and t.backend.id in allowed]
+
+
+def _rule_targets(route: ModelRoute) -> list[BackendServer]:
+    """The servers a rule can send a request to in its routing mode (its fallback included)."""
+    if route.routing_mode == RoutingMode.PRIMARY_FALLBACK:
+        targets = [route.primary_backend]
+    else:
+        targets = [t.backend for t in route.race_targets]
+    return [b for b in [*targets, route.fallback_backend] if b is not None]
+
+
+def _incapable_targets(route: ModelRoute, capability: str) -> list[BackendServer]:
+    """The rule's servers when none of them serves `capability` (empty when one does, or when it has none at all)."""
+    targets = _rule_targets(route)
+    if any(b.supports(capability) for b in targets):
+        return []
+    return targets
+
+
+def _restrict_capability(route: ModelRoute, capability: str) -> None:
+    """Drop the fallback and members of a (detached) rule that cannot serve `capability`. An incapable primary stays
+    on the rule and is skipped by `_route_primary_fallback`, so the fallback answers."""
+    if route.fallback_backend is not None and not route.fallback_backend.supports(capability):
+        route.fallback_backend = None
+        route.fallback_backend_id = None
+    kept = [t for t in route.race_targets if t.backend is None or t.backend.supports(capability)]
+    if len(kept) != len(route.race_targets):
+        route.race_targets = kept
 
 
 def _token_count(value: Any) -> int:

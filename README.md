@@ -217,6 +217,8 @@ print(reply.choices[0].message.content)
 - 🖥️ **Ultrawide kiosk mode.** A live, passcode-locked status wall, from a 16:9 TV to a 32:9 ultrawide.
 - 👥 **Multi-user RBAC & quotas.** Per-user and per-key model access, plus request and token limits.
 - 🔁 **Anthropic & Gemini without SDKs.** Small, auditable translators instead of vendor libraries.
+- 🎤 **Speech, images and video too.** Transcription, text to speech and image generation on the same rules, plus
+  native support for Piper, Voicebox and whisper.cpp.
 - 📊 **Local hardware meters.** Live CPU and memory on the wall, plus `/metrics` and health probes for monitoring.
 - ☸️ **Docker & Kubernetes.** A zero-config Compose file and Kustomize bases for one replica or several.
 
@@ -312,7 +314,7 @@ print(reply.choices[0].message.content)
 
 No configuration file is required. [`.env.example`](.env.example) lists every environment variable with its default:
 data directory, `DATABASE_URL`, `REDIS_URL`, `RMT_SECRET_KEY`, admin bootstrap, ports, TLS, trusted reverse proxies
-(`FORWARDED_ALLOW_IPS`), health-check intervals and upstream timeouts.
+(`FORWARDED_ALLOW_IPS`), health-check intervals, upstream timeouts and the media caps (`MAX_UPLOAD_MB`, 25; `MAX_JSON_BODY_KB`, 1024).
 
 ### 🔌 Ports
 
@@ -443,12 +445,44 @@ Details: [Architecture §4.5](docs/ARCHITECTURE.md#45-client-identity-and-x-forw
 | 🤝 [**Contributing**](CONTRIBUTING.md) | Core tenets, the pull request process, dependency rules, licensing of contributions. |
 | 🤖 [**AGENT.md**](AGENT.md) | A dense map of the codebase and the repository rules (written for coding agents, useful for humans). |
 
-### 🗺️ Scope of V1
+### 🗺️ Endpoints and scope
 
-V1 routes **text** endpoints: `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` and `/v1/models`. Image inputs
-inside chat messages already pass straight through. Dedicated audio and image-generation endpoints (`/v1/audio/*`,
-`/v1/images/*`) are not routed yet; they follow the same conventions, so they can extend the existing proxy path
-without a redesign.
+RMT routes the **text** endpoints (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`) and,
+on the same rules, keys, quotas, queue and topology, the **media** endpoints:
+
+| Endpoint | What it does | Server capability |
+|---|---|---|
+| `POST /v1/audio/transcriptions`, `/v1/audio/translations` | speech to text (multipart upload) | 🎤 `stt` |
+| `POST /v1/audio/speech` | text to speech, audio streamed back | 🔊 `tts` |
+| `POST /v1/images/generations`, `/v1/images/edits` | image generation and editing | 🖼️ `image` |
+| `POST /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content` | video jobs (**experimental**) | 🎬 `video` |
+
+- **Servers only get what they serve.** Each server has *capabilities* (Backends → Edit). Existing servers keep chat,
+  completions and embeddings, so an upgrade changes nothing: no media request ever reaches them. A rule whose servers
+  all lack the endpoint's capability answers `400` naming it, and a `*` catch-all that cannot serve it gives way to
+  Smart Auto-Routing.
+- **Media servers.** Anything OpenAI-compatible works as *Custom (OpenAI-compatible)* or *OpenAI*: Speaches,
+  faster-whisper-server, openedai-speech, Kokoro-FastAPI, LocalAI, OpenAI itself. **Piper** (piper1-gpl HTTP server),
+  **Voicebox** and the **whisper.cpp** server have provider types of their own. *Add backend server* has presets for
+  all of them. A Piper voice is a model: the requested model (or the rule) picks the voice, and a request's `voice`
+  is ignored. For servers without a model list (whisper.cpp) you name the models or voices by hand.
+- **Routing.** Primary / fallback, groups and load balancers work as for chat. A race rule *balances* media requests
+  (one upload, one rendering) instead of racing them. The timeout switch measures time to the first byte. Wake-on-LAN
+  and the gateway queue apply unchanged.
+- **Uploads** stream to a temporary file and are refused above `MAX_UPLOAD_MB` (25 MB); JSON media bodies above
+  `MAX_JSON_BODY_KB` (1024 KB). Each part is re-sent under
+  headers RMT rebuilds from what it parsed, and ambiguous part headers are refused, so a server always reads the
+  `model` the key was checked against. Answers stream back untouched with the server's content type.
+- **Quotas and privacy.** Media requests count toward requests-per-minute / per-day quotas but carry no tokens, so
+  token quotas never limit them. Their content (audio, transcripts, images, video) is never logged, even with chat
+  logging on.
+- **Per-server settings.** Custom headers apply to media requests, and the extra body to JSON ones. Tip: an extra body
+  of `{"response_format": "b64_json"}` on an image server returns images inline, so clients never get URLs pointing
+  at your internal network. Parameters and thinking stay chat-only.
+- **Video is experimental.** OpenAI shut its own Videos API down in September 2026. RMT follows that job shape without
+  assuming a standard: it hands out its own job ids, always polls the server that started a job, and only the key
+  that started it (or an admin) can read it. Without *Require API keys*, an anonymous job is guarded by its id alone,
+  and an anonymous job's id appears in access logs (Uvicorn's, a reverse proxy's). Polling a job never counts against the key's uses or rate limits.
 
 ---
 

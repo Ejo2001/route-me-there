@@ -106,6 +106,7 @@ def create_app(settings: Settings | None = None, http_transport=None, disable_he
     app.include_router(kiosk.router)
     app.include_router(kiosk.auth_router)
     _include_service_routers(app)
+    _quiet_aborted_media_streams()
     _mount_api_docs(app)
     mount_avatars(app, settings)  # before the SPA fallback's catch-all route
     _mount_frontend(app, settings)
@@ -165,6 +166,12 @@ def _include_service_routers(app: FastAPI) -> None:
     from app.services.bootstrap import include_routers
 
     include_routers(app)
+
+
+def _quiet_aborted_media_streams() -> None:
+    from app.services.bootstrap import quiet_aborted_media_streams
+
+    quiet_aborted_media_streams()
 
 
 def _mount_frontend(app: FastAPI, settings: Settings) -> None:

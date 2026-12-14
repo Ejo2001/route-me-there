@@ -19,6 +19,10 @@ data:
   UPSTREAM_READ_TIMEOUT: "300"
   LOG_LEVEL: "info"
   STATUS_SUMMARY_PUBLIC: "false"
+  # Media endpoints: largest upload (MB) and largest JSON body (KB), 413 above them. Both Ingresses allow 32 MB bodies
+  # (nginx.ingress.kubernetes.io/proxy-body-size in ingress.yaml): raise that too before MAX_UPLOAD_MB goes past it.
+  MAX_UPLOAD_MB: "25"
+  MAX_JSON_BODY_KB: "1024"
   # Peers whose X-Forwarded-For is believed. The pods are reached only through the Ingress (ClusterIP Service) and
   # ingress-nginx replaces X-Forwarded-For with the address it saw, so every peer may be trusted here. Narrow it to
   # the ingress controller's pod CIDR (e.g. 10.42.0.0/16 on k3s) when other workloads share the cluster, and never

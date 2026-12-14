@@ -103,6 +103,9 @@ class UpstreamStart:
     json_body: dict[str, Any] | None = None
     # RMT added `stream_options.include_usage` itself: the usage-only chunk is recorded but not forwarded.
     usage_injected: bool = False
+    # Which target of the rule answered ("primary", "fallback", "b<backend id>"; set by the router engine): a media
+    # job reads with that target's current custom headers.
+    target_slot: str | None = None
     _close: Callable[[], Awaitable[None]] | None = field(default=None, repr=False)
     closed: bool = False
 
@@ -574,6 +577,11 @@ async def discover_backend_models(
 ) -> list[dict[str, Any]]:
     api_key = decrypt_key(box, backend)
     headers = _auth_headers(backend, api_key)
+    from app.services.media_adapters import adapter_for  # media servers list their models (voices) their own way
+
+    listed = await adapter_for(backend.provider_type).discover(client, backend, headers)
+    if listed is not None:
+        return [{"id": name, "owned_by": backend.provider_type.value, "raw": None} for name in sorted(set(listed))]
     if backend.provider_type == ProviderType.OLLAMA:
         url = join_url(backend.base_url, "/api/tags")
     elif backend.provider_type == ProviderType.GEMINI:

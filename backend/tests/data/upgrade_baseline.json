@@ -1,0 +1,5234 @@
+{
+ "01 chat stream tuned (primary params)": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "tuned",
+    "request_id": "req-1",
+    "routing_mode": "PRIMARY_FALLBACK",
+    "stream": true,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "applied_headers": 1,
+    "applied_params": [
+     "temperature",
+     "top_k",
+     "max_tokens",
+     "thinking",
+     "extra_body"
+    ],
+    "backend": "alpha",
+    "backend_id": 1,
+    "fallback_used": false,
+    "model": "tuned",
+    "request_id": "req-1",
+    "requested_model": "tuned",
+    "routing_mode": "primary",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "qwen3-32b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "fallback_used": false,
+    "model": "tuned",
+    "request_id": "req-1",
+    "requested_model": "tuned",
+    "routing_mode": "primary",
+    "type": "STREAM_STARTED",
+    "upstream_model": "qwen3-32b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "model": "tuned",
+    "request_id": "req-1",
+    "requested_model": "tuned",
+    "status_code": 200,
+    "type": "STREAM_FINISHED",
+    "upstream_model": "qwen3-32b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "completion_tokens": 3,
+    "fallback_used": false,
+    "model": "tuned",
+    "prompt_tokens": 11,
+    "request_id": "req-1",
+    "requested_model": "tuned",
+    "routing_mode": "primary",
+    "status_code": 200,
+    "streamed": true,
+    "total_tokens": 14,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "qwen3-32b",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": [
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok0 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "tuned",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok1 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "tuned",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok2 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "tuned",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    "data: [DONE]",
+    "",
+    ""
+   ],
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "tuned",
+    "x-rmt-routed-backend": "alpha",
+    "x-rmt-routing-mode": "primary",
+    "x-rmt-upstream-model": "qwen3-32b"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "alpha.local": [
+    {
+     "auth": null,
+     "body": {
+      "cache_prompt": true,
+      "chat_template_kwargs": {
+       "custom_flag": true,
+       "enable_thinking": true
+      },
+      "max_tokens": 256,
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "qwen3-32b",
+      "reasoning_effort": "low",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "temperature": 0.3,
+      "top_k": 40
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "280",
+      "content-type": "application/json",
+      "host": "alpha.local:8000",
+      "user-agent": "python-httpx/0.28.1",
+      "x-tenant": "tenant-secret-value"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "02 chat json tuned (client values)": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "tuned",
+    "request_id": "req-2",
+    "routing_mode": "PRIMARY_FALLBACK",
+    "stream": false,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "applied_headers": 1,
+    "applied_params": [
+     "temperature",
+     "max_tokens",
+     "thinking",
+     "extra_body"
+    ],
+    "backend": "alpha",
+    "backend_id": 1,
+    "fallback_used": false,
+    "model": "tuned",
+    "request_id": "req-2",
+    "requested_model": "tuned",
+    "routing_mode": "primary",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "qwen3-32b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "completion_tokens": 5,
+    "fallback_used": false,
+    "model": "tuned",
+    "prompt_tokens": 12,
+    "request_id": "req-2",
+    "requested_model": "tuned",
+    "routing_mode": "primary",
+    "status_code": 200,
+    "streamed": false,
+    "total_tokens": 17,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "qwen3-32b",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "hello from alpha.local",
+       "role": "assistant"
+      }
+     }
+    ],
+    "id": "cmpl-1",
+    "model": "tuned",
+    "object": "chat.completion",
+    "usage": {
+     "completion_tokens": 5,
+     "prompt_tokens": 12,
+     "total_tokens": 17
+    }
+   },
+   "headers": {
+    "content-type": "application/json",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "tuned",
+    "x-rmt-routed-backend": "alpha",
+    "x-rmt-routing-mode": "primary",
+    "x-rmt-upstream-model": "qwen3-32b"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "alpha.local": [
+    {
+     "auth": null,
+     "body": {
+      "cache_prompt": true,
+      "chat_template_kwargs": {
+       "custom_flag": true,
+       "enable_thinking": true
+      },
+      "max_tokens": 256,
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "qwen3-32b",
+      "reasoning_effort": "low",
+      "stream": false,
+      "temperature": 0.3,
+      "top_k": 5
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "240",
+      "content-type": "application/json",
+      "host": "alpha.local:8000",
+      "user-agent": "python-httpx/0.28.1",
+      "x-tenant": "tenant-secret-value"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "03 completions tuned": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "tuned",
+    "request_id": "req-3",
+    "routing_mode": "PRIMARY_FALLBACK",
+    "stream": false,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "applied_headers": 1,
+    "applied_params": [
+     "temperature",
+     "top_k",
+     "extra_body"
+    ],
+    "backend": "alpha",
+    "backend_id": 1,
+    "fallback_used": false,
+    "model": "tuned",
+    "request_id": "req-3",
+    "requested_model": "tuned",
+    "routing_mode": "primary",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "qwen3-32b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "completion_tokens": 5,
+    "fallback_used": false,
+    "model": "tuned",
+    "prompt_tokens": 12,
+    "request_id": "req-3",
+    "requested_model": "tuned",
+    "routing_mode": "primary",
+    "status_code": 200,
+    "streamed": false,
+    "total_tokens": 17,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "qwen3-32b",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "hello from alpha.local",
+       "role": "assistant"
+      }
+     }
+    ],
+    "id": "cmpl-1",
+    "model": "tuned",
+    "object": "chat.completion",
+    "usage": {
+     "completion_tokens": 5,
+     "prompt_tokens": 12,
+     "total_tokens": 17
+    }
+   },
+   "headers": {
+    "content-type": "application/json",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "tuned",
+    "x-rmt-routed-backend": "alpha",
+    "x-rmt-routing-mode": "primary",
+    "x-rmt-upstream-model": "qwen3-32b"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "alpha.local": [
+    {
+     "auth": null,
+     "body": {
+      "cache_prompt": true,
+      "chat_template_kwargs": {
+       "custom_flag": true
+      },
+      "max_tokens": 9,
+      "model": "qwen3-32b",
+      "prompt": "Once",
+      "stream": false,
+      "temperature": 0.3,
+      "top_k": 40
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "160",
+      "content-type": "application/json",
+      "host": "alpha.local:8000",
+      "user-agent": "python-httpx/0.28.1",
+      "x-tenant": "tenant-secret-value"
+     },
+     "path": "/v1/completions"
+    }
+   ]
+  }
+ },
+ "04 tuned falls back to anthropic": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "tuned",
+    "request_id": "req-4",
+    "routing_mode": "PRIMARY_FALLBACK",
+    "stream": true,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "applied_headers": 1,
+    "applied_params": [
+     "temperature",
+     "top_k",
+     "max_tokens",
+     "thinking",
+     "extra_body"
+    ],
+    "backend": "alpha",
+    "backend_id": 1,
+    "fallback_used": false,
+    "model": "tuned",
+    "request_id": "req-4",
+    "requested_model": "tuned",
+    "routing_mode": "primary",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "qwen3-32b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "beta",
+    "backend_id": 2,
+    "model": "tuned",
+    "reason": "primary failed: alpha: upstream returned HTTP 500",
+    "request_id": "req-4",
+    "requested_model": "tuned",
+    "type": "FALLBACK",
+    "upstream_model": "claude-opus-4-6",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "applied_headers": 1,
+    "applied_params": [
+     "max_tokens",
+     "thinking"
+    ],
+    "backend": "beta",
+    "backend_id": 2,
+    "fallback_used": true,
+    "model": "tuned",
+    "request_id": "req-4",
+    "requested_model": "tuned",
+    "routing_mode": "fallback",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "claude-opus-4-6",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "beta",
+    "backend_id": 2,
+    "fallback_used": true,
+    "model": "tuned",
+    "request_id": "req-4",
+    "requested_model": "tuned",
+    "routing_mode": "fallback",
+    "type": "STREAM_STARTED",
+    "upstream_model": "claude-opus-4-6",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "beta",
+    "backend_id": 2,
+    "model": "tuned",
+    "request_id": "req-4",
+    "requested_model": "tuned",
+    "status_code": 200,
+    "type": "STREAM_FINISHED",
+    "upstream_model": "claude-opus-4-6",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "beta",
+    "backend_id": 2,
+    "completion_tokens": 4,
+    "fallback_used": true,
+    "model": "tuned",
+    "prompt_tokens": 9,
+    "request_id": "req-4",
+    "requested_model": "tuned",
+    "routing_mode": "fallback",
+    "status_code": 200,
+    "streamed": true,
+    "total_tokens": 13,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "claude-opus-4-6",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": [
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "",
+        "role": "assistant"
+       },
+       "finish_reason": null,
+       "index": 0
+      }
+     ],
+     "id": "msg_01",
+     "model": "tuned",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "Hel"
+       },
+       "finish_reason": null,
+       "index": 0
+      }
+     ],
+     "id": "msg_01",
+     "model": "tuned",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "lo"
+       },
+       "finish_reason": null,
+       "index": 0
+      }
+     ],
+     "id": "msg_01",
+     "model": "tuned",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {},
+       "finish_reason": "stop",
+       "index": 0
+      }
+     ],
+     "id": "msg_01",
+     "model": "tuned",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [],
+     "id": "msg_01",
+     "model": "tuned",
+     "object": "chat.completion.chunk",
+     "usage": {
+      "completion_tokens": 4,
+      "prompt_tokens": 9,
+      "total_tokens": 13
+     }
+    },
+    "",
+    "data: [DONE]",
+    "",
+    ""
+   ],
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "x-rmt-fallback-used": "true",
+    "x-rmt-requested-model": "tuned",
+    "x-rmt-routed-backend": "beta",
+    "x-rmt-routing-mode": "fallback",
+    "x-rmt-upstream-model": "claude-opus-4-6"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "alpha.local": [
+    {
+     "auth": null,
+     "body": {
+      "cache_prompt": true,
+      "chat_template_kwargs": {
+       "custom_flag": true,
+       "enable_thinking": true
+      },
+      "max_tokens": 256,
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "qwen3-32b",
+      "reasoning_effort": "low",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "temperature": 0.3,
+      "top_k": 40
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "280",
+      "content-type": "application/json",
+      "host": "alpha.local:8000",
+      "user-agent": "python-httpx/0.28.1",
+      "x-tenant": "tenant-secret-value"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ],
+   "beta.local": [
+    {
+     "auth": null,
+     "body": {
+      "max_tokens": 512,
+      "messages": [
+       {
+        "content": [
+         {
+          "text": "hello",
+          "type": "text"
+         }
+        ],
+        "role": "user"
+       }
+      ],
+      "model": "claude-opus-4-6",
+      "output_config": {
+       "effort": "high"
+      },
+      "stream": true,
+      "thinking": {
+       "type": "adaptive"
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "anthropic-version": "2023-06-01",
+      "connection": "keep-alive",
+      "content-length": "195",
+      "content-type": "application/json",
+      "host": "beta.local",
+      "user-agent": "python-httpx/0.28.1",
+      "x-api-key": "sk-ant-upgrade",
+      "x-fallback": "fallback-secret-value"
+     },
+     "path": "/v1/messages"
+    }
+   ]
+  }
+ },
+ "05 race complete": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "race-complete",
+    "request_id": "req-5",
+    "routing_mode": "RACE_FASTEST",
+    "stream": true,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "candidates": [
+     {
+      "backend": "gamma",
+      "backend_id": 3
+     },
+     {
+      "backend": "delta",
+      "backend_id": 4
+     }
+    ],
+    "model": "race-complete",
+    "request_id": "req-5",
+    "type": "RACE_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "applied_params": [
+     "temperature"
+    ],
+    "backend": "gamma",
+    "backend_id": 3,
+    "fallback_used": false,
+    "model": "race-complete",
+    "request_id": "req-5",
+    "requested_model": "race-complete",
+    "routing_mode": "race",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "delta",
+    "backend_id": 4,
+    "fallback_used": false,
+    "model": "race-complete",
+    "request_id": "req-5",
+    "requested_model": "race-complete",
+    "routing_mode": "race",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "model-d",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "cancelled": [
+     "delta"
+    ],
+    "failed": [],
+    "model": "race-complete",
+    "request_id": "req-5",
+    "strategy": "complete",
+    "type": "RACE_WINNER",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend_ids": [
+     4
+    ],
+    "backends": [
+     "delta"
+    ],
+    "model": "race-complete",
+    "request_id": "req-5",
+    "type": "RACE_CANCELLED",
+    "user_id": 1,
+    "username": "admin",
+    "winner": "gamma"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "fallback_used": false,
+    "model": "race-complete",
+    "request_id": "req-5",
+    "requested_model": "race-complete",
+    "routing_mode": "race",
+    "type": "STREAM_STARTED",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "model": "race-complete",
+    "request_id": "req-5",
+    "requested_model": "race-complete",
+    "status_code": 200,
+    "type": "STREAM_FINISHED",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "completion_tokens": 3,
+    "fallback_used": false,
+    "model": "race-complete",
+    "prompt_tokens": 4,
+    "request_id": "req-5",
+    "requested_model": "race-complete",
+    "routing_mode": "race",
+    "status_code": 200,
+    "streamed": true,
+    "total_tokens": 7,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": [
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok0 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "race-complete",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok1 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "race-complete",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok2 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "race-complete",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    "data: [DONE]",
+    "",
+    ""
+   ],
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "race-complete",
+    "x-rmt-routed-backend": "gamma",
+    "x-rmt-routing-mode": "race",
+    "x-rmt-upstream-model": "llama3:8b"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "delta.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "model-d",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "120",
+      "content-type": "application/json",
+      "host": "delta.local:8000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ],
+   "gamma.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "llama3:8b",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      },
+      "temperature": 0.9
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "140",
+      "content-type": "application/json",
+      "host": "gamma.local:11434",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "06 race token": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "race-token",
+    "request_id": "req-6",
+    "routing_mode": "RACE_FASTEST",
+    "stream": true,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "candidates": [
+     {
+      "backend": "gamma",
+      "backend_id": 3
+     },
+     {
+      "backend": "delta",
+      "backend_id": 4
+     }
+    ],
+    "model": "race-token",
+    "request_id": "req-6",
+    "type": "RACE_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "fallback_used": false,
+    "model": "race-token",
+    "request_id": "req-6",
+    "requested_model": "race-token",
+    "routing_mode": "race",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "delta",
+    "backend_id": 4,
+    "fallback_used": false,
+    "model": "race-token",
+    "request_id": "req-6",
+    "requested_model": "race-token",
+    "routing_mode": "race",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "model-d",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "cancelled": [
+     "delta"
+    ],
+    "failed": [],
+    "model": "race-token",
+    "request_id": "req-6",
+    "strategy": "token",
+    "type": "RACE_WINNER",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend_ids": [
+     4
+    ],
+    "backends": [
+     "delta"
+    ],
+    "model": "race-token",
+    "request_id": "req-6",
+    "type": "RACE_CANCELLED",
+    "user_id": 1,
+    "username": "admin",
+    "winner": "gamma"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "fallback_used": false,
+    "model": "race-token",
+    "request_id": "req-6",
+    "requested_model": "race-token",
+    "routing_mode": "race",
+    "type": "STREAM_STARTED",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "model": "race-token",
+    "request_id": "req-6",
+    "requested_model": "race-token",
+    "status_code": 200,
+    "type": "STREAM_FINISHED",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "completion_tokens": 3,
+    "fallback_used": false,
+    "model": "race-token",
+    "prompt_tokens": 4,
+    "request_id": "req-6",
+    "requested_model": "race-token",
+    "routing_mode": "race",
+    "status_code": 200,
+    "streamed": true,
+    "total_tokens": 7,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": [
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok0 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "race-token",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok1 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "race-token",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok2 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "race-token",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    "data: [DONE]",
+    "",
+    ""
+   ],
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "race-token",
+    "x-rmt-routed-backend": "gamma",
+    "x-rmt-routing-mode": "race",
+    "x-rmt-upstream-model": "llama3:8b"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "delta.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "model-d",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "120",
+      "content-type": "application/json",
+      "host": "delta.local:8000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ],
+   "gamma.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "llama3:8b",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "122",
+      "content-type": "application/json",
+      "host": "gamma.local:11434",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "07 race ping": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "race-ping",
+    "request_id": "req-7",
+    "routing_mode": "RACE_FASTEST",
+    "stream": true,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "candidates": [
+     {
+      "backend": "gamma",
+      "backend_id": 3
+     },
+     {
+      "backend": "delta",
+      "backend_id": 4
+     }
+    ],
+    "model": "race-ping",
+    "request_id": "req-7",
+    "type": "RACE_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "fallback_used": false,
+    "model": "race-ping",
+    "request_id": "req-7",
+    "requested_model": "race-ping",
+    "routing_mode": "race",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "delta",
+    "backend_id": 4,
+    "fallback_used": false,
+    "model": "race-ping",
+    "request_id": "req-7",
+    "requested_model": "race-ping",
+    "routing_mode": "race",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "model-d",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "cancelled": [
+     "delta"
+    ],
+    "failed": [],
+    "model": "race-ping",
+    "request_id": "req-7",
+    "strategy": "ping",
+    "type": "RACE_WINNER",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend_ids": [
+     4
+    ],
+    "backends": [
+     "delta"
+    ],
+    "model": "race-ping",
+    "request_id": "req-7",
+    "type": "RACE_CANCELLED",
+    "user_id": 1,
+    "username": "admin",
+    "winner": "gamma"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "fallback_used": false,
+    "model": "race-ping",
+    "request_id": "req-7",
+    "requested_model": "race-ping",
+    "routing_mode": "race",
+    "type": "STREAM_STARTED",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "model": "race-ping",
+    "request_id": "req-7",
+    "requested_model": "race-ping",
+    "status_code": 200,
+    "type": "STREAM_FINISHED",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "gamma",
+    "backend_id": 3,
+    "completion_tokens": 3,
+    "fallback_used": false,
+    "model": "race-ping",
+    "prompt_tokens": 4,
+    "request_id": "req-7",
+    "requested_model": "race-ping",
+    "routing_mode": "race",
+    "status_code": 200,
+    "streamed": true,
+    "total_tokens": 7,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "llama3:8b",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": [
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok0 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "race-ping",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok1 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "race-ping",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok2 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "race-ping",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    "data: [DONE]",
+    "",
+    ""
+   ],
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "race-ping",
+    "x-rmt-routed-backend": "gamma",
+    "x-rmt-routing-mode": "race",
+    "x-rmt-upstream-model": "llama3:8b"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "delta.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "model-d",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "120",
+      "content-type": "application/json",
+      "host": "delta.local:8000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ],
+   "gamma.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "llama3:8b",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "122",
+      "content-type": "application/json",
+      "host": "gamma.local:11434",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "08 group": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "group",
+    "request_id": "req-8",
+    "routing_mode": "LOAD_BALANCE",
+    "stream": false,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "iota",
+    "backend_id": 9,
+    "candidates": [
+     {
+      "active": 0,
+      "backend": "iota",
+      "backend_id": 9,
+      "busy": false
+     },
+     {
+      "active": 0,
+      "backend": "theta",
+      "backend_id": 8,
+      "busy": false
+     }
+    ],
+    "model": "group",
+    "request_id": "req-8",
+    "type": "GROUP_SELECTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "iota",
+    "backend_id": 9,
+    "fallback_used": false,
+    "model": "group",
+    "request_id": "req-8",
+    "requested_model": "group",
+    "routing_mode": "group",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "m-i",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "iota",
+    "backend_id": 9,
+    "completion_tokens": 5,
+    "fallback_used": false,
+    "model": "group",
+    "prompt_tokens": 12,
+    "request_id": "req-8",
+    "requested_model": "group",
+    "routing_mode": "group",
+    "status_code": 200,
+    "streamed": false,
+    "total_tokens": 17,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "m-i",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "hello from iota.local",
+       "role": "assistant"
+      }
+     }
+    ],
+    "id": "cmpl-1",
+    "model": "group",
+    "object": "chat.completion",
+    "usage": {
+     "completion_tokens": 5,
+     "prompt_tokens": 12,
+     "total_tokens": 17
+    }
+   },
+   "headers": {
+    "content-type": "application/json",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "group",
+    "x-rmt-routed-backend": "iota",
+    "x-rmt-routing-mode": "group",
+    "x-rmt-upstream-model": "m-i"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "iota.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "m-i",
+      "stream": false
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "77",
+      "content-type": "application/json",
+      "host": "iota.local:8000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "09 group fails over": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "group",
+    "request_id": "req-9",
+    "routing_mode": "LOAD_BALANCE",
+    "stream": false,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "iota",
+    "backend_id": 9,
+    "candidates": [
+     {
+      "active": 0,
+      "backend": "iota",
+      "backend_id": 9,
+      "busy": false
+     },
+     {
+      "active": 0,
+      "backend": "theta",
+      "backend_id": 8,
+      "busy": false
+     }
+    ],
+    "model": "group",
+    "request_id": "req-9",
+    "type": "GROUP_SELECTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "iota",
+    "backend_id": 9,
+    "fallback_used": false,
+    "model": "group",
+    "request_id": "req-9",
+    "requested_model": "group",
+    "routing_mode": "group",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "m-i",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "theta",
+    "backend_id": 8,
+    "model": "group",
+    "reason": "iota failed: iota: upstream returned HTTP 503",
+    "request_id": "req-9",
+    "type": "FALLBACK",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "applied_params": [
+     "seed"
+    ],
+    "backend": "theta",
+    "backend_id": 8,
+    "fallback_used": true,
+    "model": "group",
+    "request_id": "req-9",
+    "requested_model": "group",
+    "routing_mode": "group",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "m-t",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "theta",
+    "backend_id": 8,
+    "completion_tokens": 5,
+    "fallback_used": true,
+    "model": "group",
+    "prompt_tokens": 12,
+    "request_id": "req-9",
+    "requested_model": "group",
+    "routing_mode": "group",
+    "status_code": 200,
+    "streamed": false,
+    "total_tokens": 17,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "m-t",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "hello from theta.local",
+       "role": "assistant"
+      }
+     }
+    ],
+    "id": "cmpl-1",
+    "model": "group",
+    "object": "chat.completion",
+    "usage": {
+     "completion_tokens": 5,
+     "prompt_tokens": 12,
+     "total_tokens": 17
+    }
+   },
+   "headers": {
+    "content-type": "application/json",
+    "x-rmt-fallback-used": "true",
+    "x-rmt-requested-model": "group",
+    "x-rmt-routed-backend": "theta",
+    "x-rmt-routing-mode": "group",
+    "x-rmt-upstream-model": "m-t"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "iota.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "m-i",
+      "stream": false
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "77",
+      "content-type": "application/json",
+      "host": "iota.local:8000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ],
+   "theta.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "m-t",
+      "seed": 7,
+      "stream": false
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "86",
+      "content-type": "application/json",
+      "host": "theta.local:8080",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "10 balancer": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "bal",
+    "request_id": "req-10",
+    "routing_mode": "BALANCER",
+    "stream": true,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "epsilon",
+    "backend_id": 5,
+    "balancer": true,
+    "candidates": [
+     {
+      "active": 0,
+      "backend": "epsilon",
+      "backend_id": 5,
+      "busy": false
+     },
+     {
+      "active": 0,
+      "backend": "zeta",
+      "backend_id": 6,
+      "busy": false
+     }
+    ],
+    "model": "bal",
+    "request_id": "req-10",
+    "type": "GROUP_SELECTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "epsilon",
+    "backend_id": 5,
+    "fallback_used": false,
+    "model": "bal",
+    "request_id": "req-10",
+    "requested_model": "bal",
+    "routing_mode": "balancer",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "bal-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "epsilon",
+    "backend_id": 5,
+    "fallback_used": false,
+    "model": "bal",
+    "request_id": "req-10",
+    "requested_model": "bal",
+    "routing_mode": "balancer",
+    "type": "STREAM_STARTED",
+    "upstream_model": "bal-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "epsilon",
+    "backend_id": 5,
+    "model": "bal",
+    "request_id": "req-10",
+    "requested_model": "bal",
+    "status_code": 200,
+    "type": "STREAM_FINISHED",
+    "upstream_model": "bal-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "epsilon",
+    "backend_id": 5,
+    "completion_tokens": 3,
+    "fallback_used": false,
+    "model": "bal",
+    "prompt_tokens": 4,
+    "request_id": "req-10",
+    "requested_model": "bal",
+    "routing_mode": "balancer",
+    "status_code": 200,
+    "streamed": true,
+    "total_tokens": 7,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "bal-m",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": [
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok0 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "bal",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok1 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "bal",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok2 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "bal",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    "data: [DONE]",
+    "",
+    ""
+   ],
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "bal",
+    "x-rmt-routed-backend": "epsilon",
+    "x-rmt-routing-mode": "balancer",
+    "x-rmt-upstream-model": "bal-m"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "epsilon.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "bal-m",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "118",
+      "content-type": "application/json",
+      "host": "epsilon.local:8080",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "11 balancer fails over to tuned member": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "bal",
+    "request_id": "req-11",
+    "routing_mode": "BALANCER",
+    "stream": true,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "epsilon",
+    "backend_id": 5,
+    "balancer": true,
+    "candidates": [
+     {
+      "active": 0,
+      "backend": "epsilon",
+      "backend_id": 5,
+      "busy": false
+     },
+     {
+      "active": 0,
+      "backend": "zeta",
+      "backend_id": 6,
+      "busy": false
+     }
+    ],
+    "model": "bal",
+    "request_id": "req-11",
+    "type": "GROUP_SELECTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "epsilon",
+    "backend_id": 5,
+    "fallback_used": false,
+    "model": "bal",
+    "request_id": "req-11",
+    "requested_model": "bal",
+    "routing_mode": "balancer",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "bal-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "zeta",
+    "backend_id": 6,
+    "model": "bal",
+    "reason": "epsilon failed: epsilon: upstream returned HTTP 500",
+    "request_id": "req-11",
+    "type": "FALLBACK",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "applied_headers": 1,
+    "applied_params": [
+     "extra_body"
+    ],
+    "backend": "zeta",
+    "backend_id": 6,
+    "fallback_used": true,
+    "model": "bal",
+    "request_id": "req-11",
+    "requested_model": "bal",
+    "routing_mode": "balancer",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "bal-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "zeta",
+    "backend_id": 6,
+    "fallback_used": true,
+    "model": "bal",
+    "request_id": "req-11",
+    "requested_model": "bal",
+    "routing_mode": "balancer",
+    "type": "STREAM_STARTED",
+    "upstream_model": "bal-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "zeta",
+    "backend_id": 6,
+    "model": "bal",
+    "request_id": "req-11",
+    "requested_model": "bal",
+    "status_code": 200,
+    "type": "STREAM_FINISHED",
+    "upstream_model": "bal-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "zeta",
+    "backend_id": 6,
+    "completion_tokens": 3,
+    "fallback_used": true,
+    "model": "bal",
+    "prompt_tokens": 4,
+    "request_id": "req-11",
+    "requested_model": "bal",
+    "routing_mode": "balancer",
+    "status_code": 200,
+    "streamed": true,
+    "total_tokens": 7,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "bal-m",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": [
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok0 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "bal",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok1 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "bal",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok2 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "bal",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    "data: [DONE]",
+    "",
+    ""
+   ],
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "x-rmt-fallback-used": "true",
+    "x-rmt-requested-model": "bal",
+    "x-rmt-routed-backend": "zeta",
+    "x-rmt-routing-mode": "balancer",
+    "x-rmt-upstream-model": "bal-m"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "epsilon.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "bal-m",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "118",
+      "content-type": "application/json",
+      "host": "epsilon.local:8080",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ],
+   "zeta.local": [
+    {
+     "auth": null,
+     "body": {
+      "cache_prompt": false,
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "bal-m",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "139",
+      "content-type": "application/json",
+      "host": "zeta.local:8080",
+      "user-agent": "python-httpx/0.28.1",
+      "x-zeta": "zeta-secret-value"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "12 timeout switch": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "slow",
+    "request_id": "req-12",
+    "routing_mode": "PRIMARY_FALLBACK",
+    "stream": true,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "theta",
+    "backend_id": 8,
+    "fallback_used": false,
+    "model": "slow",
+    "request_id": "req-12",
+    "requested_model": "slow",
+    "routing_mode": "primary",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "m-t",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "theta",
+    "backend_id": 8,
+    "model": "slow",
+    "request_id": "req-12",
+    "requested_model": "slow",
+    "timeout_seconds": 0.3,
+    "type": "TIMEOUT",
+    "upstream_model": "m-t",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "iota",
+    "backend_id": 9,
+    "model": "slow",
+    "reason": "primary timed out after 0.3s",
+    "request_id": "req-12",
+    "requested_model": "slow",
+    "type": "FALLBACK",
+    "upstream_model": "m-i",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "iota",
+    "backend_id": 9,
+    "fallback_used": true,
+    "model": "slow",
+    "request_id": "req-12",
+    "requested_model": "slow",
+    "routing_mode": "fallback",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "m-i",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "iota",
+    "backend_id": 9,
+    "fallback_used": true,
+    "model": "slow",
+    "request_id": "req-12",
+    "requested_model": "slow",
+    "routing_mode": "fallback",
+    "type": "STREAM_STARTED",
+    "upstream_model": "m-i",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "iota",
+    "backend_id": 9,
+    "model": "slow",
+    "request_id": "req-12",
+    "requested_model": "slow",
+    "status_code": 200,
+    "type": "STREAM_FINISHED",
+    "upstream_model": "m-i",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "iota",
+    "backend_id": 9,
+    "completion_tokens": 3,
+    "fallback_used": true,
+    "model": "slow",
+    "prompt_tokens": 4,
+    "request_id": "req-12",
+    "requested_model": "slow",
+    "routing_mode": "fallback",
+    "status_code": 200,
+    "streamed": true,
+    "total_tokens": 7,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "m-i",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": [
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok0 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "slow",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok1 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "slow",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok2 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "slow",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    "data: [DONE]",
+    "",
+    ""
+   ],
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "x-rmt-fallback-used": "true",
+    "x-rmt-requested-model": "slow",
+    "x-rmt-routed-backend": "iota",
+    "x-rmt-routing-mode": "fallback",
+    "x-rmt-upstream-model": "m-i"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "iota.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "m-i",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "116",
+      "content-type": "application/json",
+      "host": "iota.local:8000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ],
+   "theta.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "m-t",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "116",
+      "content-type": "application/json",
+      "host": "theta.local:8080",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "13 auto-pool stream": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "shared-m",
+    "request_id": "req-13",
+    "routing_mode": "AUTO",
+    "stream": true,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "fallback_used": false,
+    "model": "shared-m",
+    "request_id": "req-13",
+    "requested_model": "shared-m",
+    "routing_mode": "auto",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "shared-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "fallback_used": false,
+    "model": "shared-m",
+    "request_id": "req-13",
+    "requested_model": "shared-m",
+    "routing_mode": "auto",
+    "type": "STREAM_STARTED",
+    "upstream_model": "shared-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "model": "shared-m",
+    "request_id": "req-13",
+    "requested_model": "shared-m",
+    "status_code": 200,
+    "type": "STREAM_FINISHED",
+    "upstream_model": "shared-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "completion_tokens": 3,
+    "fallback_used": false,
+    "model": "shared-m",
+    "prompt_tokens": 11,
+    "request_id": "req-13",
+    "requested_model": "shared-m",
+    "routing_mode": "auto",
+    "status_code": 200,
+    "streamed": true,
+    "total_tokens": 14,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "shared-m",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": [
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok0 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "shared-m",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok1 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "shared-m",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok2 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "shared-m",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    "data: [DONE]",
+    "",
+    ""
+   ],
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "shared-m",
+    "x-rmt-routed-backend": "alpha",
+    "x-rmt-routing-mode": "auto",
+    "x-rmt-upstream-model": "shared-m"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "alpha.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "shared-m",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "121",
+      "content-type": "application/json",
+      "host": "alpha.local:8000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "14 auto-pool fails over": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "shared-m",
+    "request_id": "req-14",
+    "routing_mode": "AUTO",
+    "stream": false,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "fallback_used": false,
+    "model": "shared-m",
+    "request_id": "req-14",
+    "requested_model": "shared-m",
+    "routing_mode": "auto",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "shared-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "delta",
+    "backend_id": 4,
+    "model": "shared-m",
+    "reason": "alpha failed: alpha: upstream returned HTTP 500",
+    "request_id": "req-14",
+    "type": "FALLBACK",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "delta",
+    "backend_id": 4,
+    "fallback_used": false,
+    "model": "shared-m",
+    "request_id": "req-14",
+    "requested_model": "shared-m",
+    "routing_mode": "auto",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "shared-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "delta",
+    "backend_id": 4,
+    "completion_tokens": 5,
+    "fallback_used": true,
+    "model": "shared-m",
+    "prompt_tokens": 12,
+    "request_id": "req-14",
+    "requested_model": "shared-m",
+    "routing_mode": "auto",
+    "status_code": 200,
+    "streamed": false,
+    "total_tokens": 17,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "shared-m",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "hello from delta.local",
+       "role": "assistant"
+      }
+     }
+    ],
+    "id": "cmpl-1",
+    "model": "shared-m",
+    "object": "chat.completion",
+    "usage": {
+     "completion_tokens": 5,
+     "prompt_tokens": 12,
+     "total_tokens": 17
+    }
+   },
+   "headers": {
+    "content-type": "application/json",
+    "x-rmt-fallback-used": "true",
+    "x-rmt-requested-model": "shared-m",
+    "x-rmt-routed-backend": "delta",
+    "x-rmt-routing-mode": "auto",
+    "x-rmt-upstream-model": "shared-m"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "alpha.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "shared-m",
+      "stream": false
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "82",
+      "content-type": "application/json",
+      "host": "alpha.local:8000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ],
+   "delta.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "shared-m",
+      "stream": false
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "82",
+      "content-type": "application/json",
+      "host": "delta.local:8000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "15 embeddings auto-pool": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "model-a",
+    "request_id": "req-15",
+    "routing_mode": "AUTO",
+    "stream": false,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "fallback_used": false,
+    "model": "model-a",
+    "request_id": "req-15",
+    "requested_model": "model-a",
+    "routing_mode": "auto",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "model-a",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "completion_tokens": 0,
+    "fallback_used": false,
+    "model": "model-a",
+    "prompt_tokens": 4,
+    "request_id": "req-15",
+    "requested_model": "model-a",
+    "routing_mode": "auto",
+    "status_code": 200,
+    "streamed": false,
+    "total_tokens": 4,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "model-a",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": {
+    "data": [
+     {
+      "embedding": [
+       0.1,
+       0.2
+      ],
+      "index": 0,
+      "object": "embedding"
+     }
+    ],
+    "model": "model-a",
+    "object": "list",
+    "usage": {
+     "prompt_tokens": 4,
+     "total_tokens": 4
+    }
+   },
+   "headers": {
+    "content-type": "application/json",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "model-a",
+    "x-rmt-routed-backend": "alpha",
+    "x-rmt-routing-mode": "auto",
+    "x-rmt-upstream-model": "model-a"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "alpha.local": [
+    {
+     "auth": null,
+     "body": {
+      "input": "vectors",
+      "model": "model-a"
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "37",
+      "content-type": "application/json",
+      "host": "alpha.local:8000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/embeddings"
+    }
+   ]
+  }
+ },
+ "16 openai cloud": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "gpt-4o-mini",
+    "request_id": "req-16",
+    "routing_mode": "AUTO",
+    "stream": false,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "kappa",
+    "backend_id": 10,
+    "fallback_used": false,
+    "model": "gpt-4o-mini",
+    "request_id": "req-16",
+    "requested_model": "gpt-4o-mini",
+    "routing_mode": "auto",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "gpt-4o-mini",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "kappa",
+    "backend_id": 10,
+    "completion_tokens": 5,
+    "fallback_used": false,
+    "model": "gpt-4o-mini",
+    "prompt_tokens": 12,
+    "request_id": "req-16",
+    "requested_model": "gpt-4o-mini",
+    "routing_mode": "auto",
+    "status_code": 200,
+    "streamed": false,
+    "total_tokens": 17,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "gpt-4o-mini",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "hello from api.openai.com",
+       "role": "assistant"
+      }
+     }
+    ],
+    "id": "cmpl-1",
+    "model": "gpt-4o-mini",
+    "object": "chat.completion",
+    "usage": {
+     "completion_tokens": 5,
+     "prompt_tokens": 12,
+     "total_tokens": 17
+    }
+   },
+   "headers": {
+    "content-type": "application/json",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "gpt-4o-mini",
+    "x-rmt-routed-backend": "kappa",
+    "x-rmt-routing-mode": "auto",
+    "x-rmt-upstream-model": "gpt-4o-mini"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "api.openai.com": [
+    {
+     "auth": "Bearer sk-openai-upgrade",
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "gpt-4o-mini",
+      "stream": false
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "authorization": "Bearer sk-openai-upgrade",
+      "connection": "keep-alive",
+      "content-length": "85",
+      "content-type": "application/json",
+      "host": "api.openai.com",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "17 unknown model": {
+  "events": [],
+  "response": {
+   "body": {
+    "error": {
+     "code": "model_not_found",
+     "message": "The model 'unknown-x' does not exist on any enabled server and has no routing rule.",
+     "param": null,
+     "type": "invalid_request_error"
+    }
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 404
+  },
+  "upstream": {}
+ },
+ "18 model acl": {
+  "events": [],
+  "response": {
+   "body": {
+    "error": {
+     "code": "model_not_permitted",
+     "message": "The model 'shared-m' is not permitted for this API key. Contact admin to request access.",
+     "param": null,
+     "type": "permission_error"
+    }
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 403
+  },
+  "upstream": {}
+ },
+ "19 backend acl restricts the pool": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "backend-limited",
+    "api_key_id": 3,
+    "model": "shared-m",
+    "request_id": "req-17",
+    "routing_mode": "AUTO",
+    "stream": false,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "backend-limited",
+    "api_key_id": 3,
+    "backend": "delta",
+    "backend_id": 4,
+    "fallback_used": false,
+    "model": "shared-m",
+    "request_id": "req-17",
+    "requested_model": "shared-m",
+    "routing_mode": "auto",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "shared-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "backend-limited",
+    "api_key_id": 3,
+    "backend": "delta",
+    "backend_id": 4,
+    "completion_tokens": 5,
+    "fallback_used": false,
+    "model": "shared-m",
+    "prompt_tokens": 12,
+    "request_id": "req-17",
+    "requested_model": "shared-m",
+    "routing_mode": "auto",
+    "status_code": 200,
+    "streamed": false,
+    "total_tokens": 17,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "shared-m",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "hello from delta.local",
+       "role": "assistant"
+      }
+     }
+    ],
+    "id": "cmpl-1",
+    "model": "shared-m",
+    "object": "chat.completion",
+    "usage": {
+     "completion_tokens": 5,
+     "prompt_tokens": 12,
+     "total_tokens": 17
+    }
+   },
+   "headers": {
+    "content-type": "application/json",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "shared-m",
+    "x-rmt-routed-backend": "delta",
+    "x-rmt-routing-mode": "auto",
+    "x-rmt-upstream-model": "shared-m"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "delta.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "shared-m",
+      "stream": false
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "82",
+      "content-type": "application/json",
+      "host": "delta.local:8000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "20 backend acl forbids": {
+  "events": [],
+  "response": {
+   "body": {
+    "error": {
+     "code": "backend_not_permitted",
+     "message": "The servers hosting 'model-a' are not permitted for this API key. Contact admin to request access.",
+     "param": null,
+     "type": "permission_error"
+    }
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 403
+  },
+  "upstream": {}
+ },
+ "21 models": {
+  "events": [],
+  "response": {
+   "body": {
+    "data": [
+     {
+      "id": "bal",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "bal-m",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "claude-opus-4-6",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "dall-e-3",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "gpt-4o-mini",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "group",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "llama3:8b",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "m-i",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "m-t",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "model-a",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "model-d",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "race-complete",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "race-ping",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "race-token",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "shared-m",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "slow",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "tts-1",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "tuned",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "whisper-1",
+      "object": "model",
+      "owned_by": "rmt"
+     }
+    ],
+    "object": "list"
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 200
+  },
+  "upstream": {}
+ },
+ "22 model": {
+  "events": [],
+  "response": {
+   "body": {
+    "id": "model-a",
+    "object": "model",
+    "owned_by": "rmt"
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 200
+  },
+  "upstream": {}
+ },
+ "23 model missing": {
+  "events": [],
+  "response": {
+   "body": {
+    "error": {
+     "code": "model_not_found",
+     "message": "The model 'nope' does not exist.",
+     "param": null,
+     "type": "invalid_request_error"
+    }
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 404
+  },
+  "upstream": {}
+ },
+ "24 models for the limited key": {
+  "events": [],
+  "response": {
+   "body": {
+    "data": [
+     {
+      "id": "model-a",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "tuned",
+      "object": "model",
+      "owned_by": "rmt"
+     }
+    ],
+    "object": "list"
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 200
+  },
+  "upstream": {}
+ },
+ "25 catch-all": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "unknown-x",
+    "request_id": "req-18",
+    "routing_mode": "PRIMARY_FALLBACK",
+    "stream": true,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "eta",
+    "backend_id": 7,
+    "fallback_used": false,
+    "model": "unknown-x",
+    "request_id": "req-18",
+    "requested_model": "unknown-x",
+    "routing_mode": "primary",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "unknown-x",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "eta",
+    "backend_id": 7,
+    "fallback_used": false,
+    "model": "unknown-x",
+    "request_id": "req-18",
+    "requested_model": "unknown-x",
+    "routing_mode": "primary",
+    "type": "STREAM_STARTED",
+    "upstream_model": "unknown-x",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "eta",
+    "backend_id": 7,
+    "model": "unknown-x",
+    "request_id": "req-18",
+    "requested_model": "unknown-x",
+    "status_code": 200,
+    "type": "STREAM_FINISHED",
+    "upstream_model": "unknown-x",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "eta",
+    "backend_id": 7,
+    "completion_tokens": 3,
+    "fallback_used": false,
+    "model": "unknown-x",
+    "prompt_tokens": 4,
+    "request_id": "req-18",
+    "requested_model": "unknown-x",
+    "routing_mode": "primary",
+    "status_code": 200,
+    "streamed": true,
+    "total_tokens": 7,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "unknown-x",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": [
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok0 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "unknown-x",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok1 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "unknown-x",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    {
+     "choices": [
+      {
+       "delta": {
+        "content": "tok2 "
+       },
+       "index": 0
+      }
+     ],
+     "id": "c1",
+     "model": "unknown-x",
+     "object": "chat.completion.chunk"
+    },
+    "",
+    "data: [DONE]",
+    "",
+    ""
+   ],
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "unknown-x",
+    "x-rmt-routed-backend": "eta",
+    "x-rmt-routing-mode": "primary",
+    "x-rmt-upstream-model": "unknown-x"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "eta.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "unknown-x",
+      "stream": true,
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "122",
+      "content-type": "application/json",
+      "host": "eta.local:9000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "26 catch-all does not take a hosted model's rule": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "tuned",
+    "request_id": "req-19",
+    "routing_mode": "PRIMARY_FALLBACK",
+    "stream": false,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "applied_headers": 1,
+    "applied_params": [
+     "temperature",
+     "top_k",
+     "max_tokens",
+     "thinking",
+     "extra_body"
+    ],
+    "backend": "alpha",
+    "backend_id": 1,
+    "fallback_used": false,
+    "model": "tuned",
+    "request_id": "req-19",
+    "requested_model": "tuned",
+    "routing_mode": "primary",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "qwen3-32b",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "alpha",
+    "backend_id": 1,
+    "completion_tokens": 5,
+    "fallback_used": false,
+    "model": "tuned",
+    "prompt_tokens": 12,
+    "request_id": "req-19",
+    "requested_model": "tuned",
+    "routing_mode": "primary",
+    "status_code": 200,
+    "streamed": false,
+    "total_tokens": 17,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "qwen3-32b",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "hello from alpha.local",
+       "role": "assistant"
+      }
+     }
+    ],
+    "id": "cmpl-1",
+    "model": "tuned",
+    "object": "chat.completion",
+    "usage": {
+     "completion_tokens": 5,
+     "prompt_tokens": 12,
+     "total_tokens": 17
+    }
+   },
+   "headers": {
+    "content-type": "application/json",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "tuned",
+    "x-rmt-routed-backend": "alpha",
+    "x-rmt-routing-mode": "primary",
+    "x-rmt-upstream-model": "qwen3-32b"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "alpha.local": [
+    {
+     "auth": null,
+     "body": {
+      "cache_prompt": true,
+      "chat_template_kwargs": {
+       "custom_flag": true,
+       "enable_thinking": true
+      },
+      "max_tokens": 256,
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "qwen3-32b",
+      "reasoning_effort": "low",
+      "stream": false,
+      "temperature": 0.3,
+      "top_k": 40
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "241",
+      "content-type": "application/json",
+      "host": "alpha.local:8000",
+      "user-agent": "python-httpx/0.28.1",
+      "x-tenant": "tenant-secret-value"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "27 models with a catch-all": {
+  "events": [],
+  "response": {
+   "body": {
+    "data": [
+     {
+      "id": "bal",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "bal-m",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "claude-opus-4-6",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "dall-e-3",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "gpt-4o-mini",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "group",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "llama3:8b",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "m-i",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "m-t",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "model-a",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "model-d",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "race-complete",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "race-ping",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "race-token",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "shared-m",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "slow",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "tts-1",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "tuned",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "whisper-1",
+      "object": "model",
+      "owned_by": "rmt"
+     }
+    ],
+    "object": "list"
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 200
+  },
+  "upstream": {}
+ },
+ "28 strict mode with catch-all": {
+  "events": [
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "model": "shared-m",
+    "request_id": "req-20",
+    "routing_mode": "PRIMARY_FALLBACK",
+    "stream": false,
+    "type": "REQUEST_STARTED",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "eta",
+    "backend_id": 7,
+    "fallback_used": false,
+    "model": "shared-m",
+    "request_id": "req-20",
+    "requested_model": "shared-m",
+    "routing_mode": "primary",
+    "type": "ROUTE_DECISION",
+    "upstream_model": "shared-m",
+    "user_id": 1,
+    "username": "admin"
+   },
+   {
+    "anonymous": false,
+    "api_key": "main",
+    "api_key_id": 1,
+    "backend": "eta",
+    "backend_id": 7,
+    "completion_tokens": 5,
+    "fallback_used": false,
+    "model": "shared-m",
+    "prompt_tokens": 12,
+    "request_id": "req-20",
+    "requested_model": "shared-m",
+    "routing_mode": "primary",
+    "status_code": 200,
+    "streamed": false,
+    "total_tokens": 17,
+    "type": "REQUEST_COMPLETED",
+    "upstream_model": "shared-m",
+    "user_id": 1,
+    "username": "admin"
+   }
+  ],
+  "response": {
+   "body": {
+    "choices": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "hello from eta.local",
+       "role": "assistant"
+      }
+     }
+    ],
+    "id": "cmpl-1",
+    "model": "shared-m",
+    "object": "chat.completion",
+    "usage": {
+     "completion_tokens": 5,
+     "prompt_tokens": 12,
+     "total_tokens": 17
+    }
+   },
+   "headers": {
+    "content-type": "application/json",
+    "x-rmt-fallback-used": "false",
+    "x-rmt-requested-model": "shared-m",
+    "x-rmt-routed-backend": "eta",
+    "x-rmt-routing-mode": "primary",
+    "x-rmt-upstream-model": "shared-m"
+   },
+   "status": 200
+  },
+  "upstream": {
+   "eta.local": [
+    {
+     "auth": null,
+     "body": {
+      "messages": [
+       {
+        "content": "hello",
+        "role": "user"
+       }
+      ],
+      "model": "shared-m",
+      "stream": false
+     },
+     "headers": {
+      "accept": "application/json, text/event-stream",
+      "accept-encoding": "gzip, deflate",
+      "connection": "keep-alive",
+      "content-length": "82",
+      "content-type": "application/json",
+      "host": "eta.local:9000",
+      "user-agent": "python-httpx/0.28.1"
+     },
+     "path": "/v1/chat/completions"
+    }
+   ]
+  }
+ },
+ "29 strict mode": {
+  "events": [],
+  "response": {
+   "body": {
+    "error": {
+     "code": "model_not_routed",
+     "message": "Model 'shared-m' is not routed (Smart Auto-Routing is disabled).",
+     "param": null,
+     "type": "invalid_request_error"
+    }
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 404
+  },
+  "upstream": {}
+ },
+ "30 strict models": {
+  "events": [],
+  "response": {
+   "body": {
+    "data": [
+     {
+      "id": "bal",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "group",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "race-complete",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "race-ping",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "race-token",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "slow",
+      "object": "model",
+      "owned_by": "rmt"
+     },
+     {
+      "id": "tuned",
+      "object": "model",
+      "owned_by": "rmt"
+     }
+    ],
+    "object": "list"
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 200
+  },
+  "upstream": {}
+ },
+ "31 missing model": {
+  "events": [],
+  "response": {
+   "body": {
+    "error": {
+     "code": "invalid_request",
+     "message": "The 'model' field is required.",
+     "param": null,
+     "type": "invalid_request_error"
+    }
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 400
+  },
+  "upstream": {}
+ },
+ "32 invalid json": {
+  "events": [],
+  "response": {
+   "body": {
+    "error": {
+     "code": "invalid_json",
+     "message": "Request body must be valid JSON.",
+     "param": null,
+     "type": "invalid_request_error"
+    }
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 400
+  },
+  "upstream": {}
+ },
+ "33 no key": {
+  "events": [],
+  "response": {
+   "body": {
+    "error": {
+     "code": "missing_api_key",
+     "message": "Missing API key. Use 'Authorization: Bearer rmt-sk-...'.",
+     "param": null,
+     "type": "authentication_error"
+    }
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 401
+  },
+  "upstream": {}
+ },
+ "34 bad key": {
+  "events": [],
+  "response": {
+   "body": {
+    "error": {
+     "code": "invalid_api_key",
+     "message": "Invalid or revoked API key.",
+     "param": null,
+     "type": "authentication_error"
+    }
+   },
+   "headers": {
+    "content-type": "application/json"
+   },
+   "status": 401
+  },
+  "upstream": {}
+ },
+ "admin backends": [
+  {
+   "avatar_url": null,
+   "base_url": "http://alpha.local:8000",
+   "broadcast_ip": "255.255.255.255",
+   "discovered_models": [
+    "model-a",
+    "shared-m"
+   ],
+   "has_api_key": false,
+   "has_webhook_token": false,
+   "health_check_path": "/v1/models",
+   "id": 1,
+   "is_enabled": true,
+   "last_latency_ms": 12.0,
+   "mac_address": null,
+   "max_concurrent_requests": null,
+   "name": "alpha",
+   "provider_type": "vllm",
+   "status": "ONLINE",
+   "wol_check_interval_seconds": 60,
+   "wol_enabled": false,
+   "wol_port": 9,
+   "wol_timeout_seconds": 60,
+   "wol_webhook_url": null
+  },
+  {
+   "avatar_url": null,
+   "base_url": "https://beta.local",
+   "broadcast_ip": "255.255.255.255",
+   "discovered_models": [
+    "claude-opus-4-6"
+   ],
+   "has_api_key": true,
+   "has_webhook_token": false,
+   "health_check_path": "/v1/models",
+   "id": 2,
+   "is_enabled": true,
+   "last_latency_ms": 40.0,
+   "mac_address": null,
+   "max_concurrent_requests": null,
+   "name": "beta",
+   "provider_type": "anthropic",
+   "status": "ONLINE",
+   "wol_check_interval_seconds": 60,
+   "wol_enabled": false,
+   "wol_port": 9,
+   "wol_timeout_seconds": 60,
+   "wol_webhook_url": null
+  },
+  {
+   "avatar_url": null,
+   "base_url": "http://gamma.local:11434",
+   "broadcast_ip": "255.255.255.255",
+   "discovered_models": [
+    "llama3:8b"
+   ],
+   "has_api_key": false,
+   "has_webhook_token": false,
+   "health_check_path": "/v1/models",
+   "id": 3,
+   "is_enabled": true,
+   "last_latency_ms": 5.0,
+   "mac_address": null,
+   "max_concurrent_requests": null,
+   "name": "gamma",
+   "provider_type": "ollama",
+   "status": "ONLINE",
+   "wol_check_interval_seconds": 60,
+   "wol_enabled": false,
+   "wol_port": 9,
+   "wol_timeout_seconds": 60,
+   "wol_webhook_url": null
+  },
+  {
+   "avatar_url": null,
+   "base_url": "http://delta.local:8000/v1",
+   "broadcast_ip": "255.255.255.255",
+   "discovered_models": [
+    "model-d",
+    "shared-m"
+   ],
+   "has_api_key": false,
+   "has_webhook_token": false,
+   "health_check_path": "/v1/models",
+   "id": 4,
+   "is_enabled": true,
+   "last_latency_ms": 30.0,
+   "mac_address": null,
+   "max_concurrent_requests": null,
+   "name": "delta",
+   "provider_type": "openai_compat",
+   "status": "ONLINE",
+   "wol_check_interval_seconds": 60,
+   "wol_enabled": false,
+   "wol_port": 9,
+   "wol_timeout_seconds": 60,
+   "wol_webhook_url": null
+  },
+  {
+   "avatar_url": null,
+   "base_url": "http://epsilon.local:8080",
+   "broadcast_ip": "255.255.255.255",
+   "discovered_models": [
+    "bal-m"
+   ],
+   "has_api_key": false,
+   "has_webhook_token": false,
+   "health_check_path": "/v1/models",
+   "id": 5,
+   "is_enabled": true,
+   "last_latency_ms": 10.0,
+   "mac_address": null,
+   "max_concurrent_requests": null,
+   "name": "epsilon",
+   "provider_type": "llamacpp",
+   "status": "ONLINE",
+   "wol_check_interval_seconds": 60,
+   "wol_enabled": false,
+   "wol_port": 9,
+   "wol_timeout_seconds": 60,
+   "wol_webhook_url": null
+  },
+  {
+   "avatar_url": null,
+   "base_url": "http://zeta.local:8080",
+   "broadcast_ip": "255.255.255.255",
+   "discovered_models": [
+    "bal-m"
+   ],
+   "has_api_key": false,
+   "has_webhook_token": false,
+   "health_check_path": "/v1/models",
+   "id": 6,
+   "is_enabled": true,
+   "last_latency_ms": 20.0,
+   "mac_address": null,
+   "max_concurrent_requests": null,
+   "name": "zeta",
+   "provider_type": "llamacpp",
+   "status": "ONLINE",
+   "wol_check_interval_seconds": 60,
+   "wol_enabled": false,
+   "wol_port": 9,
+   "wol_timeout_seconds": 60,
+   "wol_webhook_url": null
+  },
+  {
+   "avatar_url": null,
+   "base_url": "http://eta.local:9000",
+   "broadcast_ip": "255.255.255.255",
+   "discovered_models": [],
+   "has_api_key": false,
+   "has_webhook_token": false,
+   "health_check_path": "/v1/models",
+   "id": 7,
+   "is_enabled": true,
+   "last_latency_ms": 15.0,
+   "mac_address": "AA:BB:CC:DD:EE:FF",
+   "max_concurrent_requests": null,
+   "name": "eta",
+   "provider_type": "openai_compat",
+   "status": "ONLINE",
+   "wol_check_interval_seconds": 60,
+   "wol_enabled": true,
+   "wol_port": 9,
+   "wol_timeout_seconds": 60,
+   "wol_webhook_url": null
+  },
+  {
+   "avatar_url": null,
+   "base_url": "http://theta.local:8080",
+   "broadcast_ip": "255.255.255.255",
+   "discovered_models": [
+    "m-t"
+   ],
+   "has_api_key": false,
+   "has_webhook_token": false,
+   "health_check_path": "/v1/models",
+   "id": 8,
+   "is_enabled": true,
+   "last_latency_ms": 50.0,
+   "mac_address": null,
+   "max_concurrent_requests": null,
+   "name": "theta",
+   "provider_type": "llamacpp",
+   "status": "ONLINE",
+   "wol_check_interval_seconds": 60,
+   "wol_enabled": false,
+   "wol_port": 9,
+   "wol_timeout_seconds": 60,
+   "wol_webhook_url": null
+  },
+  {
+   "avatar_url": null,
+   "base_url": "http://iota.local:8000",
+   "broadcast_ip": "255.255.255.255",
+   "discovered_models": [
+    "m-i"
+   ],
+   "has_api_key": false,
+   "has_webhook_token": false,
+   "health_check_path": "/v1/models",
+   "id": 9,
+   "is_enabled": true,
+   "last_latency_ms": 8.0,
+   "mac_address": null,
+   "max_concurrent_requests": 2,
+   "name": "iota",
+   "provider_type": "openai_compat",
+   "status": "ONLINE",
+   "wol_check_interval_seconds": 60,
+   "wol_enabled": false,
+   "wol_port": 9,
+   "wol_timeout_seconds": 60,
+   "wol_webhook_url": null
+  },
+  {
+   "avatar_url": null,
+   "base_url": "https://api.openai.com",
+   "broadcast_ip": "255.255.255.255",
+   "discovered_models": [
+    "dall-e-3",
+    "gpt-4o-mini",
+    "tts-1",
+    "whisper-1"
+   ],
+   "has_api_key": true,
+   "has_webhook_token": false,
+   "health_check_path": "/v1/models",
+   "id": 10,
+   "is_enabled": true,
+   "last_latency_ms": 90.0,
+   "mac_address": null,
+   "max_concurrent_requests": null,
+   "name": "kappa",
+   "provider_type": "openai",
+   "status": "ONLINE",
+   "wol_check_interval_seconds": 60,
+   "wol_enabled": false,
+   "wol_port": 9,
+   "wol_timeout_seconds": 60,
+   "wol_webhook_url": null
+  },
+  {
+   "avatar_url": null,
+   "base_url": "http://lam.local:8080",
+   "broadcast_ip": "255.255.255.255",
+   "discovered_models": [
+    "model-a"
+   ],
+   "has_api_key": false,
+   "has_webhook_token": false,
+   "health_check_path": "/v1/models",
+   "id": 11,
+   "is_enabled": false,
+   "last_latency_ms": 1.0,
+   "mac_address": null,
+   "max_concurrent_requests": null,
+   "name": "lam",
+   "provider_type": "llamacpp",
+   "status": "ONLINE",
+   "wol_check_interval_seconds": 60,
+   "wol_enabled": false,
+   "wol_port": 9,
+   "wol_timeout_seconds": 60,
+   "wol_webhook_url": null
+  }
+ ],
+ "admin routes": [
+  {
+   "balanced_models": [],
+   "fallback_backend_id": 2,
+   "fallback_backend_name": "beta",
+   "fallback_params": {
+    "extra_body": null,
+    "headers": [
+     {
+      "name": "X-Fallback",
+      "ref": "1:fallback",
+      "value": "••••••••"
+     }
+    ],
+    "params": [
+     {
+      "mode": "override",
+      "name": "max_tokens",
+      "value": 512
+     }
+    ],
+    "thinking": {
+     "level": "high",
+     "mode": "override"
+    },
+    "v": 1
+   },
+   "fallback_upstream_model": "claude-opus-4-6",
+   "fallback_wake_if_sleeping": false,
+   "fallback_wake_primary": false,
+   "id": 1,
+   "is_enabled": true,
+   "offline_policy": "FALLBACK_MODEL",
+   "primary_backend_id": 1,
+   "primary_backend_name": "alpha",
+   "primary_params": {
+    "extra_body": {
+     "cache_prompt": true,
+     "chat_template_kwargs": {
+      "custom_flag": true
+     }
+    },
+    "headers": [
+     {
+      "name": "X-Tenant",
+      "ref": "1:primary",
+      "value": "••••••••"
+     }
+    ],
+    "params": [
+     {
+      "mode": "override",
+      "name": "temperature",
+      "value": 0.3
+     },
+     {
+      "mode": "default",
+      "name": "top_k",
+      "value": 40
+     },
+     {
+      "mode": "default",
+      "name": "max_tokens",
+      "value": 256
+     }
+    ],
+    "thinking": {
+     "level": "low",
+     "mode": "override"
+    },
+    "v": 1
+   },
+   "primary_upstream_model": "qwen3-32b",
+   "public_model_name": "tuned",
+   "race_strategy": "complete",
+   "race_targets": [],
+   "routing_mode": "PRIMARY_FALLBACK",
+   "timeout_seconds": null,
+   "workspace": "Default"
+  },
+  {
+   "balanced_models": [],
+   "fallback_backend_id": null,
+   "fallback_backend_name": null,
+   "fallback_params": null,
+   "fallback_upstream_model": null,
+   "fallback_wake_if_sleeping": false,
+   "fallback_wake_primary": false,
+   "id": 2,
+   "is_enabled": true,
+   "offline_policy": "FAIL_IMMEDIATELY",
+   "primary_backend_id": null,
+   "primary_backend_name": null,
+   "primary_params": null,
+   "primary_upstream_model": null,
+   "public_model_name": "race-complete",
+   "race_strategy": "complete",
+   "race_targets": [
+    {
+     "backend_id": 3,
+     "backend_name": "gamma",
+     "id": 1,
+     "params": {
+      "extra_body": null,
+      "headers": [],
+      "params": [
+       {
+        "mode": "override",
+        "name": "temperature",
+        "value": 0.9
+       }
+      ],
+      "thinking": null,
+      "v": 1
+     },
+     "priority_weight": 1,
+     "upstream_model_name": "llama3:8b",
+     "wake_if_sleeping": false
+    },
+    {
+     "backend_id": 4,
+     "backend_name": "delta",
+     "id": 2,
+     "params": null,
+     "priority_weight": 1,
+     "upstream_model_name": "model-d",
+     "wake_if_sleeping": false
+    }
+   ],
+   "routing_mode": "RACE_FASTEST",
+   "timeout_seconds": null,
+   "workspace": "Default"
+  },
+  {
+   "balanced_models": [],
+   "fallback_backend_id": null,
+   "fallback_backend_name": null,
+   "fallback_params": null,
+   "fallback_upstream_model": null,
+   "fallback_wake_if_sleeping": false,
+   "fallback_wake_primary": false,
+   "id": 3,
+   "is_enabled": true,
+   "offline_policy": "FAIL_IMMEDIATELY",
+   "primary_backend_id": null,
+   "primary_backend_name": null,
+   "primary_params": null,
+   "primary_upstream_model": null,
+   "public_model_name": "race-token",
+   "race_strategy": "token",
+   "race_targets": [
+    {
+     "backend_id": 3,
+     "backend_name": "gamma",
+     "id": 3,
+     "params": null,
+     "priority_weight": 1,
+     "upstream_model_name": "llama3:8b",
+     "wake_if_sleeping": false
+    },
+    {
+     "backend_id": 4,
+     "backend_name": "delta",
+     "id": 4,
+     "params": null,
+     "priority_weight": 1,
+     "upstream_model_name": "model-d",
+     "wake_if_sleeping": false
+    }
+   ],
+   "routing_mode": "RACE_FASTEST",
+   "timeout_seconds": null,
+   "workspace": "Default"
+  },
+  {
+   "balanced_models": [],
+   "fallback_backend_id": null,
+   "fallback_backend_name": null,
+   "fallback_params": null,
+   "fallback_upstream_model": null,
+   "fallback_wake_if_sleeping": false,
+   "fallback_wake_primary": false,
+   "id": 4,
+   "is_enabled": true,
+   "offline_policy": "FAIL_IMMEDIATELY",
+   "primary_backend_id": null,
+   "primary_backend_name": null,
+   "primary_params": null,
+   "primary_upstream_model": null,
+   "public_model_name": "race-ping",
+   "race_strategy": "ping",
+   "race_targets": [
+    {
+     "backend_id": 3,
+     "backend_name": "gamma",
+     "id": 5,
+     "params": null,
+     "priority_weight": 1,
+     "upstream_model_name": "llama3:8b",
+     "wake_if_sleeping": false
+    },
+    {
+     "backend_id": 4,
+     "backend_name": "delta",
+     "id": 6,
+     "params": null,
+     "priority_weight": 1,
+     "upstream_model_name": "model-d",
+     "wake_if_sleeping": false
+    }
+   ],
+   "routing_mode": "RACE_FASTEST",
+   "timeout_seconds": null,
+   "workspace": "Lab"
+  },
+  {
+   "balanced_models": [],
+   "fallback_backend_id": null,
+   "fallback_backend_name": null,
+   "fallback_params": null,
+   "fallback_upstream_model": null,
+   "fallback_wake_if_sleeping": false,
+   "fallback_wake_primary": false,
+   "id": 5,
+   "is_enabled": true,
+   "offline_policy": "FAIL_IMMEDIATELY",
+   "primary_backend_id": null,
+   "primary_backend_name": null,
+   "primary_params": null,
+   "primary_upstream_model": null,
+   "public_model_name": "group",
+   "race_strategy": "complete",
+   "race_targets": [
+    {
+     "backend_id": 9,
+     "backend_name": "iota",
+     "id": 7,
+     "params": null,
+     "priority_weight": 1,
+     "upstream_model_name": "m-i",
+     "wake_if_sleeping": false
+    },
+    {
+     "backend_id": 8,
+     "backend_name": "theta",
+     "id": 8,
+     "params": {
+      "extra_body": null,
+      "headers": [],
+      "params": [
+       {
+        "mode": "override",
+        "name": "seed",
+        "value": 7
+       }
+      ],
+      "thinking": null,
+      "v": 1
+     },
+     "priority_weight": 1,
+     "upstream_model_name": "m-t",
+     "wake_if_sleeping": false
+    }
+   ],
+   "routing_mode": "LOAD_BALANCE",
+   "timeout_seconds": null,
+   "workspace": "Default"
+  },
+  {
+   "balanced_models": [],
+   "fallback_backend_id": null,
+   "fallback_backend_name": null,
+   "fallback_params": null,
+   "fallback_upstream_model": null,
+   "fallback_wake_if_sleeping": false,
+   "fallback_wake_primary": false,
+   "id": 6,
+   "is_enabled": true,
+   "offline_policy": "FAIL_IMMEDIATELY",
+   "primary_backend_id": null,
+   "primary_backend_name": null,
+   "primary_params": null,
+   "primary_upstream_model": null,
+   "public_model_name": "bal",
+   "race_strategy": "complete",
+   "race_targets": [
+    {
+     "backend_id": 5,
+     "backend_name": "epsilon",
+     "id": 9,
+     "params": null,
+     "priority_weight": 1,
+     "upstream_model_name": "bal-m",
+     "wake_if_sleeping": false
+    },
+    {
+     "backend_id": 6,
+     "backend_name": "zeta",
+     "id": 10,
+     "params": {
+      "extra_body": {
+       "cache_prompt": false
+      },
+      "headers": [
+       {
+        "name": "X-Zeta",
+        "ref": "6:b6",
+        "value": "••••••••"
+       }
+      ],
+      "params": [],
+      "thinking": null,
+      "v": 1
+     },
+     "priority_weight": 1,
+     "upstream_model_name": "bal-m",
+     "wake_if_sleeping": false
+    }
+   ],
+   "routing_mode": "BALANCER",
+   "timeout_seconds": null,
+   "workspace": "Default"
+  },
+  {
+   "balanced_models": [],
+   "fallback_backend_id": 9,
+   "fallback_backend_name": "iota",
+   "fallback_params": null,
+   "fallback_upstream_model": "m-i",
+   "fallback_wake_if_sleeping": false,
+   "fallback_wake_primary": false,
+   "id": 7,
+   "is_enabled": true,
+   "offline_policy": "FAIL_IMMEDIATELY",
+   "primary_backend_id": 8,
+   "primary_backend_name": "theta",
+   "primary_params": null,
+   "primary_upstream_model": "m-t",
+   "public_model_name": "slow",
+   "race_strategy": "complete",
+   "race_targets": [],
+   "routing_mode": "PRIMARY_FALLBACK",
+   "timeout_seconds": 0.3,
+   "workspace": "Default"
+  },
+  {
+   "balanced_models": [],
+   "fallback_backend_id": null,
+   "fallback_backend_name": null,
+   "fallback_params": null,
+   "fallback_upstream_model": null,
+   "fallback_wake_if_sleeping": false,
+   "fallback_wake_primary": false,
+   "id": 8,
+   "is_enabled": false,
+   "offline_policy": "FAIL_IMMEDIATELY",
+   "primary_backend_id": 7,
+   "primary_backend_name": "eta",
+   "primary_params": null,
+   "primary_upstream_model": "*",
+   "public_model_name": "*",
+   "race_strategy": "complete",
+   "race_targets": [],
+   "routing_mode": "PRIMARY_FALLBACK",
+   "timeout_seconds": null,
+   "workspace": "Default"
+  }
+ ],
+ "request logs": [
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 3,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 11,
+   "public_model_name": "tuned",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-1",
+   "response_content": null,
+   "routed_backend_id": 1,
+   "routed_backend_name": "alpha",
+   "routing_mode": "primary",
+   "status_code": 200,
+   "streamed": 1,
+   "tokens_estimated": 0,
+   "total_tokens": 14,
+   "upstream_model": "qwen3-32b",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 5,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 12,
+   "public_model_name": "tuned",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-2",
+   "response_content": null,
+   "routed_backend_id": 1,
+   "routed_backend_name": "alpha",
+   "routing_mode": "primary",
+   "status_code": 200,
+   "streamed": 0,
+   "tokens_estimated": 0,
+   "total_tokens": 17,
+   "upstream_model": "qwen3-32b",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 5,
+   "endpoint": "completions",
+   "fallback_used": 0,
+   "prompt_tokens": 12,
+   "public_model_name": "tuned",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-3",
+   "response_content": null,
+   "routed_backend_id": 1,
+   "routed_backend_name": "alpha",
+   "routing_mode": "primary",
+   "status_code": 200,
+   "streamed": 0,
+   "tokens_estimated": 0,
+   "total_tokens": 17,
+   "upstream_model": "qwen3-32b",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 4,
+   "endpoint": "chat",
+   "fallback_used": 1,
+   "prompt_tokens": 9,
+   "public_model_name": "tuned",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-4",
+   "response_content": null,
+   "routed_backend_id": 2,
+   "routed_backend_name": "beta",
+   "routing_mode": "fallback",
+   "status_code": 200,
+   "streamed": 1,
+   "tokens_estimated": 0,
+   "total_tokens": 13,
+   "upstream_model": "claude-opus-4-6",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 3,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 4,
+   "public_model_name": "race-complete",
+   "race_candidates_count": 2,
+   "request_content": null,
+   "request_id": "req-5",
+   "response_content": null,
+   "routed_backend_id": 3,
+   "routed_backend_name": "gamma",
+   "routing_mode": "race",
+   "status_code": 200,
+   "streamed": 1,
+   "tokens_estimated": 1,
+   "total_tokens": 7,
+   "upstream_model": "llama3:8b",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 3,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 4,
+   "public_model_name": "race-token",
+   "race_candidates_count": 2,
+   "request_content": null,
+   "request_id": "req-6",
+   "response_content": null,
+   "routed_backend_id": 3,
+   "routed_backend_name": "gamma",
+   "routing_mode": "race",
+   "status_code": 200,
+   "streamed": 1,
+   "tokens_estimated": 1,
+   "total_tokens": 7,
+   "upstream_model": "llama3:8b",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 3,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 4,
+   "public_model_name": "race-ping",
+   "race_candidates_count": 2,
+   "request_content": null,
+   "request_id": "req-7",
+   "response_content": null,
+   "routed_backend_id": 3,
+   "routed_backend_name": "gamma",
+   "routing_mode": "race",
+   "status_code": 200,
+   "streamed": 1,
+   "tokens_estimated": 1,
+   "total_tokens": 7,
+   "upstream_model": "llama3:8b",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 5,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 12,
+   "public_model_name": "group",
+   "race_candidates_count": 2,
+   "request_content": null,
+   "request_id": "req-8",
+   "response_content": null,
+   "routed_backend_id": 9,
+   "routed_backend_name": "iota",
+   "routing_mode": "group",
+   "status_code": 200,
+   "streamed": 0,
+   "tokens_estimated": 0,
+   "total_tokens": 17,
+   "upstream_model": "m-i",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 5,
+   "endpoint": "chat",
+   "fallback_used": 1,
+   "prompt_tokens": 12,
+   "public_model_name": "group",
+   "race_candidates_count": 2,
+   "request_content": null,
+   "request_id": "req-9",
+   "response_content": null,
+   "routed_backend_id": 8,
+   "routed_backend_name": "theta",
+   "routing_mode": "group",
+   "status_code": 200,
+   "streamed": 0,
+   "tokens_estimated": 0,
+   "total_tokens": 17,
+   "upstream_model": "m-t",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 3,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 4,
+   "public_model_name": "bal",
+   "race_candidates_count": 2,
+   "request_content": null,
+   "request_id": "req-10",
+   "response_content": null,
+   "routed_backend_id": 5,
+   "routed_backend_name": "epsilon",
+   "routing_mode": "balancer",
+   "status_code": 200,
+   "streamed": 1,
+   "tokens_estimated": 1,
+   "total_tokens": 7,
+   "upstream_model": "bal-m",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 3,
+   "endpoint": "chat",
+   "fallback_used": 1,
+   "prompt_tokens": 4,
+   "public_model_name": "bal",
+   "race_candidates_count": 2,
+   "request_content": null,
+   "request_id": "req-11",
+   "response_content": null,
+   "routed_backend_id": 6,
+   "routed_backend_name": "zeta",
+   "routing_mode": "balancer",
+   "status_code": 200,
+   "streamed": 1,
+   "tokens_estimated": 1,
+   "total_tokens": 7,
+   "upstream_model": "bal-m",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 3,
+   "endpoint": "chat",
+   "fallback_used": 1,
+   "prompt_tokens": 4,
+   "public_model_name": "slow",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-12",
+   "response_content": null,
+   "routed_backend_id": 9,
+   "routed_backend_name": "iota",
+   "routing_mode": "fallback",
+   "status_code": 200,
+   "streamed": 1,
+   "tokens_estimated": 1,
+   "total_tokens": 7,
+   "upstream_model": "m-i",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 3,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 11,
+   "public_model_name": "shared-m",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-13",
+   "response_content": null,
+   "routed_backend_id": 1,
+   "routed_backend_name": "alpha",
+   "routing_mode": "auto",
+   "status_code": 200,
+   "streamed": 1,
+   "tokens_estimated": 0,
+   "total_tokens": 14,
+   "upstream_model": "shared-m",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 5,
+   "endpoint": "chat",
+   "fallback_used": 1,
+   "prompt_tokens": 12,
+   "public_model_name": "shared-m",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-14",
+   "response_content": null,
+   "routed_backend_id": 4,
+   "routed_backend_name": "delta",
+   "routing_mode": "auto",
+   "status_code": 200,
+   "streamed": 0,
+   "tokens_estimated": 0,
+   "total_tokens": 17,
+   "upstream_model": "shared-m",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 0,
+   "endpoint": "embeddings",
+   "fallback_used": 0,
+   "prompt_tokens": 4,
+   "public_model_name": "model-a",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-15",
+   "response_content": null,
+   "routed_backend_id": 1,
+   "routed_backend_name": "alpha",
+   "routing_mode": "auto",
+   "status_code": 200,
+   "streamed": 0,
+   "tokens_estimated": 0,
+   "total_tokens": 4,
+   "upstream_model": "model-a",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 5,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 12,
+   "public_model_name": "gpt-4o-mini",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-16",
+   "response_content": null,
+   "routed_backend_id": 10,
+   "routed_backend_name": "kappa",
+   "routing_mode": "auto",
+   "status_code": 200,
+   "streamed": 0,
+   "tokens_estimated": 0,
+   "total_tokens": 17,
+   "upstream_model": "gpt-4o-mini",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 3,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 5,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 12,
+   "public_model_name": "shared-m",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-17",
+   "response_content": null,
+   "routed_backend_id": 4,
+   "routed_backend_name": "delta",
+   "routing_mode": "auto",
+   "status_code": 200,
+   "streamed": 0,
+   "tokens_estimated": 0,
+   "total_tokens": 17,
+   "upstream_model": "shared-m",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 3,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 4,
+   "public_model_name": "unknown-x",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-18",
+   "response_content": null,
+   "routed_backend_id": 7,
+   "routed_backend_name": "eta",
+   "routing_mode": "primary",
+   "status_code": 200,
+   "streamed": 1,
+   "tokens_estimated": 1,
+   "total_tokens": 7,
+   "upstream_model": "unknown-x",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 5,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 12,
+   "public_model_name": "tuned",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-19",
+   "response_content": null,
+   "routed_backend_id": 1,
+   "routed_backend_name": "alpha",
+   "routing_mode": "primary",
+   "status_code": 200,
+   "streamed": 0,
+   "tokens_estimated": 0,
+   "total_tokens": 17,
+   "upstream_model": "qwen3-32b",
+   "user_id": 1,
+   "wol_triggered": 0
+  },
+  {
+   "api_key_id": 1,
+   "client_ip": "127.0.0.1",
+   "completion_tokens": 5,
+   "endpoint": "chat",
+   "fallback_used": 0,
+   "prompt_tokens": 12,
+   "public_model_name": "shared-m",
+   "race_candidates_count": 0,
+   "request_content": null,
+   "request_id": "req-20",
+   "response_content": null,
+   "routed_backend_id": 7,
+   "routed_backend_name": "eta",
+   "routing_mode": "primary",
+   "status_code": 200,
+   "streamed": 0,
+   "tokens_estimated": 0,
+   "total_tokens": 17,
+   "upstream_model": "shared-m",
+   "user_id": 1,
+   "wol_triggered": 0
+  }
+ ]
+}

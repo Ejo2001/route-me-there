@@ -40,7 +40,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { hasSettings, settingsSummary } from "@/lib/advanced";
-import { api, ApiError, RACE_STRATEGIES, type Backend, type RaceStrategy, type Route, type RouteTestEvent, type RouteTestResult, type TargetSettings } from "@/lib/api";
+import { api, ApiError, modelNamesOf, RACE_STRATEGIES, type Backend, type RaceStrategy, type Route, type RouteTestEvent, type RouteTestResult, type TargetSettings } from "@/lib/api";
 import {
   addGroupMember,
   autoArrange,
@@ -386,7 +386,7 @@ function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
         <label className="text-xs text-foreground">Model on Server:</label>
         <div className="flex items-center gap-2">
           {backend && <Avatar url={backend.avatar_url} label={`${backend.name} avatar`} fallback={<ProviderIcon provider={backend.provider_type} className="h-6 w-6 shrink-0 text-[10px]" />} className="h-6 w-6 rounded-md" />}
-          <ModelCombobox className="min-w-0 flex-1" value={step.upstream_model} onChange={(v) => patch({ upstream_model: v })} options={backend?.discovered_models ?? []} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label="Model on this server" />
+          <ModelCombobox className="min-w-0 flex-1" value={step.upstream_model} onChange={(v) => patch({ upstream_model: v })} options={modelNamesOf(backend)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label="Model on this server" />
         </div>
         <label className={cn("nodrag flex items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-1.5 text-xs", !backend?.wol_enabled && "opacity-60")} title={backend && !backend.wol_enabled ? `${backend.name} has no Wake-on-LAN configured (Backends → Edit)` : undefined}>
           <span className="flex items-center gap-1.5">
@@ -497,7 +497,7 @@ function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
                       </button>
                     </div>
                     <div className="flex items-center gap-1.5 pl-5">
-                      <ModelCombobox className="min-w-0 flex-1" value={m.upstream_model} onChange={(v) => onChange(updateGroupMember(flow, m.key, { upstream_model: v }))} options={backend?.discovered_models ?? []} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label={`Model on group server ${i + 1}`} />
+                      <ModelCombobox className="min-w-0 flex-1" value={m.upstream_model} onChange={(v) => onChange(updateGroupMember(flow, m.key, { upstream_model: v }))} options={modelNamesOf(backend)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label={`Model on group server ${i + 1}`} />
                       <span title={backend?.wol_enabled ? "Wake this server via WoL when no group server is online" : "No Wake-on-LAN on this server"} className={cn("flex items-center", !backend?.wol_enabled && "opacity-50")}>
                         <Zap className="h-3 w-3 text-amber-600 dark:text-amber-400" />
                         <Switch checked={m.wake} disabled={!backend?.wol_enabled} onCheckedChange={(v) => onChange(updateGroupMember(flow, m.key, { wake: Boolean(v) }))} aria-label={`Wake group server ${i + 1} via WoL`} className="scale-75" />

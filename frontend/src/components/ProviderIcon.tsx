@@ -14,6 +14,9 @@ export const PROVIDER_META: Record<ProviderType, { label: string; short: string;
   openai: { label: "OpenAI", short: "AI", color: "text-emerald-400", defaultBaseUrl: "https://api.openai.com", placeholderUrl: "https://api.openai.com", healthPath: "/v1/models", cloud: true },
   anthropic: { label: "Anthropic Claude", short: "A", color: "text-amber-300", defaultBaseUrl: "https://api.anthropic.com", placeholderUrl: "https://api.anthropic.com", healthPath: "/v1/models", cloud: true },
   gemini: { label: "Google Gemini", short: "G", color: "text-blue-400", defaultBaseUrl: "https://generativelanguage.googleapis.com", placeholderUrl: "https://generativelanguage.googleapis.com", healthPath: "/v1/models", cloud: true },
+  piper: { label: "Piper (text to speech)", short: "P", color: "text-lime-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:5000", healthPath: "/health", cloud: false },
+  voicebox: { label: "Voicebox", short: "VB", color: "text-pink-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:17493", healthPath: "/health", cloud: false },
+  whispercpp: { label: "whisper.cpp (speech to text)", short: "W", color: "text-cyan-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8080", healthPath: "/health", cloud: false },
 };
 
 export function providerLabel(provider: ProviderType): string {

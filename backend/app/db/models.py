@@ -36,6 +36,10 @@ class ProviderType(str, enum.Enum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     GEMINI = "gemini"
+    # Media servers (stored like every value above: a VARCHAR(32), no database change needed).
+    PIPER = "piper"  # OHF-Voice/piper1-gpl HTTP server: text to speech
+    VOICEBOX = "voicebox"  # jamiepine/voicebox: text to speech and speech to text
+    WHISPERCPP = "whispercpp"  # whisper.cpp server: speech to text
 
 
 class BackendStatus(str, enum.Enum):
@@ -62,6 +66,35 @@ class OfflinePolicy(str, enum.Enum):
     FAIL_IMMEDIATELY = "FAIL_IMMEDIATELY"  # return an error, do not wake, do not fall back
     WAKE_ON_DEMAND = "WAKE_ON_DEMAND"  # send WoL, hold the request until online (or timeout -> error)
     FALLBACK_MODEL = "FALLBACK_MODEL"  # answer from the fallback model/server (optionally waking primary)
+
+
+# What a backend server may be sent. A server stores the ones it serves in `BackendServer.capabilities`; NULL means
+# what its provider serves by default (`PROVIDER_DEFAULT_CAPABILITIES`), which for every provider RMT had before the
+# media endpoints is exactly the three text endpoints, so an upgraded server is sent what it always was.
+CAPABILITIES = ("chat", "completions", "embeddings", "stt", "tts", "image", "video")
+DEFAULT_CAPABILITIES = ("chat", "completions", "embeddings")
+# What each provider's transport can serve at all: the Anthropic / Gemini translators speak text only.
+PROVIDER_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {
+    ProviderType.ANTHROPIC: DEFAULT_CAPABILITIES,
+    ProviderType.GEMINI: DEFAULT_CAPABILITIES,
+    ProviderType.PIPER: ("tts",),
+    ProviderType.VOICEBOX: ("stt", "tts"),
+    ProviderType.WHISPERCPP: ("stt",),
+}
+# A media server is sent what it serves; every other provider defaults to the text endpoints.
+PROVIDER_DEFAULT_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {
+    ProviderType.PIPER: ("tts",),
+    ProviderType.VOICEBOX: ("stt", "tts"),
+    ProviderType.WHISPERCPP: ("stt",),
+}
+
+
+def provider_capabilities(provider: ProviderType) -> tuple[str, ...]:
+    return PROVIDER_CAPABILITIES.get(provider, CAPABILITIES)
+
+
+def default_capabilities(provider: ProviderType) -> tuple[str, ...]:
+    return PROVIDER_DEFAULT_CAPABILITIES.get(provider, DEFAULT_CAPABILITIES)
 
 
 def _enum(enum_cls, name: str):
@@ -231,14 +264,36 @@ class BackendServer(Base):
     models_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Server picture shown on the topology and in the builder: a file name inside {data_dir}/avatars, like User's.
     avatar_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # What this server may be sent (CAPABILITIES, migration 0017). NULL = its provider's default, chat / completions /
+    # embeddings for every server that existed before, so the engine never sends them media requests.
+    capabilities: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # Model / voice names the admin lists by hand, for servers without a model list (whisper.cpp) or to add names
+    # the list misses. Routed and listed on /v1/models like discovered ones. NULL = none.
+    manual_models: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
+    @property
+    def model_names(self) -> list[str]:
+        """Every model this server serves: the discovered ones, then the hand-listed ones it did not report."""
+        discovered = list(self.discovered_models or [])
+        return discovered + [m for m in self.manual_models or [] if m not in discovered]
+
     def hosts_model(self, model: str) -> bool:
-        return model in (self.discovered_models or [])
+        return model in (self.discovered_models or []) or model in (self.manual_models or [])
+
+    @property
+    def effective_capabilities(self) -> tuple[str, ...]:
+        if self.capabilities is None:
+            return default_capabilities(self.provider_type)
+        stored = set(self.capabilities)
+        return tuple(c for c in CAPABILITIES if c in stored)
+
+    def supports(self, capability: str) -> bool:
+        return capability in self.effective_capabilities
 
 
 RACE_STRATEGIES = ("complete", "token", "ping")
@@ -408,3 +463,32 @@ class RequestLog(Base):
 
     api_key: Mapped[ApiKey | None] = relationship("ApiKey", lazy="selectin")
     user: Mapped[User | None] = relationship("User", lazy="selectin")
+
+
+class MediaJob(Base):
+    """An asynchronous media job started through RMT (a video render, migration 0018). Clients only ever see
+    `public_id`, RMT's own id: every later read of the job goes to the server that started it (`backend_id`,
+    `upstream_id`), with the current custom headers of the rule target that started it (`route_id`, `target_slot`),
+    and only for the key that started it (or an admin). Expired rows are purged periodically."""
+
+    __tablename__ = "media_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    endpoint: Mapped[str] = mapped_column(String(64), default="videos", nullable=False)
+    backend_id: Mapped[int] = mapped_column(ForeignKey("backend_servers.id", ondelete="CASCADE"), nullable=False, index=True)
+    upstream_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    requested_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    upstream_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Who may read it: the key that started it (a deleted key's jobs are admin-only), or anonymous callers for a job
+    # started without a key.
+    api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    anonymous: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # The rule target that started the job: its slot ("primary", "fallback", "b<backend id>", like header refs) on
+    # `route_id`. Every read sends that target's custom headers as they are then, never a stored copy; none once the
+    # rule is deleted (SET NULL) or the slot sends to another server. NULL for auto-routed jobs.
+    route_id: Mapped[int | None] = mapped_column(ForeignKey("model_routes.id", ondelete="SET NULL"), nullable=True)
+    target_slot: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)

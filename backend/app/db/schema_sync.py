@@ -157,6 +157,50 @@ def apply_0016(conn: Connection) -> None:
     _add_columns(conn, "model_route_race_targets", [sa.Column("params", sa.JSON(), nullable=True)])
 
 
+def apply_0017(conn: Connection) -> None:
+    """Revision 0017: media foundation. Backend capabilities (NULL = the provider's default, chat / completions /
+    embeddings for every existing server, so nothing they are sent changes) and a hand-written model / voice list."""
+    _add_columns(
+        conn, "backend_servers",
+        [sa.Column("capabilities", sa.JSON(), nullable=True), sa.Column("manual_models", sa.JSON(), nullable=True)],
+    )
+
+
+def apply_0018(conn: Connection) -> None:
+    """Revision 0018: media_jobs (video jobs started through RMT, read back on the same server by the same key, with
+    the current custom headers of the rule target that started them)."""
+    target = [sa.Column("route_id", sa.Integer(), nullable=True), sa.Column("target_slot", sa.String(length=64), nullable=True)]
+    if sa.inspect(conn).has_table("media_jobs"):
+        # Unreleased first drafts of this revision stored a copy of the headers (upstream_headers, left unused).
+        _add_columns(conn, "media_jobs", target)
+        return
+    metadata = sa.MetaData()
+    for referenced in ("backend_servers", "api_keys", "users", "model_routes"):  # stand-ins so the foreign keys compile
+        sa.Table(referenced, metadata, sa.Column("id", sa.Integer(), primary_key=True))
+    table = sa.Table(
+        "media_jobs", metadata,
+        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
+        sa.Column("public_id", sa.String(length=64), nullable=False),
+        sa.Column("endpoint", sa.String(length=64), nullable=False),
+        sa.Column("backend_id", sa.Integer(), sa.ForeignKey("backend_servers.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("upstream_id", sa.String(length=255), nullable=False),
+        sa.Column("requested_model", sa.String(length=255), nullable=False),
+        sa.Column("upstream_model", sa.String(length=255), nullable=True),
+        sa.Column("api_key_id", sa.Integer(), sa.ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True),
+        sa.Column("user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
+        sa.Column("anonymous", sa.Boolean(), nullable=False),
+        sa.Column("route_id", sa.Integer(), sa.ForeignKey("model_routes.id", ondelete="SET NULL"), nullable=True),
+        sa.Column("target_slot", sa.String(length=64), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Index("ix_media_jobs_public_id", "public_id", unique=True),
+        sa.Index("ix_media_jobs_backend_id", "backend_id"),
+        sa.Index("ix_media_jobs_api_key_id", "api_key_id"),
+        sa.Index("ix_media_jobs_expires_at", "expires_at"),
+    )
+    table.create(conn)
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -170,3 +214,5 @@ def sync_schema(conn: Connection) -> None:
     apply_0014(conn)
     apply_0015(conn)
     apply_0016(conn)
+    apply_0017(conn)
+    apply_0018(conn)

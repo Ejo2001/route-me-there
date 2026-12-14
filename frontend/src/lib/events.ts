@@ -63,6 +63,8 @@ export interface InFlightStream {
   queuedAt?: number | null;
   /** Legs sent with a target's Advanced Settings, by server (each racer reports its own ROUTE_DECISION). */
   tuned?: Record<number, TunedLeg>;
+  /** The endpoint it was sent to (chat, audio.speech, images.generations, ...): media legs carry an icon. */
+  endpoint?: string;
 }
 
 /** What a target's Advanced Settings applied to one leg: parameter names and how many custom headers (never names). */
@@ -472,6 +474,7 @@ function requestOf(state: RealtimeState, event: LiveEvent, now: number): InFligh
       anonymous: isAnonymousEvent(event),
       startedAt: now,
       lastActivity: now,
+      ...(str(event.endpoint) ? { endpoint: String(event.endpoint) } : {}),
     }
   );
 }
