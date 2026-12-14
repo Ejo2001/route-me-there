@@ -123,7 +123,10 @@ jobs:
 
           # the startup banner names the version from backend/pyproject.toml and the commit passed as RMT_GIT_SHA
           banner="Route Me There v$(python3 scripts/bump_version.py --check) (${GITHUB_SHA:0:7})"
-          if ! docker logs rmt-smoke 2>&1 | grep --fixed-strings --quiet "$banner"; then
+          # grep a file, not a pipe: grep --quiet exits on the first match, and under pipefail the SIGPIPE that
+          # docker logs then gets (exit 141) would fail the check although the banner is there
+          docker logs rmt-smoke > "$RUNNER_TEMP/smoke.log" 2>&1
+          if ! grep --fixed-strings --quiet "$banner" "$RUNNER_TEMP/smoke.log"; then
             echo "::error::the container log does not contain '$banner'"; exit 1
           fi
           echo "log: $banner"
