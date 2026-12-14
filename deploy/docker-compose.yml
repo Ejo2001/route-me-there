@@ -6,7 +6,7 @@
 # The image comes from Docker Hub (linux/amd64 and linux/arm64). The `1` tag follows the 1.x line, which has no
 # breaking changes, so updating is (back up the rmt_data volume first, see docs/DEVELOPMENT.md §9):
 #   docker compose -f deploy/docker-compose.yml pull && docker compose -f deploy/docker-compose.yml up -d
-# To stay on one release, use a version tag (ejo2001/route-me-there:1.1.0) or a digest instead. To build the image
+# To stay on one release, use a version tag (ejo2001/route-me-there:1.2.0) or a digest instead. To build the image
 # from this checkout instead, uncomment the `build:` block below and run `up -d --build`.
 #
 # Two listeners (one process, one database):
