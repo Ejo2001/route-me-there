@@ -245,7 +245,9 @@ passthrough with `model` rewritten) builds an `UpstreamCall`; extra body is merg
 503; the start returns at the first body byte (timeout switch = time to first byte). `_media_response` /
 `_media_stream`: upstream status and Content-Type (handler passes it as a header, so no charset is appended, plus
 `X-Content-Type-Options: nosniff`, also on a job's `/content`), bytes
-untouched, no model emulation, `STREAM_STARTED` / `STREAM_FINISHED`, `TrackedBody` 499, tokens 0 (no estimates, no
+untouched, no model emulation, `STREAM_STARTED` / `STREAM_FINISHED`, `TrackedBody` 499, an upstream break mid-file = one warning +
+`MediaStreamAborted` (response ends without its last chunk; `bootstrap.quiet_aborted_media_streams` filters Uvicorn's
+"Exception in ASGI application" for it, installed by `create_app`; log row 502), tokens 0 (no estimates, no
 `record_ttft`, no `rmt_time_to_first_token_seconds` sample), never any content (`CONTENT_ENDPOINTS` = chat, completions). Adapters (checked against upstream source,
 Dec 2026): `piper` speech → `/synthesize` (`text`, `voice` = always the routed upstream model, the client's `voice` ignored so the
 model ACL and rules pick the voice; `length_scale = 1/speed`; WAV only:

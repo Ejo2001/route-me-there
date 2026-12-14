@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 import httpx
 import pytest
@@ -597,3 +598,64 @@ async def test_passed_through_media_bodies_are_never_sniffed(client, make_backen
     key = await make_api_key()
     for resp in (await _speak(client, key, auth_header), await _transcribe(client, key, auth_header, response_format="text")):
         assert resp.status_code == 200 and resp.headers["x-content-type-options"] == "nosniff"
+
+
+async def test_a_file_cut_off_upstream_is_one_warning_and_a_visibly_truncated_response(app, make_backend, make_api_key, fake_transport, caplog):
+    """The response must end without its last chunk (a truncated file must not look complete), but that is no crash:
+    one warning from RMT, and no "Exception in ASGI application" traceback from the server (logged here exactly the
+    way Uvicorn logs an exception that escapes the app)."""
+    srv, fake = await _media(make_backend, fake_transport, "kokoro", break_after_chunks=2)
+    key = await make_api_key()
+    body = json.dumps({"model": "tts-1", "input": "Hello", "voice": "alloy"}).encode()
+    scope = {
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+        "path": "/v1/audio/speech", "raw_path": b"/v1/audio/speech", "query_string": b"", "root_path": "",
+        "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"), (b"authorization", f"Bearer {key['raw_key']}".encode())],
+        "client": ("127.0.0.1", 50000), "server": ("testserver", 80),
+    }
+    incoming = [{"type": "http.request", "body": body, "more_body": False}]
+    sent: list[dict] = []
+
+    async def receive():
+        if incoming:
+            return incoming.pop(0)
+        await asyncio.Event().wait()  # the client stays
+
+    async def send(message):
+        sent.append(message)
+
+    caplog.clear()
+    caplog.set_level(logging.INFO)
+    try:
+        await app(scope, receive, send)
+    except Exception as exc:  # uvicorn.protocols.http: run_asgi
+        logging.getLogger("uvicorn.error").error("Exception in ASGI application\n", exc_info=exc)
+    bodies = [m for m in sent if m["type"] == "http.response.body"]
+    assert sent[0]["type"] == "http.response.start" and sent[0]["status"] == 200
+    assert b"".join(m.get("body", b"") for m in bodies) == b"".join(AUDIO_CHUNKS[:2])
+    assert all(m.get("more_body") for m in bodies)  # never completed: the client sees the file is cut off
+    problems = [(r.name, r.levelname, r.getMessage()) for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(problems) == 1 and problems[0][:2] == ("rmt.router", "WARNING") and "kokoro" in problems[0][2], problems
+    assert not any(r.exc_info for r in caplog.records)
+    await _settle(app)
+    assert [log.status_code for log in await _logs(app)] == [502]
+
+
+def test_the_quiet_filter_survives_uvicorns_logging_setup_and_lets_real_errors_through(app, caplog):
+    import uvicorn
+
+    from app.services.bootstrap import quiet_aborted_media_streams
+    from app.services.router_engine import MediaStreamAborted
+
+    quiet_aborted_media_streams()  # idempotent: create_app already installed it
+    uvicorn.Config(app, log_level="info")  # Uvicorn's dictConfig, as __main__.build_servers runs it
+    logger = logging.getLogger("uvicorn.error")
+    assert sum(type(f).__name__ == "_QuietAbortedMediaStreams" for f in logger.filters) == 1
+    logger.addHandler(caplog.handler)  # Uvicorn's config stops propagation at "uvicorn", before caplog's root handler
+    try:
+        caplog.clear()
+        for exc in (MediaStreamAborted("kokoro: reset"), ExceptionGroup("one", [MediaStreamAborted("kokoro: reset")]), RuntimeError("a real bug")):
+            logger.error("Exception in ASGI application\n", exc_info=exc)
+    finally:
+        logger.removeHandler(caplog.handler)
+    assert [type(r.exc_info[1]).__name__ for r in caplog.records] == ["RuntimeError"]

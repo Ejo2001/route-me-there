@@ -164,6 +164,12 @@ def latency_sort_key(backend: BackendServer) -> tuple[int, float, int]:
     return (degraded, float(backend.last_latency_ms), backend.id)
 
 
+class MediaStreamAborted(Exception):
+    """A media answer cut off upstream after its headers went out. Raised in place of the transport error (already
+    logged as one warning) so the response ends without its last chunk and the client sees the file is incomplete;
+    `bootstrap.quiet_aborted_media_streams` keeps the ASGI server from logging it again as a traceback."""
+
+
 class TrackedBody:
     """A response body that knows whether it was ever iterated. `close()` (called by the HTTP layer once the
     response is over, however it ended) runs `on_abandon` for a body nobody read: an async generator that never
@@ -1043,11 +1049,11 @@ class RouterEngine:
             async for chunk in start.iter_bytes():
                 yield chunk
         except (httpx.HTTPError, UpstreamError) as exc:
-            # Headers and part of the body are out: ending the response with an error is the only honest signal
-            # left (a truncated file must not look complete).
+            # Headers and part of the body are out: ending the response without its last chunk is the only honest
+            # signal left (a truncated file must not look complete). Logged here, once.
             status_code = 502
             log.warning("media response from %s aborted: %s", backend.name, exc)
-            raise
+            raise MediaStreamAborted(f"{backend.name}: {exc}") from None
         except asyncio.CancelledError:
             status_code = CLIENT_GONE
             raise

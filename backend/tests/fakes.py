@@ -139,6 +139,7 @@ class FakeBackend:
     missing_paths: set[str] = field(default_factory=set)
     busy: bool = False  # voicebox: its native /transcribe answers 202 while its model downloads
     redirect_to: str | None = None  # video job reads answer 302 to this URL (a signed download link, say)
+    break_after_chunks: int | None = None  # the connection drops (httpx.ReadError) after this many body chunks
     jobs: list[str] = field(default_factory=list)  # video jobs this server started (its own ids)
 
     requests: list[dict[str, Any]] = field(default_factory=list)
@@ -172,6 +173,8 @@ class FakeStream(httpx.AsyncByteStream):
             for i, chunk in enumerate(chunks):
                 if i and fb.chunk_delay:
                     await asyncio.sleep(fb.chunk_delay)
+                if fb.break_after_chunks is not None and i >= fb.break_after_chunks:
+                    raise httpx.ReadError("connection reset by peer")
                 fb.chunks_sent += 1
                 yield chunk
         except asyncio.CancelledError:
