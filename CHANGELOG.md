@@ -9,6 +9,30 @@ the database, environment variables, ports or established UI features
 
 ## [Unreleased]
 
+### Added
+
+- Advanced Settings for every target of a routing rule: the primary, the fallback and every race, group and load
+  balancer member. A gear on the block (or the group row) opens a drawer where you can set:
+  - generation parameters (`temperature`, `top_p`, `top_k`, `min_p`, `max_tokens`, `presence_penalty`,
+    `frequency_penalty`, `repetition_penalty`, `seed`, `stop`), each range-checked. *Override* always replaces what
+    the client sent; *Default* only fills in what it left out.
+  - a thinking level (Off, Low, Medium, High), sent the way each server type understands it: `chat_template_kwargs`
+    for vLLM, llama.cpp and other OpenAI-compatible servers, `reasoning_effort` for Ollama and OpenAI, `think` on
+    Ollama's native API, and the thinking settings of Claude and Gemini. Nothing is added to your messages.
+  - up to 20 custom headers. Values are stored encrypted and shown masked; RMT's own authentication and framing
+    headers cannot be replaced.
+  - an extra body: raw JSON merged into the final upstream request.
+- Settings apply only to the requests sent to that target, on chat and completions. A fallback, another race
+  candidate or the next group member never inherits them, and embeddings pass unchanged.
+- "Copy to all members" for race, load balancer and group blocks, and a dot on every block that has settings.
+- The live Test Request applies the settings of saved rules and of unsaved drafts.
+- The topology marks a request leg sent with settings as `⚙ tuned`. `ROUTE_DECISION` events carry the names of
+  what was applied and a count of custom headers, never a header name or value. The kiosk hides both whenever it
+  hides model names.
+- API: `primary_params` and `fallback_params` on routing rules, and `params` on race targets. Leaving them out of
+  an update keeps what is stored, so existing API clients keep working unchanged. Migration 0016 adds the columns;
+  existing rules start without settings and route exactly as before.
+
 ## [1.1.0] - 2026-12-14
 
 ### Added

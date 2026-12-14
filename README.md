@@ -210,6 +210,7 @@ print(reply.choices[0].message.content)
 
 - 🧭 **Zero-config routing.** Every model your servers report is reachable by name, pooled with automatic failover.
 - 🧩 **Visual routing builder.** Drag-and-drop fallbacks, races and load balancers, and test a draft before saving.
+- 🎛️ **Per-server tuning.** Switch thinking off, pin a temperature or add headers for one server in a rule.
 - 🚦 **Fair queuing.** Per-server concurrency limits, overflow to free servers, then a first-come, first-served line.
 - 💤 **Energy-saving Wake-on-LAN.** Sleeping servers wake on demand, and the request waits until they are up.
 - 🔒 **Offline-first & private.** Runs air-gapped: zero telemetry, no CDNs, and the admin UI on its own port.
@@ -293,6 +294,7 @@ print(reply.choices[0].message.content)
 |---|---|
 | 🧭 **Smart Auto-Routing** | Every model a server reports on `/v1/models` (or Ollama's `/api/tags`) is reachable by name with zero configuration. Several servers with the same model form a pool: free servers first, then the lowest latency, with automatic failover. |
 | 🧩 **Visual routing builder** | Drag-and-drop canvas: *Incoming Model Request ➔ Route to Server ➔ If Offline / Fails ➔ another server*, plus Race, Timeout Switch, Group and Load Balancer blocks, workspaces, and a Test Request block that sends a real request through your unsaved draft. |
+| 🎛️ **Advanced Settings per target** | A gear on every server in a rule (primary, fallback, race, group and load-balancer members) sets generation parameters (temperature, top P / K, min P, max tokens, penalties, seed, stop) that override the client's or only fill in what it left out, a thinking level sent the way each server understands it (vLLM, llama.cpp, Ollama, OpenAI, Claude, Gemini; nothing is added to your messages), custom headers stored encrypted and never shown again, and a raw extra body. They apply to that server's requests only: a fallback or another race member never inherits them. |
 | 🏁 **Multi-server race** | Send one request to several servers; the first to finish (or to answer, or to produce a token) wins, the rest are cancelled. |
 | 💤 **Energy-saving Wake-on-LAN** | Sleeping servers are checked with a bare TCP connect (never an HTTP request that resets idle timers), woken with a magic packet or a webhook relay, and the request is held until they are up. |
 | 👥 **Multi-user RBAC & quotas** | Users with feature permissions, allowed servers and models, and request / token quotas per minute, hour, day, week and month. Users only see their own keys, logs and traffic. |
