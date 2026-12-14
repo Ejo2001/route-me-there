@@ -72,13 +72,19 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" 'v*' > "$RUNNER_TEMP/released.txt"
-          tags=$(python3 scripts/release_tags.py "$VERSION" < "$RUNNER_TEMP/released.txt" | tr '\n' ' ')
+          # Not piped into tr: a pipe's status is its last command's, so a failing release_tags.py would go unnoticed.
+          if ! python3 scripts/release_tags.py "$VERSION" < "$RUNNER_TEMP/released.txt" > "$RUNNER_TEMP/tags.txt"; then
+            echo "::error::scripts/release_tags.py could not work out the Docker Hub tags for $VERSION"; exit 1
+          fi
+          tags=$(tr '\n' ' ' < "$RUNNER_TEMP/tags.txt")
           echo "Docker Hub tags: $tags"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
 
       - name: The images the test suites run in (the ones deploy/Dockerfile pins)
         run: |
-          pick() { sed -nE "$1" deploy/Dockerfile | head -n 1; }
+          # The first substitution, then quit (T skips the q while nothing matched). No `| head -n 1`: pick returns
+          # sed's own status, so an unreadable Dockerfile fails here.
+          pick() { sed -nE "$1;T;q" deploy/Dockerfile; }
           node=$(pick 's/^FROM (node:[^ ]+) AS frontend$/\1/p')
           python=$(pick 's/^FROM (python:[^ ]+) AS runtime$/\1/p')
           uv=$(pick 's/^COPY --from=(ghcr\.io\/astral-sh\/uv:[^ ]+) .*/\1/p')
