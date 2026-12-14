@@ -97,14 +97,14 @@ The complete list is in https://github.com/Ejo2001/route-me-there/blob/main/.env
 | Tag | Meaning |
 |---|---|
 | `1` | the newest 1.x release (recommended): `docker pull` brings fixes and features without breaking changes |
-| `1.1` | the newest 1.1.x release |
-| `1.1.0` | exactly that release |
+| `1.2` | the newest 1.2.x release |
+| `1.2.0` | exactly that release |
 | `latest` | the newest release of any major version |
-| `1.2.0-rc.1` | a release candidate, published only under its exact tag |
+| `1.3.0-rc.1` | a release candidate, published only under its exact tag |
 
 Images are multi-arch (`linux/amd64`, `linux/arm64`: Raspberry Pi 4 / 5 with a 64-bit OS). They carry OCI labels, an
 SBOM and build provenance. To freeze a deployment, use the digest from the release notes:
-`ejo2001/route-me-there:1.1.0@sha256:…`.
+`ejo2001/route-me-there:1.2.0@sha256:…`.
 
 ## Which version am I running?
 

@@ -391,9 +391,9 @@ docker run --rm -e TLS_ENABLED=false -p 8080:8080 -p 8000:8000 rmt:dev   # banne
 
 The image builds for `linux/amd64` and `linux/arm64` (a Raspberry Pi 4 / 5 with a 64-bit OS builds it natively with
 the commands above). To build the arm64 image on an amd64 machine, set up QEMU for Buildx (Docker Desktop has it) and
-run `docker buildx build --platform linux/arm64 -f deploy/Dockerfile -t rmt:arm64 --load .`; CI builds and boots both.
-32-bit ARM (`linux/arm/v7`) is not supported: the uv image has no such variant and most locked wheels have no
-32-bit ARM build.
+run `docker buildx build --platform linux/arm64 -f deploy/Dockerfile -t rmt:arm64 --load .`. CI builds and boots
+both, each on a native runner of its architecture. 32-bit ARM (`linux/arm/v7`) is not supported: the uv image has no
+such variant and most locked wheels have no 32-bit ARM build.
 
 The build context is the repository root. `.dockerignore` keeps your local installs (`node_modules`, `.venv`), build
 output, `.env` files and the data directory out of it, so a `node_modules` built for your machine never replaces the
@@ -495,8 +495,10 @@ A release is a `vX.Y.Z` tag on `main`. Pushing it runs `release.yml`, which:
 
 1. checks that the tag matches every recorded version and that `CHANGELOG.md` has a section for it;
 2. runs both test suites;
-3. smoke-tests the image;
-4. pushes `linux/amd64` + `linux/arm64` to Docker Hub as `ejo2001/route-me-there`, with provenance and an SBOM;
+3. builds and smoke-tests `linux/amd64` and `linux/arm64`, each on a native runner of its architecture
+   (`ubuntu-24.04`, `ubuntu-24.04-arm`), and pushes each by digest, with provenance and an SBOM;
+4. once both are pushed, joins them into one multi-arch image and gives it its tags on Docker Hub as
+   `ejo2001/route-me-there` (`docker buildx imagetools create`), so no tag ever points at one architecture alone;
 5. creates the GitHub Release.
 
 The steps, the tag scheme and the one-time setup (Docker Hub token, repository secrets, tag ruleset) are in
@@ -514,10 +516,10 @@ permissions unless they need more.
 | Workflow | Triggers | Jobs | Run it locally |
 |---|---|---|---|
 | **CI Tests** (`ci-tests.yml`) | pull requests and pushes to `main`, manual | `uv sync --locked` + `uv run pytest`; `npm ci` + `npm test` + `npm run build`; `scripts/bump_version.py --check` (one version in `pyproject.toml`, `package.json` and both lockfiles) | [6.3](#63-the-full-check-before-a-pull-request), [9.2](#92-one-version-one-source) |
-| **Docker Build** (`docker-build.yml`) | pull requests and pushes to `main`, manual | builds `deploy/Dockerfile` for linux/amd64 and linux/arm64 (arm64 under QEMU; BuildKit cache per architecture), checks each image's platform and that it runs as non-root, boots it and probes both listeners, including the dual-port 404s, and that its log names the version and commit | [7.3](#73-building-and-running-the-docker-image) |
+| **Docker Build** (`docker-build.yml`) | pull requests and pushes to `main`, manual | builds `deploy/Dockerfile` for linux/amd64 and linux/arm64, each on a native runner (`ubuntu-24.04`, `ubuntu-24.04-arm`; BuildKit cache per architecture), checks each image's platform and that it runs as non-root, boots it and probes both listeners, including the dual-port 404s, and that its log names the version and commit | [7.3](#73-building-and-running-the-docker-image) |
 | **Security Scan** (`security-scan.yml`) | pull requests and pushes to `main`, **weekly** (Mondays 04:17 UTC), manual | CodeQL (Python, JavaScript/TypeScript, workflow files; `security-extended`), dependency review of new dependencies, `npm audit` + `npm audit signatures`, `pip-audit` over the hashed `uv.lock` export | [7.2](#72-adding-or-upgrading-a-dependency) |
 | **Dependency Pin Check** (`dependency-pin-check.yml`) | pull requests and pushes to `main`, manual | `uv lock --check`, then `.github/scripts/check_pins.py` | [6.3](#63-the-full-check-before-a-pull-request) |
-| **Release** (`release.yml`) | pushed `v*.*.*` tags only, never pull requests | the tag equals every recorded version and has a CHANGELOG section; both test suites in the Dockerfile's pinned base images; an amd64 smoke test; a `linux/amd64` + `linux/arm64` push to Docker Hub with OCI labels, provenance and an SBOM; the GitHub Release. No third-party actions: plain `git`, `docker buildx`, `gh` and digest-pinned images | [RELEASING.md](../RELEASING.md) |
+| **Release** (`release.yml`) | pushed `v*.*.*` tags only, never pull requests | the tag equals every recorded version and has a CHANGELOG section; both test suites in the Dockerfile's pinned base images; `linux/amd64` and `linux/arm64` each built, smoke-tested and pushed by digest on a native runner, with OCI labels, provenance and an SBOM; the Docker Hub tags on the multi-arch index only once both are pushed; the GitHub Release. No third-party actions: plain `git`, `docker buildx`, `gh` and digest-pinned images | [RELEASING.md](../RELEASING.md) |
 
 ### The dependency pin check
 

@@ -6,7 +6,7 @@
 # The image comes from Docker Hub (linux/amd64 and linux/arm64). The `1` tag follows the 1.x line, which has no
 # breaking changes, so updating is (back up the rmt_data volume first, see docs/DEVELOPMENT.md §9):
 #   docker compose -f deploy/docker-compose.yml pull && docker compose -f deploy/docker-compose.yml up -d
-# To stay on one release, use a version tag (ejo2001/route-me-there:1.1.0) or a digest instead. To build the image
+# To stay on one release, use a version tag (ejo2001/route-me-there:1.2.0) or a digest instead. To build the image
 # from this checkout instead, uncomment the `build:` block below and run `up -d --build`.
 #
 # Two listeners (one process, one database):
@@ -55,8 +55,11 @@ services:
       MAX_JSON_BODY_KB: ${MAX_JSON_BODY_KB:-1024}
       # Reverse proxies whose X-Forwarded-For is believed (empty = 127.0.0.1,::1, a proxy on this host)
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-}
-      # Optional: external PostgreSQL / MySQL / Redis
-      # DATABASE_URL: postgresql+asyncpg://rmt:password@postgres:5432/rmt   (or mysql+aiomysql://…; otherwise pick the engine in the /setup wizard)
+      # Empty (default): SQLite in /data, or the engine picked in the /setup wizard. Set it in deploy/.env to force an
+      # external PostgreSQL (postgresql+asyncpg://rmt:password@postgres:5432/rmt) or MySQL (mysql+aiomysql://…) and
+      # hide the wizard's database step.
+      DATABASE_URL: ${DATABASE_URL:-}
+      # Optional: external Redis
       # REDIS_URL: redis://redis:6379/0
     volumes:
       - rmt_data:/data

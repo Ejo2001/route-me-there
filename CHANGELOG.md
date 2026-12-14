@@ -9,6 +9,8 @@ the database, environment variables, ports or established UI features
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-15
+
 ### Added
 
 - Advanced Settings for every target of a routing rule: the primary, the fallback and every race, group and load
@@ -74,7 +76,16 @@ the database, environment variables, ports or established UI features
 - API: `capabilities` and `manual_models` on backend servers (null = the provider's default / none). Migration 0017
   adds them; migration 0018 adds the `media_jobs` table.
 
+### Fixed
+
+- `DATABASE_URL` set in `deploy/.env` now reaches the container. `deploy/docker-compose.yml` only mentioned it in a
+  comment, so the engine chosen there was ignored. Left empty or unset, RMT still uses SQLite in `/data` (or the
+  engine picked in the setup wizard), exactly as before.
+
 ## [1.1.0] - 2026-12-14
+
+v1.1.0 was tagged, but no image was published: the release workflow timed out building `linux/arm64` under QEMU,
+so neither the Docker Hub tags below nor a GitHub Release exist for it. 1.2.0 is the first release on Docker Hub.
 
 ### Added
 
@@ -133,6 +144,7 @@ The first release.
 - **Deployment**: a digest-pinned multi-arch image (`linux/amd64`, `linux/arm64`), a zero-config Docker Compose file
   and Kustomize bases for one replica (SQLite) or several (PostgreSQL and Redis).
 
-[Unreleased]: https://github.com/Ejo2001/route-me-there/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Ejo2001/route-me-there/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Ejo2001/route-me-there/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Ejo2001/route-me-there/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Ejo2001/route-me-there/releases/tag/v1.0.0

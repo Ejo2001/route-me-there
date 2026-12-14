@@ -165,3 +165,27 @@ async def test_forced_database_url_blocks_wizard_database_step(settings, monkeyp
             assert denied.status_code == 409
             ok = await c.post("/api/auth/setup", json={"username": "owner", "password": "longpassword1"})
             assert ok.status_code == 201 and application.state.db.url == forced
+
+
+@pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+async def test_unset_or_empty_database_url_leaves_the_database_to_the_wizard(settings, monkeypatch, value):
+    """Compose passes an empty DATABASE_URL when deploy/.env leaves it blank: that must behave exactly like no
+    DATABASE_URL at all. SQLite in the data directory, the wizard's database step offered, and the engine the wizard
+    stores used on the next start (a forced DATABASE_URL ignores it, see above)."""
+    if value is None:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("DATABASE_URL", value)
+    application, app_settings = _fresh_app(monkeypatch)
+    async with LifespanManager(application):
+        assert application.state.db.url == f"sqlite+aiosqlite:///{(settings.data_dir / 'rmt.db').as_posix()}"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t", headers=wizard_headers(application)) as c:
+            status = (await c.get("/api/auth/setup-status")).json()
+            assert status == {"needs_setup": True, "database_url_forced": False, "database_engine": "sqlite"}
+    from app.core.config import save_persisted_db_config
+
+    chosen = f"sqlite+aiosqlite:///{(settings.data_dir / 'chosen.db').as_posix()}"
+    save_persisted_db_config(app_settings, chosen, application.state.secret_box.encrypt, {"engine": "sqlite"})
+    restarted, restarted_settings = _fresh_app(monkeypatch)
+    async with LifespanManager(restarted):
+        assert restarted.state.db.url == chosen and not restarted_settings.database_url_is_forced

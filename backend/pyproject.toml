@@ -1,6 +1,6 @@
 [project]
 name = "rmt"
-version = "1.1.0"
+version = "1.2.0"
 description = "RMT (Route Me There): self-hosted OpenAI-compatible LLM router and gateway"
 requires-python = ">=3.12"
 dependencies = [
