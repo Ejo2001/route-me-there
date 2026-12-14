@@ -184,6 +184,9 @@ class KioskPrivacy:
                     out[name] = HIDDEN_MODEL
             out.pop("message", None)
             out.pop("reason", None)
+            # Advanced Settings applied to a leg (names, a header count): hidden together with the models.
+            out.pop("applied_params", None)
+            out.pop("applied_headers", None)
         return out
 
 

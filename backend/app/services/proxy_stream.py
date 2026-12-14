@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import time
@@ -45,6 +46,32 @@ HOP_BY_HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
     "transfer-encoding", "upgrade", "content-length", "content-encoding", "host",
 }
+
+
+@dataclass(frozen=True)
+class UpstreamOverrides:
+    """What a target's Advanced Settings still add to one attempt once `target_settings.resolve` has applied the typed
+    parameters: the thinking level (mapped per provider by `translators`), an RFC 7386 merge patch over the final
+    upstream body (after translation) and custom headers (sent after RMT's own, which the deny-list keeps them from
+    replacing)."""
+
+    thinking: str | None = None
+    extra_body: dict[str, Any] | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+def merge_patch(target: Any, patch: Any) -> Any:
+    """RFC 7386 JSON merge patch: objects merge key by key, null removes a key, anything else replaces. New objects are
+    built, so neither argument is changed."""
+    if not isinstance(patch, dict):
+        return copy.deepcopy(patch)
+    out = dict(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            out.pop(key, None)
+        else:
+            out[key] = merge_patch(out.get(key), value)
+    return out
 
 
 class UpstreamError(Exception):
@@ -139,6 +166,15 @@ def _auth_headers(backend: BackendServer, api_key: str | None) -> dict[str, str]
     return headers
 
 
+def _with_custom_headers(headers: dict[str, str], overrides: UpstreamOverrides | None) -> dict[str, str]:
+    """RMT's own headers plus the target's custom ones; a custom header replaces a same-named one in any case (e.g.
+    Accept). Authentication headers are on the deny-list, so they are never replaced."""
+    if overrides is None or not overrides.headers:
+        return headers
+    custom = {name.lower() for name in overrides.headers}
+    return {**{k: v for k, v in headers.items() if k.lower() not in custom}, **overrides.headers}
+
+
 def _filter_headers(headers: httpx.Headers) -> dict[str, str]:
     return {k: v for k, v in headers.items() if k.lower() not in HOP_BY_HOP}
 
@@ -217,15 +253,20 @@ async def start_openai_upstream(
     api_key: str | None,
     stream: bool,
     on_connect: Callable[[], None] | None = None,
+    overrides: UpstreamOverrides | None = None,
 ) -> UpstreamStart:
     url = join_url(backend.base_url, ENDPOINT_PATHS[endpoint])
     body = dict(payload)
     body["model"] = upstream_model
     if endpoint != "embeddings":
         body["stream"] = stream
+    if overrides is not None and overrides.thinking is not None:
+        translators.openai_thinking(body, backend.provider_type.value, overrides.thinking)
     # Streams only report exact token counts when asked to, so ask on the client's behalf.
     usage_injected = stream and endpoint != "embeddings" and _request_stream_usage(body)
-    headers = _auth_headers(backend, api_key)
+    if overrides is not None and overrides.extra_body:
+        body = merge_patch(body, overrides.extra_body)
+    headers = _with_custom_headers(_auth_headers(backend, api_key), overrides)
     started = time.perf_counter()
 
     async def send() -> httpx.Response:
@@ -355,15 +396,19 @@ async def start_translated_upstream(
     stream: bool,
     public_model: str,
     on_connect: Callable[[], None] | None = None,
+    overrides: UpstreamOverrides | None = None,
 ) -> UpstreamStart:
     stream = stream and endpoint != "embeddings"
+    thinking = {"thinking": overrides.thinking} if overrides is not None and overrides.thinking is not None else {}
     try:
-        path, body = translator.build_request(endpoint, payload, upstream_model, stream)
+        path, body = translator.build_request(endpoint, payload, upstream_model, stream, **thinking)
     except TranslationError as exc:
         raise UpstreamError(f"{backend.name}: {exc}", 400, None, retriable=False) from exc
+    if overrides is not None and overrides.extra_body:
+        body = merge_patch(body, overrides.extra_body)  # after translation: the provider's own field names
     base = backend.base_url or DEFAULT_CLOUD_BASES.get(backend.provider_type, "")
     url = join_url(base, path)
-    request = client.build_request("POST", url, json=body, headers=_auth_headers(backend, api_key))
+    request = client.build_request("POST", url, json=body, headers=_with_custom_headers(_auth_headers(backend, api_key), overrides))
     started = time.perf_counter()
     try:
         response = await client.send(request, stream=True)
@@ -459,22 +504,23 @@ async def start_upstream(
     stream: bool,
     public_model: str,
     on_connect: Callable[[], None] | None = None,
+    overrides: UpstreamOverrides | None = None,
 ) -> UpstreamStart:
     """Start one upstream request. `on_connect` is called once the server answered with a 2xx status (before any
-    body has been read)."""
+    body has been read). `overrides`: the target's Advanced Settings for this attempt (None = none)."""
     api_key = decrypt_key(box, backend)
     translator = TRANSLATED_PROVIDERS.get(backend.provider_type)
     if translator is not None:
-        return await start_translated_upstream(client, backend, translator, endpoint, payload, upstream_model, api_key, stream, public_model, on_connect)
+        return await start_translated_upstream(client, backend, translator, endpoint, payload, upstream_model, api_key, stream, public_model, on_connect, overrides)
     if backend.provider_type == ProviderType.OLLAMA:
         try:
-            return await start_openai_upstream(client, backend, endpoint, payload, upstream_model, api_key, stream, on_connect)
+            return await start_openai_upstream(client, backend, endpoint, payload, upstream_model, api_key, stream, on_connect, overrides)
         except UpstreamError as exc:
             if exc.status_code not in OLLAMA_NATIVE_FALLBACK_STATUSES:
                 raise
             log.info("%s: OpenAI-compatible endpoint answered HTTP %s; using the native Ollama API", backend.name, exc.status_code)
-            return await start_translated_upstream(client, backend, translators.OLLAMA, endpoint, payload, upstream_model, api_key, stream, public_model, on_connect)
-    return await start_openai_upstream(client, backend, endpoint, payload, upstream_model, api_key, stream, on_connect)
+            return await start_translated_upstream(client, backend, translators.OLLAMA, endpoint, payload, upstream_model, api_key, stream, public_model, on_connect, overrides)
+    return await start_openai_upstream(client, backend, endpoint, payload, upstream_model, api_key, stream, on_connect, overrides)
 
 
 async def read_until(start: UpstreamStart, stop: Callable[[bytes], bool] | None = None) -> UpstreamStart:

@@ -21,6 +21,7 @@ backend/  FastAPI (async) + SQLAlchemy 2.0 async + httpx         frontend/  Reac
    app/services/router_engine.py  routing / fallback / race         src/components/FlowCanvas.tsx   visual builder
    app/services/proxy_stream.py   httpx transport (passthrough)     src/components/TopologyGraph.tsx live topology
    app/services/translators.py    Anthropic / Gemini / Ollama       src/components/EndpointBanner.tsx URLs + Quick Connect
+   app/services/target_settings.py per-target settings              src/components/AdvancedSettingsDrawer.tsx (+ lib/advanced.ts)
    app/services/health_worker.py  probes, status transitions        src/pages/*           Dashboard, Backends, RoutesPage,
    app/services/wol_service.py    magic packets + webhooks + detect_mac                                SecurityAndLogs, Users, Settings, Setup
    app/services/event_bus.py      in-memory / Redis pub-sub         deploy/   Dockerfile, docker-compose.yml, k8s/{base,standard,ha}
@@ -165,6 +166,40 @@ closes it when the response ends. A client that left before the body was read (t
 its own `finally` never runs) gets the upstream closed and a `REQUEST_COMPLETED` with status 499, so no topology
 keeps a ghost "in flight" request.
 
+### Advanced Settings (per target)
+Every responding target of a rule (primary, fallback, each race / group / balancer member) may carry settings that
+RMT injects into the requests it sends to that target only: `ModelRoute.primary_params` / `fallback_params` and
+`ModelRouteRaceTarget.params` (migration 0016, `JSON(none_as_null=True)`, NULL = none = the request goes exactly as
+before). Stored shape, versioned: `{"v": 1, "params": [{name, value, mode}], "thinking": {level, mode}, "extra_body":
+{...}, "headers": [{name, value_encrypted}]}`. Validation lives in `services/target_settings.py` (shared by
+`schemas.TargetSettingsIn` and the engine): typed, range-checked parameters (`PARAM_NAMES`), `mode` `override` (UI
+default) or `default` (only if the client sent nothing), thinking `off|low|medium|high`, `extra_body` ≤ 16 KB without
+`RESERVED_BODY_KEYS`, ≤ 20 headers whose names are HTTP tokens outside `DENIED_HEADERS` (auth, framing,
+`proxy_stream.HOP_BY_HOP`) and `x-rmt-*`, values printable ASCII ≤ 4 KB (httpx sends ASCII). **API:** header values
+are encrypted with `app.state.secret_box` and returned as `MASK` plus `ref` (`<route id>:primary|fallback|b<backend
+id>`); `admin_routes._encode_settings` (before `_apply`) turns a mask back into the stored ciphertext from `ref` or the
+same slot of the rule being saved, using the state before the save (a `ref` may name another rule: Copy to all
+members, shared blocks); an unresolvable mask is a 422. On PUT a settings field left out is **kept** (`KEEP`, via
+`model_fields_set`) and `null` clears; `RouteBase` clears primary / fallback params when that target does not exist.
+`_apply` keeps race rows, so members keep their params. `bootstrap`'s `RequestValidationError` handler masks header
+values in 422 inputs (`redact_validation_error`). **Engine:** `_attempt(..., settings=)` (each caller passes its own
+target's settings; auto-pool none) calls `target_settings.resolve` on a **deep copy** of the payload (chat and
+completions only; `ctx.request.payload` is never changed, so logs, quotas and the next attempt see the client's
+request), skips `UNSUPPORTED_PARAMS` per provider, writes `max_tokens` as `max_completion_tokens` for OpenAI chat,
+strips the client's thinking controls in override mode, and hands `proxy_stream.UpstreamOverrides(thinking,
+extra_body, headers)` to `start_upstream` (None without settings: the old call). The transport maps thinking
+(`translators.openai_thinking` for passthrough providers; `thinking=` of `anthropic_request` / `gemini_request` /
+`ollama_request`), applies `merge_patch` (RFC 7386) **after** translation and sends custom headers after `_auth_headers`
+(case-insensitive replace; health probes and discovery never get them). Thinking map (checked against upstream docs,
+Dec 2026; never text in the messages): vllm `chat_template_kwargs.enable_thinking` + `reasoning_effort` for levels;
+llamacpp `enable_thinking`, off also `reasoning_effort: "none"`; strata / openai_compat `enable_thinking`; ollama `/v1`
+`reasoning_effort` (`"none"` = off), native `think`; openai `reasoning_effort`; anthropic `disabled` / `adaptive` +
+`output_config.effort` (budget-only Claude ≤ 4.5: `enabled` + `budget_tokens` 2048/8192/16384 below `max_tokens`;
+`temperature` / `top_k` dropped while thinking); gemini 2.5 `thinkingBudget` (0/1024/8192/24576), 3+ `thinkingLevel`
+(`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`). `ROUTE_DECISION` carries `applied_params` (names) and `applied_headers` (count)
+only when something applied; header names and values never reach events, logs or errors. Tests:
+`tests/test_advanced_settings.py`.
+
 ### State shared via `app.state`
 `settings`, `db` (engine + session factory), `secret` (the application secret: JWTs, setup code), `secret_box` (Fernet),
 `login_limiter` / `kiosk_limiter` (`auth.LoginRateLimiter`), `hardware` (`services/hardware.HardwareMonitor`), `gateway` (`GatewayRuntime`, in-memory mirror of
@@ -218,7 +253,8 @@ mount and shows the keypad unless the server says the token is valid; when the l
 `GET /api/kiosk/topology` (snapshot + stats) and the WebSocket `/api/kiosk/topology/stream`; `KioskPrivacy` strips
 users not in `GatewaySettings.kiosk_shown_users` ("Show Specific Users on Kiosk": ticked = shown, so new accounts
 stay hidden until ticked; migration 0010 filled it from the old `kiosk_hidden_users`, which is no longer read),
-hidden keys (and model names when `kiosk_show_models` is off, MAC addresses always) server side. The
+hidden keys (and model names, plus `applied_params` / `applied_headers`, when `kiosk_show_models` is off, MAC addresses
+always) server side. The
 privacy switches live only in Settings → Kiosk Display Mode (users on, keys hidden by default). "Lock / Exit
 Kiosk" calls `/api/auth/kiosk-logout` and goes to `/login` (back to the keypad inside a frame: only the kiosk may be
 embedded, see §6.3 **Web UI headers**). Every control and the cursor are hidden until the
@@ -428,7 +464,16 @@ the race block: dropped standalone, wired from a trigger's `Route to ➔` into i
 `addBalancerBlock`; an existing direct target becomes its first backend), and its `BACKENDS ➔` source port fans out
 to any number of Route to Server blocks (`balancer:out`, `balancer->backend`, members kept in `Flow.race`). It has
 no model list and no backup port, and compiles to `BALANCER` with the members as `race_targets`.
-`ModelCombobox` never applies a suggestion while the user types: Enter keeps the typed text unless a suggestion was
+**Advanced Settings** (see §2 **Advanced Settings (per target)**): `FlowStep.settings` (group members too) round-trips
+through `flowFromRoute` / `compileFlow` (always emitted, `null` = none, so clearing reaches the server; problems from
+`lib/advanced.settingsProblems` block saving and `isDirty` sees changes). A gear (`TuneButton`, `Frame`'s `actions`
+slot; aria-label "Advanced settings", group rows "Advanced settings for group server N") opens
+`AdvancedSettingsDrawer` (state in `CanvasInner`, `Shared.onTune`); `data-testid="settings-dot"` marks tuned targets.
+Race, balancer and group members offer *Copy to all members* (`copySettingsToMembers`; masked headers carry their
+`ref`). `settings` is a `SHARED_FIELDS` entry (compared as JSON). `RoutesPage` writes drafts through
+`scrubFlowSecrets`: typed header values never reach localStorage. The topology keeps `InFlightStream.tuned` per
+backend from ROUTE_DECISION and marks that gateway ➔ server leg `⚙ tuned` (cable tag, backend card); `TopologyGraph`'s
+`showModels` (kiosk: `show_models`) hides it. `ModelCombobox` never applies a suggestion while the user types: Enter keeps the typed text unless a suggestion was
 reached with the arrow keys, and the optional `onCommit` fires only on Enter or a click. The
 4th palette block, **Test Request**, is a real node (indigo; there is no drawer or toolbar button), and there can be
 any number of them (`test:<id>` nodes, `test-wire:<id>` wires, each with its own run; stored in

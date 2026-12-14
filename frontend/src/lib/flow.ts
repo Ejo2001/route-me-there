@@ -12,7 +12,8 @@
  * compileFlow() turns a complete Flow into the RouteInput payload the API accepts; describeFlow() renders the
  * live plain-English sentence. Framework-free so it is unit tested directly.
  */
-import type { Backend, RaceStrategy, Route, RouteInput } from "./api";
+import { normalizeSettings, scrubHeaderValues, settingsProblems } from "./advanced";
+import type { Backend, RaceStrategy, Route, RouteInput, TargetSettings } from "./api";
 
 /** Trigger value meaning "any model": the rule catches every request without a more specific rule. */
 export const CATCH_ALL = "*";
@@ -56,6 +57,8 @@ export interface FlowStep {
    * one block with a wire from every rule using it; its server, model and wake settings are kept in sync.
    */
   link?: string;
+  /** Advanced Settings of this target (generation parameters, thinking, extra body, custom headers); null = none. */
+  settings?: TargetSettings | null;
 }
 
 /** Seconds a fresh Timeout block waits for the primary. */
@@ -167,10 +170,10 @@ export function flowFromRoute(route: Route, timeoutStyle?: TimeoutStyle): Flow {
   const same = (upstream: string | null) => (upstream && upstream !== route.public_model_name ? upstream : "");
   const fallback: FlowStep | null =
     route.fallback_backend_id !== null
-      ? newStep({ key: `r${route.id}-fallback`, backend_id: route.fallback_backend_id, upstream_model: same(route.fallback_upstream_model), wake: route.fallback_wake_if_sleeping })
+      ? newStep({ key: `r${route.id}-fallback`, backend_id: route.fallback_backend_id, upstream_model: same(route.fallback_upstream_model), wake: route.fallback_wake_if_sleeping, settings: route.fallback_params ?? null })
       : null;
   if (route.routing_mode === "BALANCER") {
-    const backends = route.race_targets.map((t) => newStep({ key: `r${route.id}-b${t.backend_id}`, backend_id: t.backend_id, upstream_model: same(t.upstream_model_name === CATCH_ALL ? null : t.upstream_model_name), wake: t.wake_if_sleeping }));
+    const backends = route.race_targets.map((t) => newStep({ key: `r${route.id}-b${t.backend_id}`, backend_id: t.backend_id, upstream_model: same(t.upstream_model_name === CATCH_ALL ? null : t.upstream_model_name), wake: t.wake_if_sleeping, settings: t.params ?? null }));
     return { key: `route-${route.id}`, routeId: route.id, model: route.public_model_name, kind: "balancer", primary: null, fallback: null, race: backends, loose: [], enabled: route.is_enabled, workspace: workspaceOf(route), balancer: {} };
   }
   if (route.routing_mode === "LOAD_BALANCE") {
@@ -185,7 +188,7 @@ export function flowFromRoute(route: Route, timeoutStyle?: TimeoutStyle): Flow {
       loose: [],
       enabled: route.is_enabled,
       workspace: workspaceOf(route),
-      group: { key: `r${route.id}-group`, members: route.race_targets.map((t) => newStep({ key: `r${route.id}-m${t.backend_id}`, backend_id: t.backend_id, upstream_model: same(t.upstream_model_name), wake: t.wake_if_sleeping })) },
+      group: { key: `r${route.id}-group`, members: route.race_targets.map((t) => newStep({ key: `r${route.id}-m${t.backend_id}`, backend_id: t.backend_id, upstream_model: same(t.upstream_model_name), wake: t.wake_if_sleeping, settings: t.params ?? null })) },
     };
   }
   if (route.routing_mode === "RACE_FASTEST") {
@@ -196,7 +199,7 @@ export function flowFromRoute(route: Route, timeoutStyle?: TimeoutStyle): Flow {
       kind: "race",
       primary: null,
       fallback,
-      race: route.race_targets.map((t) => newStep({ key: `r${route.id}-t${t.backend_id}`, backend_id: t.backend_id, upstream_model: same(t.upstream_model_name), wake: t.wake_if_sleeping })),
+      race: route.race_targets.map((t) => newStep({ key: `r${route.id}-t${t.backend_id}`, backend_id: t.backend_id, upstream_model: same(t.upstream_model_name), wake: t.wake_if_sleeping, settings: t.params ?? null })),
       loose: [],
       enabled: route.is_enabled,
       workspace: workspaceOf(route),
@@ -211,6 +214,7 @@ export function flowFromRoute(route: Route, timeoutStyle?: TimeoutStyle): Flow {
           upstream_model: same(route.primary_upstream_model),
           // With a fallback, "wake" on the primary means "wake it in the background while the backup answers".
           wake: route.offline_policy === "WAKE_ON_DEMAND" || (route.offline_policy === "FALLBACK_MODEL" && route.fallback_wake_primary),
+          settings: route.primary_params ?? null,
         })
       : null;
   const seconds = route.timeout_seconds ?? null;
@@ -325,6 +329,54 @@ export function updateGroupMember(flow: Flow, key: string, patch: Partial<FlowSt
 
 export function removeGroupMember(flow: Flow, key: string): Flow {
   return flow.group ? updateGroup(flow, { members: flow.group.members.filter((m) => m.key !== key) }) : flow;
+}
+
+// ------------------------------------------------------------------ advanced settings
+/** The block `key` belongs to when it has members (race, load balancer or group), with every member's step. */
+export function membersOf(flow: Flow, key: string): FlowStep[] | null {
+  if ((flow.kind === "race" || flow.kind === "balancer") && flow.race.some((s) => s.key === key)) return flow.race;
+  if (flow.group?.members.some((m) => m.key === key)) return flow.group.members;
+  return null;
+}
+
+/** "Copy to all members": every member of the race / load balancer / group block gets the settings of member `key`.
+ * Stored header values travel by their ref, so they are copied without ever being shown. */
+export function copySettingsToMembers(flow: Flow, key: string): Flow {
+  const members = membersOf(flow, key);
+  const source = members?.find((s) => s.key === key);
+  if (!members || !source) return flow;
+  const settings = source.settings ? (JSON.parse(JSON.stringify(source.settings)) as TargetSettings) : null;
+  const copy = (s: FlowStep) => (s.key === key ? s : { ...s, settings: settings ? (JSON.parse(JSON.stringify(settings)) as TargetSettings) : null });
+  if (members === flow.race) return { ...flow, race: flow.race.map(copy) };
+  return updateGroup(flow, { members: flow.group!.members.map(copy) });
+}
+
+/** The step `key` of `flow` wherever it is (group members included). */
+export function findAnyStep(flow: Flow, key: string): FlowStep | null {
+  return findStep(flow, key)?.step ?? flow.group?.members.find((m) => m.key === key) ?? null;
+}
+
+/** Set the Advanced Settings of step `key` (a group member too). */
+export function setStepSettings(flow: Flow, key: string, settings: TargetSettings | null): Flow {
+  const value = normalizeSettings(settings);
+  if (flow.group?.members.some((m) => m.key === key)) return updateGroupMember(flow, key, { settings: value });
+  return updateStep(flow, key, { settings: value });
+}
+
+/** `flow` as kept in localStorage: header values the user typed (not yet stored, so not masked) are left out. */
+export function scrubFlowSecrets(flow: Flow): Flow {
+  const scrub = (s: FlowStep) => {
+    const settings = scrubHeaderValues(s.settings);
+    return settings === s.settings ? s : { ...s, settings };
+  };
+  return {
+    ...flow,
+    primary: flow.primary && scrub(flow.primary),
+    fallback: flow.fallback && scrub(flow.fallback),
+    race: flow.race.map(scrub),
+    loose: flow.loose.map(scrub),
+    ...(flow.group ? { group: { ...flow.group, members: flow.group.members.map(scrub) } } : {}),
+  };
 }
 
 export function removeTimeoutBlock(flow: Flow): Flow {
@@ -533,21 +585,24 @@ export function dropLooseLinks(flow: Flow): Flow {
  */
 export function linkBlock(into: Flow, source: { handle: FlowHandle; stepKey?: string }, host: FlowStep, hostId: string): Flow {
   if (allSteps(into).some((s) => s.link === hostId)) return into; // already wired into this block
-  const step = newStep({ backend_id: host.backend_id, upstream_model: host.upstream_model, wake: host.wake, link: hostId });
+  const step = newStep({ backend_id: host.backend_id, upstream_model: host.upstream_model, wake: host.wake, settings: host.settings ?? null, link: hostId });
   const merged: Flow = { ...into, loose: [...into.loose, step] };
   const next = connectBlocks(merged, source, step.key);
   return next === merged ? into : dropLooseLinks(next);
 }
 
-/** Server settings a shared block keeps the same in every rule wired into it. */
-export const SHARED_FIELDS = ["backend_id", "upstream_model", "wake"] as const;
+/** Server settings a shared block keeps the same in every rule wired into it (Advanced Settings included). */
+export const SHARED_FIELDS = ["backend_id", "upstream_model", "wake", "settings"] as const;
+
+// Compared by value: settings are objects that round-trip through JSON (drafts in localStorage).
+const sameField = (a: FlowStep, b: FlowStep, f: (typeof SHARED_FIELDS)[number]) => (f === "settings" ? JSON.stringify(a.settings ?? null) === JSON.stringify(b.settings ?? null) : a[f] === b[f]);
 
 /** `flow` with every step drawn as `hostId` given the host's server settings (null if nothing changed). */
 export function syncLinked(flow: Flow, hostId: string, host: FlowStep): Flow | null {
-  const stale = allSteps(flow).filter((s) => s.link === hostId && SHARED_FIELDS.some((f) => s[f] !== host[f]));
+  const stale = allSteps(flow).filter((s) => s.link === hostId && SHARED_FIELDS.some((f) => !sameField(s, host, f)));
   if (!stale.length) return null;
   let next = flow;
-  for (const s of stale) next = updateStep(next, s.key, { backend_id: host.backend_id, upstream_model: host.upstream_model, wake: host.wake });
+  for (const s of stale) next = updateStep(next, s.key, { backend_id: host.backend_id, upstream_model: host.upstream_model, wake: host.wake, settings: host.settings ?? null });
   return next;
 }
 
@@ -657,6 +712,7 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
     if (step.backend_id === null) problems.push(`Pick a server for the ${label} block.`);
     else if (!backendsById.has(step.backend_id)) problems.push(`The ${label} server no longer exists.`);
     else if (step.wake && !backendsById.get(step.backend_id)!.wol_enabled) problems.push(`${nameOf(step.backend_id)} has no Wake-on-LAN configured, so it cannot be woken on demand.`);
+    for (const p of settingsProblems(step.settings)) problems.push(`Advanced settings of the ${label} block: ${p}`);
   };
   if (flow.standalone) return { input: null, problems: ["This block has no trigger yet: add an Incoming Model Request block and drag its Route to ➔ port onto this block."] };
   if (!model) problems.push("Choose which requested model this rule applies to.");
@@ -708,6 +764,8 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
 
   const upstream = (step: FlowStep) => step.upstream_model.trim() || model;
   const fallback = flow.fallback;
+  // Always sent (null = none), so removing a target's settings clears them on the server.
+  const params = (step: FlowStep | null) => (step ? normalizeSettings(step.settings) : null);
   if (flow.kind === "balancer") {
     return {
       problems,
@@ -723,9 +781,11 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
         fallback_wake_if_sleeping: false,
         is_enabled: flow.enabled,
         workspace: workspaceOf(flow),
-        race_targets: flow.race.map((s) => ({ backend_id: s.backend_id!, upstream_model_name: upstream(s), priority_weight: 1, wake_if_sleeping: s.wake })),
+        race_targets: flow.race.map((s) => ({ backend_id: s.backend_id!, upstream_model_name: upstream(s), priority_weight: 1, wake_if_sleeping: s.wake, params: params(s) })),
         race_strategy: "complete",
         timeout_seconds: null,
+        primary_params: null,
+        fallback_params: null,
       },
     };
   }
@@ -746,9 +806,11 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
         is_enabled: flow.enabled,
         workspace: workspaceOf(flow),
         // "same as requested" members keep the requested name: the server hosting it is picked at request time
-        race_targets: members.map((s) => ({ backend_id: s.backend_id!, upstream_model_name: upstream(s), priority_weight: 1, wake_if_sleeping: s.wake })),
+        race_targets: members.map((s) => ({ backend_id: s.backend_id!, upstream_model_name: upstream(s), priority_weight: 1, wake_if_sleeping: s.wake, params: params(s) })),
         race_strategy: "complete",
         timeout_seconds: null,
+        primary_params: null,
+        fallback_params: params(fallback),
       },
     };
   }
@@ -771,6 +833,8 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
         race_targets: [],
         race_strategy: "complete",
         timeout_seconds: timeout ? timeout.seconds : inlineTimeout,
+        primary_params: params(primary),
+        fallback_params: params(fallback),
       },
     };
   }
@@ -788,9 +852,11 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
       fallback_wake_if_sleeping: Boolean(fallback?.wake),
       is_enabled: flow.enabled,
       workspace: workspaceOf(flow),
-      race_targets: flow.race.map((s) => ({ backend_id: s.backend_id!, upstream_model_name: upstream(s), priority_weight: 1, wake_if_sleeping: s.wake })),
+      race_targets: flow.race.map((s) => ({ backend_id: s.backend_id!, upstream_model_name: upstream(s), priority_weight: 1, wake_if_sleeping: s.wake, params: params(s) })),
       race_strategy: flow.raceStrategy ?? "complete",
       timeout_seconds: null,
+      primary_params: null,
+      fallback_params: params(fallback),
     },
   };
 }

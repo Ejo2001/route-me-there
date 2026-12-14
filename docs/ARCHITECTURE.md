@@ -20,6 +20,7 @@
    8. [Health checks, model discovery and Wake-on-LAN](#18-health-checks-model-discovery-and-wake-on-lan)
    9. [Frontend architecture](#19-frontend-architecture)
    10. [Observability endpoints and metrics](#110-observability-endpoints-and-metrics)
+   11. [Per-target Advanced Settings](#111-per-target-advanced-settings)
 2. [Concurrency & Queuing](#2-concurrency--queuing)
    1. [Design goals](#21-design-goals)
    2. [Why not `asyncio.Semaphore`?](#22-why-not-asynciosemaphore)
@@ -357,6 +358,60 @@ The `model` label is the matched rule's name (`*` for the catch-all rule) or a m
 (`RequestContext.metric_model`), never the free-form name a client sent, so clients cannot add series. A requested
 model name longer than 255 characters (the request log's column) is refused with `400` before routing.
 
+### 1.11 Per-target Advanced Settings
+
+Every target that can answer a request (the primary, the fallback, and every race, group and load balancer member)
+can carry **Advanced Settings**: things RMT adds to the requests it sends to *that* target, without touching the
+client. The typical case is "always switch thinking off for the model Home Assistant uses".
+
+**What a target can set** (`services/target_settings.py`, validated by `TargetSettingsIn` in `api/schemas.py`):
+
+| Setting | Rules |
+|---|---|
+| Parameters | `temperature` (0–2), `top_p` (0–1), `top_k` (integer ≥ 0), `min_p` (0–1), `max_tokens` (integer ≥ 1), `presence_penalty` and `frequency_penalty` (-2 to 2), `repetition_penalty` (> 0), `seed` (integer), `stop` (a string or up to 4). Each has a mode: `override` always replaces what the client sent, `default` only fills it in when the client sent nothing. |
+| Thinking | `off`, `low`, `medium` or `high`, with the same two modes. Chat requests only. |
+| Extra body | A JSON object (16 KB at most) merged into the final upstream body **after** translation, with RFC 7386 semantics (`null` removes a key). It may not set `model`, `messages`, `prompt`, `stream` or `stream_options`. Stored in plain text. |
+| Custom headers | Up to 20. Names are HTTP tokens and may not be `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Goog-Api-Key`, `Anthropic-Version`, `Cookie`, `Host`, `Content-Length`, `Content-Type`, `Transfer-Encoding`, a hop-by-hop header or anything starting with `X-RMT-`. Values are printable ASCII (no CR / LF), at most 4 KB, and stored encrypted. |
+
+**Storage.** `model_routes.primary_params`, `model_routes.fallback_params` and `model_route_race_targets.params`
+(migration 0016) hold a versioned object: `{"v": 1, "params": [...], "thinking": {...}, "extra_body": {...},
+"headers": [{"name", "value_encrypted"}]}`. NULL means no settings, and the request goes exactly as it did before.
+Header values are encrypted with the application's `SecretBox`, like upstream API keys. The API returns each one as
+`"••••••••"` plus a `ref` (`<rule id>:primary|fallback|b<server id>`) saying where it is stored; sending the mask back
+(with its `ref`, or on the same target) keeps the stored value, which is how *Copy to all members* and shared blocks
+move a value without anyone seeing it. On an update a settings field that is left out is kept and `null` clears it,
+so clients that do not know about the feature never wipe it. A rejected header value is never echoed in the `422`.
+
+**Applying them.** `RouterEngine._attempt` receives the settings of the target it is about to try and calls
+`target_settings.resolve`, which works on a **deep copy** of the client's payload: one attempt's settings never reach
+a fallback, another race candidate or the next group member, and the request log and quotas still see what the
+client sent. Embeddings and every endpoint other than chat and completions are never touched. Parameters a provider
+cannot take are not sent: OpenAI answers HTTP 400 to unknown fields (`top_k`, `min_p`, `repetition_penalty`), and the
+Anthropic and Gemini translators have nothing to map some of them to. `max_tokens` goes to OpenAI chat as
+`max_completion_tokens`. In `override` mode the client's own thinking controls (`reasoning_effort`, `reasoning`,
+`think`, `thinking`, `chat_template_kwargs.enable_thinking`) are removed first. The transport then adds the thinking
+switch, merges the extra body and sends the custom headers after RMT's own (`proxy_stream.UpstreamOverrides`).
+
+**Thinking, per provider type.** Nothing is ever written into the messages (no `/no_think`). Each mapping was checked
+against the server's documentation or source; a model can still ignore it, and the extra body can send whatever a
+particular model needs instead.
+
+| Provider type | Off | Low / Medium / High |
+|---|---|---|
+| `vllm` | `chat_template_kwargs.enable_thinking: false` | `enable_thinking: true` and `reasoning_effort: <level>` |
+| `llamacpp` | `enable_thinking: false` and `reasoning_effort: "none"` (honoured since llama.cpp PR #26045) | `enable_thinking: true` (llama.cpp ignores other effort values) |
+| `strata`, `openai_compat` | `enable_thinking: false` | `enable_thinking: true` |
+| `ollama` (`/v1`) | `reasoning_effort: "none"` | `reasoning_effort: <level>` |
+| `ollama` (native `/api/chat` fallback) | `think: false` | `think: "<level>"` |
+| `openai` | `reasoning_effort: "none"` (refused with 400 by models that cannot switch reasoning off) | `reasoning_effort: <level>` |
+| `anthropic` | `thinking: {"type": "disabled"}` (refused by always-on models) | `thinking: {"type": "adaptive"}` and `output_config: {"effort": <level>}`; Claude 4.5 and older get `{"type": "enabled", "budget_tokens": 2048 / 8192 / 16384}` instead. `temperature` and `top_k` are dropped while thinking. |
+| `gemini` | 2.5: `thinkingConfig.thinkingBudget: 0` (2.5 Pro cannot switch off); 3 and later: `thinkingLevel: "MINIMAL"` | 2.5: budget 1024 / 8192 / 24576; 3 and later: `LOW` / `MEDIUM` / `HIGH` |
+
+**Visibility.** `ROUTE_DECISION` carries `applied_params` (the names of what was applied) and `applied_headers` (a
+count); header names and values never appear in events, logs, request logs or errors. The topology marks such a leg
+`⚙ tuned`, and the kiosk drops both fields, and the mark, whenever it hides model names. Only accounts with
+*Manage Model Routes* can change settings; the live test request applies them, for saved rules and unsaved drafts.
+
 ---
 
 ## 2. Concurrency & Queuing
@@ -638,10 +693,10 @@ Schema changes are **additive only** (RMT is at V1, see [CONTRIBUTING.md](../CON
 existing databases two ways:
 
 1. **At startup**, `Database.init_schema` runs `Base.metadata.create_all` (creates missing tables) and then
-   `schema_sync.sync_schema`, a sequence of idempotent `apply_NNNN(conn)` steps (`apply_0005` … `apply_0013`) that add
+   `schema_sync.sync_schema`, a sequence of idempotent `apply_NNNN(conn)` steps (`apply_0005` … `apply_0016`) that add
    missing columns and flip defaults. A database created by any older RMT version is brought up to date without
    Alembic.
-2. **With Alembic** (`backend/alembic/versions/0001` … `0013`), for operators who manage migrations explicitly:
+2. **With Alembic** (`backend/alembic/versions/0001` … `0016`), for operators who manage migrations explicitly:
    `uv run alembic upgrade head`. Each revision calls the same `apply_NNNN` step, so both paths produce the same schema.
 
 Retired columns stay in place and are stored empty (for example `model_routes.balanced_models`, retired by
@@ -654,8 +709,8 @@ revision 0008): dropping a column would break a rollback to an older RMT.
 | `users` | accounts, role (admin / user), feature permissions, allowed servers and models, quotas, avatar file name | passwords as Argon2 hashes |
 | `api_keys` | client keys: owner, ACL, limits (rpm, rpd, tokens per day / month, max uses), expiry, last and recent client IPs | only the SHA-256 of the key and an 8-character display prefix are stored |
 | `backend_servers` | upstream servers: provider type, base URL, encrypted upstream API key, health status and latency, discovered models, Wake-on-LAN settings, `max_concurrent_requests`, avatar file name | upstream keys are Fernet-encrypted |
-| `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace | `*` is the catch-all rule |
-| `model_route_race_targets` | members of race, group and load-balancer rules | unique per (`route_id`, `backend_id`) |
+| `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace, Advanced Settings of the primary and the fallback | `*` is the catch-all rule; custom header values encrypted |
+| `model_route_race_targets` | members of race, group and load-balancer rules, each with its own Advanced Settings | unique per (`route_id`, `backend_id`) |
 | `gateway_settings` | one row: API access mode, model emulation, chat-content logging, endpoint alias slug, Smart Auto-Routing, kiosk options, topology lane cap | mirrored in memory by `GatewayRuntime` |
 | `request_logs` | one row per request: requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP | prompt and response text only when *Log chat prompts & responses* is on |
 
@@ -743,11 +798,12 @@ request. `backend/tests/test_security_hardening.py` guards these rules.
 | Kiosk passcode (10 digits) | Argon2 hash; the plain passcode is shown once | `gateway_settings` |
 | Client API keys (`rmt-sk-` + 40 random characters) | SHA-256 hex digest plus an 8-character display prefix | `api_keys` |
 | Upstream provider API keys | Fernet ciphertext; key derived from the application secret with HKDF-SHA256 | `backend_servers` |
+| Custom header values (Advanced Settings) | Fernet ciphertext, returned only as a mask | `model_routes`, `model_route_race_targets` |
 | Database URL chosen in the wizard | Fernet ciphertext | `db_config.json` |
 | Session tokens | not stored: HS256 JWTs signed with the application secret, carried in an HttpOnly cookie; revoked by moving the account's `session_epoch` | browser; epoch in `users` |
 
-**Rotating `RMT_SECRET_KEY`** signs everyone out (old JWTs no longer verify) **and makes every stored upstream API key
-and `db_config.json` undecryptable** (`unable to decrypt stored secret (RMT_SECRET_KEY changed?)`). Plan a rotation as
+**Rotating `RMT_SECRET_KEY`** signs everyone out (old JWTs no longer verify) **and makes every stored upstream API key,
+custom header value and `db_config.json` undecryptable** (a header that cannot be decrypted is left out of the request) (`unable to decrypt stored secret (RMT_SECRET_KEY changed?)`). Plan a rotation as
 "rotate, then re-enter upstream keys and re-run the database step", and back the secret up with the database.
 RMT refuses to start with an `RMT_SECRET_KEY` shorter than 32 characters or an `RMT_ADMIN_PASSWORD` shorter than 8,
 and with the example values of the shipped templates; the error names the variable, never its value.
@@ -1010,8 +1066,9 @@ CIDR when other workloads share the cluster, and **never keep `*` once a Service
   counts, key, user and client IP. Prompt and response text are captured only while an admin has switched on
   *Log chat prompts & responses* (`log_chat_content`), and never written to the application log.
 - **Kiosk privacy is enforced server-side.** The kiosk receives users only if they are ticked in *Show Specific Users
-  on Kiosk* (new accounts stay hidden), keys are hidden by default, model names can be hidden, and MAC addresses are
-  always removed (`kiosk.KioskPrivacy`), so hiding something never depends on the browser.
+  on Kiosk* (new accounts stay hidden), keys are hidden by default, model names can be hidden (and with them the
+  `applied_params` / `applied_headers` of tuned requests), and MAC addresses are always removed
+  (`kiosk.KioskPrivacy`), so hiding something never depends on the browser.
 - **Hardware metrics stay local.** CPU and memory readings go only to the gateway's own topology sockets (see
   [5.2](#52-websocket-endpoints-and-frames)); they are never sent off the machine. "No telemetry" means nothing about
   RMT or its users leaves your network.
@@ -1316,7 +1373,7 @@ visibility, and **Max Connection Visuals**. Controls and the cursor fade out 5 s
 | `REQUEST_STARTED` | `RouterEngine.handle` | a request was accepted and is being routed (`model`, `routing_mode`, `endpoint`, `stream`) |
 | `REQUEST_QUEUED` | `RouterEngine._queued_event` | the request waits at the gateway for a slot (`backend`, `position`, `active`, `limit`) |
 | `BACKEND_BUSY` | `RouterEngine._busy_event` | a server was skipped because it is at its limit (`active`, `limit`, `overflow_backend`) |
-| `ROUTE_DECISION` | `RouterEngine._attempt` | a slot is owned and the request is being sent (`backend`, `model`, `upstream_model`, `fallback_used`) |
+| `ROUTE_DECISION` | `RouterEngine._attempt` | a slot is owned and the request is being sent (`backend`, `model`, `upstream_model`, `fallback_used`; with Advanced Settings also `applied_params` (names) and `applied_headers` (a count)) |
 | `STREAM_STARTED` | `_tracked_stream` | the first chunk is on its way to the client |
 | `STREAM_FINISHED` | `_tracked_stream` | `data: [DONE]` (or the end of the stream) reached the client |
 | `REQUEST_COMPLETED` | `_record` | the request is over and logged: status (`499` = client gone), tokens, duration |
@@ -1369,7 +1426,8 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `backend/app/api/observability.py` | `/metrics`, `/healthz`, `/readyz`, status summary |
 | `backend/app/services/router_engine.py` | routing, fallback, race, groups, timeout switch, stream tracking, request logging |
 | `backend/app/services/backend_load.py` | concurrency slots, the gateway queue, load ranking |
-| `backend/app/services/proxy_stream.py`, `translators.py` | upstream transport and protocol translation |
+| `backend/app/services/proxy_stream.py`, `translators.py` | upstream transport and protocol translation, the thinking switch per provider |
+| `backend/app/services/target_settings.py` | per-target Advanced Settings: validation, encryption and masking, applying them to one attempt |
 | `backend/app/services/health_worker.py`, `wol_service.py`, `model_sync.py` | probes, wake-ups, model discovery |
 | `backend/app/services/event_bus.py`, `in_flight.py`, `hardware.py` | event fan-out, late-joiner state, host metrics |
 | `backend/app/services/ports.py`, `alias.py` | inference-port wrapper, endpoint alias and admin-port guard |
@@ -1380,4 +1438,5 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `frontend/src/components/TopologyGraph.tsx` | topology layout, camera, cards and arms |
 | `frontend/src/pages/KioskTopology.tsx` | kiosk page, passcode screen, overlays |
 | `frontend/src/components/FlowCanvas.tsx`, `lib/flow.ts` | visual routing builder |
+| `frontend/src/components/AdvancedSettingsDrawer.tsx`, `lib/advanced.ts` | the Advanced Settings drawer of a target |
 | `deploy/` | Dockerfile, Compose, Kubernetes manifests, container health check |

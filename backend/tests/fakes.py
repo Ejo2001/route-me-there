@@ -184,7 +184,7 @@ class FakeTransport(httpx.AsyncBaseTransport):
             return httpx.Response(200, json={"ok": True}, request=request)
 
         payload = json.loads(request.content or b"{}")
-        fb.requests.append({"path": path, "body": payload, "auth": request.headers.get("authorization")})
+        fb.requests.append({"path": path, "body": payload, "auth": request.headers.get("authorization"), "headers": dict(request.headers)})
         try:
             if fb.ttfb:
                 await asyncio.sleep(fb.ttfb)

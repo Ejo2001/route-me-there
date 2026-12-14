@@ -27,7 +27,7 @@ import { Avatar } from "@/components/Avatar";
 import { ProviderIcon, providerLabel } from "@/components/ProviderIcon";
 import { StatusBadge } from "@/components/StatusBadge";
 import { displayState, type ApiKey } from "@/lib/api";
-import { armLift, armLiftFor, capLanes, edgeKey, heldAtGateway, MAX_LANES_PER_HOP, formatElapsed, keyEdgeKey, modelLabel, requestArms, type BackendLive, type ClientSeen, type EdgeKind, type EdgeState, type HardwareSample, type InFlightStream, type RequestPhase } from "@/lib/events";
+import { armLift, armLiftFor, capLanes, edgeKey, heldAtGateway, MAX_LANES_PER_HOP, formatElapsed, keyEdgeKey, modelLabel, requestArms, tunedSummary, type BackendLive, type ClientSeen, type EdgeKind, type EdgeState, type HardwareSample, type InFlightStream, type RequestPhase } from "@/lib/events";
 import { finite, mergeNodes } from "@/lib/graph";
 import { useAppTheme } from "@/hooks/useAppTheme";
 import { cn, formatBytes, formatCompact, formatMs, formatNumber, usageTone } from "@/lib/utils";
@@ -68,6 +68,8 @@ interface BackendData extends Record<string, unknown> {
   now: number;
   requests: number;
   color?: string;
+  /** False on a kiosk that hides model names: no "⚙ tuned" chips either. */
+  showModels?: boolean;
 }
 interface ClientData extends Record<string, unknown> {
   kind: "key" | "user" | "anonymous";
@@ -131,6 +133,8 @@ interface ArmEdgeData extends Record<string, unknown> {
   waitingFor?: string;
   /** "Show Cable Labels": false draws the bare wires without their cable tag. */
   showTags?: boolean;
+  /** Sent with the target's Advanced Settings: what was tuned (names only), shown as "⚙ tuned" on the tag. */
+  tuned?: string;
 }
 type AnimatedEdgeType = Edge<AnimatedEdgeData, "animated">;
 type ArmEdgeType = Edge<ArmEdgeData, "arm">;
@@ -364,11 +368,13 @@ export const TAG_CHAR_WIDTH = 12;
 /** Sleeve padding + zip-tie clip + gap + plate padding, on each side of the text. */
 export const TAG_INSET = 24;
 const TAG_CLIP = 5;
+/** Marks a leg sent with the target's Advanced Settings (the gear glyph is ~2 characters wide). */
+export const TUNED_MARK = " ⚙ tuned";
 /** The text of one tag, shortened with "…" so the whole tag stays within `maxWidth`. */
-export function cableTagText(arrow: string, elapsed: string, label: string, overflow: number | undefined, maxWidth: number): { label: string; more: string; width: number } {
+export function cableTagText(arrow: string, elapsed: string, label: string, overflow: number | undefined, maxWidth: number, tuned = false): { label: string; more: string; width: number } {
   const more = overflow ? ` +${overflow} more` : "";
   // the arrow glyph is ~1.5 characters wide, the hourglass emoji ~2
-  const fixed = `${arrow} ${elapsed} · `.length + more.length + (arrow === "⏳" ? 2 : 1);
+  const fixed = `${arrow} ${elapsed} · `.length + more.length + (arrow === "⏳" ? 2 : 1) + (tuned ? TUNED_MARK.length + 1 : 0);
   const room = Math.max(1, Math.floor((maxWidth - 2 * TAG_INSET) / TAG_CHAR_WIDTH) - fixed);
   const fitted = label.length > room ? `${label.slice(0, Math.max(0, room - 1))}…` : label;
   return { label: fitted, more, width: (fixed + fitted.length) * TAG_CHAR_WIDTH + 2 * TAG_INSET };
@@ -418,13 +424,13 @@ export function segmentDash(from: number, to: number, length: number): string {
  * from the wire's own curve (dashes of a cloned path), with the text on a `<textPath>` so the whole tag bends
  * with the arc (`➔ 6.12s · model`).
  */
-export function CableTag({ geometry, arrow, color, elapsed, label, more, direction, fallback, title }: { geometry: CableTagGeometry; arrow: string; color: string; elapsed: string; label: string; more?: string; direction: RequestPhase; fallback?: boolean; title: string }) {
+export function CableTag({ geometry, arrow, color, elapsed, label, more, direction, fallback, tuned, title }: { geometry: CableTagGeometry; arrow: string; color: string; elapsed: string; label: string; more?: string; direction: RequestPhase; fallback?: boolean; tuned?: boolean; title: string }) {
   const { d, length, start, center, end } = geometry;
   const clipGap = 5;
   const clips = `0 ${start + clipGap} ${TAG_CLIP} ${end - start - 2 * (clipGap + TAG_CLIP)} ${TAG_CLIP} ${length + 1}`;
   const segment = { d, fill: "none", strokeLinecap: "butt" as const };
   return (
-    <g className="arm-label cable-tag" data-testid="request-arm-label" data-direction={direction} data-fallback={fallback ? "true" : undefined} style={{ pointerEvents: "visibleStroke" }}>
+    <g className="arm-label cable-tag" data-testid="request-arm-label" data-direction={direction} data-fallback={fallback ? "true" : undefined} data-tuned={tuned ? "true" : undefined} style={{ pointerEvents: "visibleStroke" }}>
       <title>{title}</title>
       {geometry.textD && <path id={geometry.textPathId} d={geometry.textD} fill="none" stroke="none" />}
       <path {...segment} className="cable-tag-outline" strokeWidth={42} strokeDasharray={segmentDash(start - 1, end + 1, length)} />
@@ -434,6 +440,7 @@ export function CableTag({ geometry, arrow, color, elapsed, label, more, directi
       <text className="cable-tag-text" dy="0.35em">
         <textPath href={`#${geometry.textPathId}`} startOffset={center} textAnchor="middle">
           <tspan aria-label={direction === "response" ? "Response" : "Queued request"}>{arrow}</tspan> {elapsed} <tspan opacity={0.6}>·</tspan> {label}
+          {tuned ? <tspan className="cable-tag-tuned" opacity={0.85} data-testid="tuned-badge">{TUNED_MARK}</tspan> : null}
           {more ? <tspan className="cable-tag-more">{more}</tspan> : null}
         </textPath>
       </text>
@@ -464,7 +471,7 @@ function ArmEdgeComponent({ id, sourceX, sourceY, targetX, targetY, data }: Edge
   // model while it waits at its server (the tag's colour already says it is waiting).
   const arrow = responding ? placement.arrow : "⏳";
   const label = responding ? (data?.responseLabel ?? "") : `${data?.routed ? "" : "Queued · "}${data?.requestLabel ?? ""}`;
-  const text = cableTagText(arrow, data?.elapsed ?? "", label, data?.overflow, labelWidth);
+  const text = cableTagText(arrow, data?.elapsed ?? "", label, data?.overflow, labelWidth, Boolean(data?.tuned));
   const responseId = `${id}-response`;
   const geometry = cableTagGeometry(sourceX, sourceY, targetX, targetY, lift, phase, responding ? responseId : id, text.width);
   const color = responding ? responseColor : QUEUED_COLOR;
@@ -507,7 +514,8 @@ function ArmEdgeComponent({ id, sourceX, sourceY, targetX, targetY, data }: Edge
         more={text.more}
         direction={phase}
         fallback={responding && data?.fallback}
-        title={`${responding ? "Response ⬅ (streaming back)" : data?.routed ? "Waiting ➔ (sent to the server, waiting for the first token)" : data?.waitingFor ? `Queued ➔ (at the gateway, waiting for a free slot on ${data.waitingFor})` : "Queued ➔ (at the gateway, not routed yet)"} · ${data?.elapsed ?? ""}${data?.title ? ` · ${data.title}` : ""}${data?.overflow ? ` · +${data.overflow} more requests on this wire` : ""}`}
+        tuned={Boolean(data?.tuned)}
+        title={`${responding ? "Response ⬅ (streaming back)" : data?.routed ? "Waiting ➔ (sent to the server, waiting for the first token)" : data?.waitingFor ? `Queued ➔ (at the gateway, waiting for a free slot on ${data.waitingFor})` : "Queued ➔ (at the gateway, not routed yet)"} · ${data?.elapsed ?? ""}${data?.title ? ` · ${data.title}` : ""}${data?.tuned ? ` · tuned: ${data.tuned}` : ""}${data?.overflow ? ` · +${data.overflow} more requests on this wire` : ""}`}
       />}
     </>
   );
@@ -758,7 +766,7 @@ export const BACKEND_REQUESTS_SHOWN = 3;
 export const BACKEND_MODELS_SHOWN = 4;
 
 function BackendNodeComponent({ data }: NodeProps<BackendNodeType>) {
-  const { backend, edge, models, streams, pending, queued, now, requests } = data;
+  const { backend, edge, models, streams, pending, queued, now, requests, showModels } = data;
   // The models really answering here right now go first and are highlighted (the upstream name, not the alias).
   const answering = [...new Set(streams.map((s) => s.upstreamModel))];
   const asked = [...new Set(pending.map((s) => s.upstreamModel))].filter((m) => !answering.includes(m));
@@ -819,8 +827,14 @@ function BackendNodeComponent({ data }: NodeProps<BackendNodeType>) {
         <ul className="mt-2 grid gap-0.5" data-testid={`backend-requests-${backend.id}`}>
           {requestList.slice(0, BACKEND_REQUESTS_SHOWN).map((s) => {
             const line = `${s.phase === "response" ? "⬅ " : "⏳ "}${modelLabel(s.model, s.upstreamModel, backend.name)}${s.apiKeyName ? ` · key ${s.apiKeyName}` : ""}${s.username ? ` · ${s.username}` : ""}`;
+            const leg = showModels !== false ? s.tuned?.[backend.id] : undefined;
             return (
-              <li key={s.requestId} className={cn("min-w-0 truncate font-mono text-xl leading-snug", s.phase === "response" ? "text-emerald-600 dark:text-emerald-500" : "text-yellow-700 dark:text-yellow-400")} title={`${line} · ${s.phase === "response" ? "Response: this server is streaming tokens back" : "Waiting: sent to this server, queued until its first token"}`}>
+              <li key={s.requestId} className={cn("min-w-0 truncate font-mono text-xl leading-snug", s.phase === "response" ? "text-emerald-600 dark:text-emerald-500" : "text-yellow-700 dark:text-yellow-400")} title={`${line} · ${s.phase === "response" ? "Response: this server is streaming tokens back" : "Waiting: sent to this server, queued until its first token"}${leg ? ` · tuned: ${tunedSummary(leg)}` : ""}`}>
+                {leg && (
+                  <span className="mr-1.5 rounded border border-sky-500/50 px-1 text-lg text-sky-600 dark:text-sky-400" data-testid={`backend-tuned-${backend.id}`}>
+                    ⚙ tuned
+                  </span>
+                )}
                 {line}
                 <span className="text-muted-foreground"> · {elapsedLabel(s.startedAt, now)}</span>
               </li>
@@ -920,6 +934,11 @@ export interface TopologyGraphProps {
   showHardware?: boolean;
   /** Latest reading of the gateway host (HARDWARE frames); null until one arrived. */
   hardware?: HardwareSample | null;
+  /**
+   * Model names may be shown (default on). The kiosk passes its "Show models" choice: off also hides the "⚙ tuned"
+   * marks of legs sent with a target's Advanced Settings (the server strips them from kiosk events as well).
+   */
+  showModels?: boolean;
 }
 
 export const USER_CARD_WIDTH = 400;
@@ -1267,7 +1286,7 @@ export function TopologyGraph(props: TopologyGraphProps) {
 }
 
 function TopologyCanvas(props: TopologyGraphProps) {
-  const { backends, modelsByBackend, totalModels, edges, inFlight, now, activeStreams, rpm, totalRequests, totalTokens, promptTokens = 0, completionTokens = 0, requestsByBackend, mode, apiKeys, keysSeen, users, usersSeen, anonymousRequests, showKeys, showUsers, userFilter, className, kiosk = false, autoFit = true, maxLanes = MAX_LANES_PER_HOP, showTags = true, showHardware = false, hardware = null } = props;
+  const { backends, modelsByBackend, totalModels, edges, inFlight, now, activeStreams, rpm, totalRequests, totalTokens, promptTokens = 0, completionTokens = 0, requestsByBackend, mode, apiKeys, keysSeen, users, usersSeen, anonymousRequests, showKeys, showUsers, userFilter, className, kiosk = false, autoFit = true, maxLanes = MAX_LANES_PER_HOP, showTags = true, showHardware = false, hardware = null, showModels = true } = props;
   const racing = Object.values(edges).some((e) => e.kind === "race");
   const gatewayHeight = gatewayCardHeight(showHardware);
 
@@ -1463,7 +1482,7 @@ function TopologyCanvas(props: TopologyGraphProps) {
         id: `backend-${b.id}`,
         type: "backend",
         position: { x: COL.backends + balance.backendShiftX, y: backendY(i) - BACKEND_CARD_HEIGHT / 2 },
-        data: { backend: b, models: modelsByBackend[b.id] ?? [], edge: edge?.kind ?? "idle", streams, pending, queued: held.filter((s) => s.queuedAt === b.id).length, now, requests: requestsByBackend[b.id] ?? 0, color: showKeys || showUsers ? color : undefined },
+        data: { backend: b, models: modelsByBackend[b.id] ?? [], edge: edge?.kind ?? "idle", streams, pending, queued: held.filter((s) => s.queuedAt === b.id).length, now, requests: requestsByBackend[b.id] ?? 0, color: showKeys || showUsers ? color : undefined, showModels },
         draggable: true,
       });
       flowEdges.push({ id: key, source: "gateway", target: `backend-${b.id}`, type: "animated", data: { kind: edge?.kind ?? "idle", label: edge?.label, color: showKeys || showUsers ? color : undefined } });
@@ -1480,6 +1499,8 @@ function TopologyCanvas(props: TopologyGraphProps) {
       const r = arm.request;
       const server = r.backendId !== null ? backends.find((b) => b.id === r.backendId)?.name : undefined;
       const remapped = modelLabel(r.model, r.upstreamModel, server);
+      // Only the gateway ➔ server leg that carried the settings; hidden wherever model names are hidden (kiosk).
+      const leg = showModels && arm.serverSide && arm.backendId !== undefined ? r.tuned?.[arm.backendId] : undefined;
       flowEdges.push({
         id: arm.id,
         source: arm.source,
@@ -1499,6 +1520,7 @@ function TopologyCanvas(props: TopologyGraphProps) {
           elapsed: elapsedLabel(r.startedAt, now),
           fallback: arm.serverSide && r.routingMode === "fallback",
           title: `${remapped}${r.apiKeyName ? ` · key ${r.apiKeyName}` : ""}${r.username ? ` · ${r.username}` : ""}`,
+          tuned: leg ? tunedSummary(leg) : undefined,
         },
       });
     }
@@ -1507,7 +1529,7 @@ function TopologyCanvas(props: TopologyGraphProps) {
     // Laid-out card sizes: the kiosk fit frames a card at least this large even before React Flow has measured it.
     const sizes = new Map<string, { width: number; height: number }>([...cards.map((c) => [c.id, { width: USER_CARD_WIDTH, height: c.height }] as const), [GATEWAY_ID, { width: GATEWAY_CARD_WIDTH, height: gatewayHeight }], ...backends.map((b) => [`backend-${b.id}`, { width: BACKEND_CARD_WIDTH, height: BACKEND_CARD_HEIGHT }] as const)]);
     return { nodes, flowEdges, sizes };
-  }, [backends, modelsByBackend, totalModels, edges, inFlight, now, activeStreams, rpm, totalRequests, totalTokens, promptTokens, completionTokens, requestsByBackend, mode, apiKeys, keysSeen, users, usersSeen, anonymousRequests, showKeys, showUsers, userFilter, racing, maxLanes, showTags, kiosk, showHardware, hardware, gatewayHeight]);
+  }, [backends, modelsByBackend, totalModels, edges, inFlight, now, activeStreams, rpm, totalRequests, totalTokens, promptTokens, completionTokens, requestsByBackend, mode, apiKeys, keysSeen, users, usersSeen, anonymousRequests, showKeys, showUsers, userFilter, racing, maxLanes, showTags, kiosk, showHardware, hardware, gatewayHeight, showModels]);
 
   // React Flow owns the node objects (measured size, dragged positions); each new layout is merged into them
   // instead of replacing them, so live events and re-renders never unmount or hide a node.

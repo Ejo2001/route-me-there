@@ -57,6 +57,7 @@ from app.services.gateway_state import GatewayRuntime
 from app.services.health_worker import HealthWorker
 from app.services.metrics import Metrics
 from app.services.proxy_stream import SSE_DONE, UpstreamError, UpstreamStart, read_until, start_upstream
+from app.services.target_settings import resolve as resolve_settings
 from app.services.translators import delta_chars, estimate_prompt_tokens, estimate_tokens, extract_delta_text, extract_response_text, request_content_summary, stream_usage
 from app.services.wol_service import WolService
 
@@ -351,26 +352,31 @@ class RouterEngine:
     # ------------------------------------------------------------------ helpers
     async def _attempt(
         self, ctx: RequestContext, backend: BackendServer, upstream_model: str, on_connect: Callable[[], None] | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> UpstreamStart:
+        """One upstream attempt. `settings`: the Advanced Settings of the target being tried (the rule's primary /
+        fallback params or the member's), applied to this attempt's own copy of the payload only."""
         if upstream_model in ("", CATCH_ALL):
             upstream_model = ctx.model  # catch-all rules and "same as requested" steps pass the client's name through
         # Translated providers build their OpenAI payloads themselves: hand them the name the client should see.
         response_model = ctx.model if self._gateway.emulate_requested_model else upstream_model
+        tuned = resolve_settings(ctx.request.endpoint, ctx.request.payload, settings, backend.provider_type.value, self._box) if settings else None
         # Concurrency limit: with every slot of the server taken the request waits here, at the gateway, until one
         # frees. The server counts as loaded from then until the request ends (or this attempt is dropped).
         await self.load.acquire_slot(backend, on_queued=lambda position: self._queued_event(ctx, backend, upstream_model, position))
         try:
             # The request leg: tells the topology / flow simulator which server and which actual model is being
             # asked. Only now: a request still waiting for a slot stays drawn at the gateway.
+            # With Advanced Settings it also names what was applied (parameter names, a count of custom headers).
             await self._publish(
                 self._event(
                     ctx, "ROUTE_DECISION", backend_id=backend.id, backend=backend.name, routing_mode=ctx.routing_label,
-                    fallback_used=ctx.fallback_used, **_models(ctx.model, upstream_model),
+                    fallback_used=ctx.fallback_used, **_models(ctx.model, upstream_model), **(tuned.event_fields if tuned else {}),
                 )
             )
             start = await start_upstream(
-                self._http, self._box, backend, ctx.request.endpoint, ctx.request.payload, upstream_model,
-                ctx.request.stream, response_model, on_connect,
+                self._http, self._box, backend, ctx.request.endpoint, tuned.payload if tuned else ctx.request.payload,
+                upstream_model, ctx.request.stream, response_model, on_connect, tuned.overrides if tuned else None,
             )
         except BaseException:
             self.load.release(backend.id)
@@ -483,7 +489,7 @@ class RouterEngine:
             self._event(ctx, "FALLBACK", backend_id=fb.id, backend=fb.name, reason=reason, **_models(ctx.model, upstream))
         )
         try:
-            return await self._attempt(ctx, fb, upstream)
+            return await self._attempt(ctx, fb, upstream, settings=route.fallback_params)
         except UpstreamError as exc:
             ctx.errors.append(str(exc))
             status = exc.status_code if not exc.retriable and 400 <= exc.status_code < 500 else 502
@@ -536,9 +542,11 @@ class RouterEngine:
         try:
             ctx.routing_label = "primary"
             if not route.timeout_seconds:
-                return await self._attempt(ctx, primary, upstream)
+                return await self._attempt(ctx, primary, upstream, settings=route.primary_params)
             # Timeout switch: wait_for cancels the attempt, which closes the upstream connection.
-            return await asyncio.wait_for(self._attempt(ctx, primary, upstream), timeout=float(route.timeout_seconds))
+            return await asyncio.wait_for(
+                self._attempt(ctx, primary, upstream, settings=route.primary_params), timeout=float(route.timeout_seconds)
+            )
         except asyncio.TimeoutError:
             reason = f"{primary.name}: no response within {route.timeout_seconds:g}s"
             ctx.errors.append(reason)
@@ -661,7 +669,7 @@ class RouterEngine:
             if index > 0:
                 ctx.fallback_used = True
             try:
-                return await self._attempt(ctx, target.backend, target.upstream_model_name)
+                return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
             except UpstreamError as exc:
                 ctx.errors.append(str(exc))
                 if not exc.retriable and exc.status_code != 404:
@@ -685,7 +693,7 @@ class RouterEngine:
             await self._wake(ctx, target.backend, hold=True)
             if await self._hold_until_online(target.backend):
                 try:
-                    return await self._attempt(ctx, target.backend, target.upstream_model_name)
+                    return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
                 except UpstreamError as exc:
                     ctx.errors.append(str(exc))
                     raise RoutingError(502, f"'{ctx.model}' failed on {target.backend.name} after wake-up: {exc}", "upstream_failed")
@@ -722,7 +730,7 @@ class RouterEngine:
                 if await self._hold_until_online(target.backend):
                     ctx.routing_label = "primary"
                     try:
-                        return await self._attempt(ctx, target.backend, target.upstream_model_name)
+                        return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
                     except UpstreamError as exc:
                         ctx.errors.append(str(exc))
                         raise RoutingError(502, f"All backends failed for '{ctx.model}': {exc}", "upstream_failed")
@@ -741,7 +749,7 @@ class RouterEngine:
         if len(online) == 1:
             target = online[0]
             try:
-                return await self._attempt(ctx, target.backend, target.upstream_model_name)
+                return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
             except UpstreamError as exc:
                 ctx.errors.append(str(exc))
                 if not exc.retriable:
@@ -860,7 +868,7 @@ class RouterEngine:
         """One race candidate, finished at the point its win condition is met: "complete" reads the whole answer
         (replayed to the client once it has won), "token" reads up to the first generated text, "ping" returns at
         the first chunk (the winner was already decided by `on_connect`)."""
-        start = await self._attempt(ctx, target.backend, target.upstream_model_name, on_connect)
+        start = await self._attempt(ctx, target.backend, target.upstream_model_name, on_connect, target.params)
         if not start.is_stream or strategy == "ping":
             return start
         try:

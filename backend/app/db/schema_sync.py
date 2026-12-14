@@ -147,6 +147,16 @@ def apply_0015(conn: Connection) -> None:
     _add_columns(conn, "api_keys", [sa.Column("admin_limits", sa.JSON(), nullable=False, server_default="{}")])
 
 
+def apply_0016(conn: Connection) -> None:
+    """Revision 0016: per-target Advanced Settings (generation parameters, thinking, extra body, custom headers) on the
+    primary, the fallback and every race / group / load balancer member. Existing rules start without any (NULL)."""
+    _add_columns(
+        conn, "model_routes",
+        [sa.Column("primary_params", sa.JSON(), nullable=True), sa.Column("fallback_params", sa.JSON(), nullable=True)],
+    )
+    _add_columns(conn, "model_route_race_targets", [sa.Column("params", sa.JSON(), nullable=True)])
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -159,3 +169,4 @@ def sync_schema(conn: Connection) -> None:
     apply_0013(conn)
     apply_0014(conn)
     apply_0015(conn)
+    apply_0016(conn)

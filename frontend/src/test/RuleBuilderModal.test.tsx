@@ -82,11 +82,13 @@ describe("<RuleBuilderModal />", () => {
       is_enabled: true,
       workspace: "Default",
       race_targets: [
-        { backend_id: 3, upstream_model_name: "my-model-a", priority_weight: 1, wake_if_sleeping: true },
-        { backend_id: 4, upstream_model_name: "my-model-b", priority_weight: 1, wake_if_sleeping: false },
+        { backend_id: 3, upstream_model_name: "my-model-a", priority_weight: 1, wake_if_sleeping: true, params: null },
+        { backend_id: 4, upstream_model_name: "my-model-b", priority_weight: 1, wake_if_sleeping: false, params: null },
       ],
       race_strategy: "token",
       timeout_seconds: null,
+      primary_params: null,
+      fallback_params: null,
     });
   });
 
