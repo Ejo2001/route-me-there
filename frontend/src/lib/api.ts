@@ -151,6 +151,38 @@ export interface BackendTestConfigResult {
   discovered_models: string[];
 }
 
+/** Advanced Settings of one target: "override" always replaces what the client sent, "default" only fills it in. */
+export type SettingMode = "default" | "override";
+export type ThinkingLevel = "off" | "low" | "medium" | "high";
+export type ParamName = "temperature" | "top_p" | "top_k" | "min_p" | "max_tokens" | "presence_penalty" | "frequency_penalty" | "repetition_penalty" | "seed" | "stop";
+export interface ParamSetting {
+  name: ParamName;
+  value: number | string | string[];
+  mode: SettingMode;
+}
+export interface ThinkingSetting {
+  level: ThinkingLevel;
+  mode: SettingMode;
+}
+export interface CustomHeader {
+  name: string;
+  /** The new value, or the mask (`lib/advanced.MASK`) to keep the stored one. Stored values are never returned. */
+  value: string;
+  /** Where a masked value is stored ("<rule id>:<slot>"); sent back with the mask to keep that value. */
+  ref?: string | null;
+}
+/**
+ * Per-target Advanced Settings (primary, fallback, every race / group / load balancer member): generation
+ * parameters, thinking, an extra body merged into the upstream request and custom headers (encrypted at rest).
+ */
+export interface TargetSettings {
+  v?: 1;
+  params?: ParamSetting[];
+  thinking?: ThinkingSetting | null;
+  extra_body?: Record<string, unknown> | null;
+  headers?: CustomHeader[];
+}
+
 export interface RaceTarget {
   id?: number;
   backend_id: number;
@@ -158,6 +190,7 @@ export interface RaceTarget {
   priority_weight: number;
   wake_if_sleeping: boolean;
   backend_name?: string | null;
+  params?: TargetSettings | null;
 }
 
 export interface Route {
@@ -183,6 +216,9 @@ export interface Route {
   balanced_models?: string[];
   primary_backend_name: string | null;
   fallback_backend_name: string | null;
+  /** Advanced Settings of the primary / fallback target (header values masked). */
+  primary_params?: TargetSettings | null;
+  fallback_params?: TargetSettings | null;
   created_at: string;
   updated_at: string;
 }
@@ -199,10 +235,13 @@ export interface RouteInput {
   fallback_wake_if_sleeping: boolean;
   is_enabled: boolean;
   workspace?: string;
-  race_targets: Array<{ backend_id: number; upstream_model_name: string; priority_weight: number; wake_if_sleeping: boolean }>;
+  race_targets: Array<{ backend_id: number; upstream_model_name: string; priority_weight: number; wake_if_sleeping: boolean; params?: TargetSettings | null }>;
   race_strategy?: RaceStrategy;
   timeout_seconds?: number | null;
   balanced_models?: string[];
+  /** Left out: the server keeps what is stored; null clears them. */
+  primary_params?: TargetSettings | null;
+  fallback_params?: TargetSettings | null;
 }
 
 /** How a race is won: first complete answer (default), first generated token, or first HTTP 200 ("ping"). */
@@ -816,10 +855,13 @@ export function routeToInput(route: Route): RouteInput {
     fallback_wake_if_sleeping: route.fallback_wake_if_sleeping,
     is_enabled: route.is_enabled,
     workspace: route.workspace,
-    race_targets: route.race_targets.map((t) => ({ backend_id: t.backend_id, upstream_model_name: t.upstream_model_name, priority_weight: t.priority_weight, wake_if_sleeping: t.wake_if_sleeping })),
+    race_targets: route.race_targets.map((t) => ({ backend_id: t.backend_id, upstream_model_name: t.upstream_model_name, priority_weight: t.priority_weight, wake_if_sleeping: t.wake_if_sleeping, params: t.params ?? null })),
     race_strategy: route.race_strategy ?? "complete",
     timeout_seconds: route.timeout_seconds ?? null,
     balanced_models: route.balanced_models ?? [],
+    // masked header values come back with their ref, so the stored values are kept
+    primary_params: route.primary_params ?? null,
+    fallback_params: route.fallback_params ?? null,
   };
 }
 

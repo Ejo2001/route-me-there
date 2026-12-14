@@ -76,8 +76,8 @@ describe("compileFlow", () => {
     const race = compileFlow(newFlow({ model: "r", kind: "race", race: [newStep({ backend_id: 3, wake: true }), newStep({ backend_id: 4 })] }), byId);
     expect(race.input).toMatchObject({ routing_mode: "RACE_FASTEST", offline_policy: "WAKE_ON_DEMAND" });
     expect(race.input?.race_targets).toEqual([
-      { backend_id: 3, upstream_model_name: "r", priority_weight: 1, wake_if_sleeping: true },
-      { backend_id: 4, upstream_model_name: "r", priority_weight: 1, wake_if_sleeping: false },
+      { backend_id: 3, upstream_model_name: "r", priority_weight: 1, wake_if_sleeping: true, params: null },
+      { backend_id: 4, upstream_model_name: "r", priority_weight: 1, wake_if_sleeping: false, params: null },
     ]);
     expect(compileFlow(newFlow({ model: "r", kind: "race", race: [newStep({ backend_id: 3 })] }), byId).problems).toContain("A race needs at least two Route to Server blocks connected.");
     expect(compileFlow(newFlow({ model: "" }), byId).problems).toEqual(["Choose which requested model this rule applies to.", "Connect a Route to Server block to the trigger."]);

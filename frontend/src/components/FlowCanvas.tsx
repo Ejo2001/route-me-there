@@ -24,8 +24,9 @@ import {
   type OnEdgesDelete,
   type OnNodesDelete,
 } from "@xyflow/react";
+import { AdvancedSettingsDrawer } from "@/components/AdvancedSettingsDrawer";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { Boxes, Brain, Check, ChevronRight, FlaskConical, GitBranch, GripVertical, LayoutDashboard, Loader2, Maximize2, Minimize2, MousePointerClick, Play, Plus, Scale, Scan, Server, Sparkles, Timer, Trash2, Trophy, X, Zap } from "lucide-react";
+import { Boxes, Brain, Check, ChevronRight, FlaskConical, GitBranch, GripVertical, LayoutDashboard, Loader2, Maximize2, Minimize2, MousePointerClick, Play, Plus, Scale, Scan, Server, Settings2, Sparkles, Timer, Trash2, Trophy, X, Zap } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { ModelMissingHint } from "@/components/FormHints";
 import { ModelCombobox } from "@/components/ModelCombobox";
@@ -38,10 +39,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { api, ApiError, RACE_STRATEGIES, type Backend, type RaceStrategy, type Route, type RouteTestEvent, type RouteTestResult } from "@/lib/api";
+import { hasSettings, settingsSummary } from "@/lib/advanced";
+import { api, ApiError, RACE_STRATEGIES, type Backend, type RaceStrategy, type Route, type RouteTestEvent, type RouteTestResult, type TargetSettings } from "@/lib/api";
 import {
   addGroupMember,
   autoArrange,
+  copySettingsToMembers,
+  findAnyStep,
+  membersOf,
+  setStepSettings,
   CATCH_ALL,
   CATCH_ALL_LABEL,
   compileFlow,
@@ -159,6 +165,8 @@ interface Shared {
   sim?: SimTone;
   onChange: (flow: Flow) => void;
   onRemoveFlow: (flow: Flow) => void;
+  /** Open the Advanced Settings drawer of step `stepKey` (a group member too). */
+  onTune: (flow: Flow, stepKey: string) => void;
 }
 interface TriggerData extends Record<string, unknown>, Shared {}
 interface ServerData extends Record<string, unknown>, Shared {
@@ -238,7 +246,7 @@ const TEST_COLOR = "#818cf8";
 /** Vertical centre of the first row inside a block (below the header), where the test ports sit. */
 const PORT_ROW_TOP = 60;
 
-function Frame({ accent, active, sim, children, title, step, kind, icon: Icon, badge, onRemove, removeLabel, width = NODE_W, bodyClassName }: { accent: string; active: boolean; sim?: SimTone; children: React.ReactNode; title: string; step: number | string; kind: string; icon: typeof Play; badge?: React.ReactNode; onRemove?: () => void; removeLabel?: string; width?: number; bodyClassName?: string }) {
+function Frame({ accent, active, sim, children, title, step, kind, icon: Icon, badge, actions, onRemove, removeLabel, width = NODE_W, bodyClassName }: { accent: string; active: boolean; sim?: SimTone; children: React.ReactNode; title: string; step: number | string; kind: string; icon: typeof Play; badge?: React.ReactNode; actions?: React.ReactNode; onRemove?: () => void; removeLabel?: string; width?: number; bodyClassName?: string }) {
   return (
     <div className={cn("rounded-xl border-2 bg-card shadow-lg transition-shadow", accent, sim ? SIM_RING[sim] : active && "ring-2 ring-emerald-400 ring-offset-2 ring-offset-background")} style={{ width }} data-sim={sim}>
       <div className="flex items-center gap-2 rounded-t-[10px] border-b border-border/60 bg-muted/40 px-3 py-2">
@@ -250,6 +258,7 @@ function Frame({ accent, active, sim, children, title, step, kind, icon: Icon, b
         <span className="ml-auto flex items-center gap-1">
           <span className="rounded px-1 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">{kind}</span>
           {badge}
+          {actions}
           {onRemove && (
             <button type="button" aria-label={removeLabel ?? "Remove block"} className="nodrag rounded p-0.5 text-muted-foreground hover:text-red-500" onClick={onRemove}>
               <X className="h-3.5 w-3.5" />
@@ -267,6 +276,17 @@ function PortLabel({ children, className, title }: { children: React.ReactNode; 
     <span className={cn("rounded-md border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide", className)} title={title}>
       {children}
     </span>
+  );
+}
+
+/** Gear opening a target's Advanced Settings; a dot marks a target that has some. */
+function TuneButton({ settings, label, onClick }: { settings?: TargetSettings | null; label: string; onClick: () => void }) {
+  const tuned = hasSettings(settings);
+  return (
+    <button type="button" aria-label={label} title={tuned ? `Advanced settings: ${settingsSummary(settings)}` : "Advanced settings"} className={cn("nodrag relative rounded p-0.5 hover:text-foreground", tuned ? "text-sky-600 dark:text-sky-400" : "text-muted-foreground")} onClick={onClick}>
+      <Settings2 className="h-3.5 w-3.5" />
+      {tuned && <span data-testid="settings-dot" aria-hidden className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-sky-500 ring-2 ring-card" />}
+    </button>
   );
 }
 
@@ -327,7 +347,7 @@ function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
 }
 
 function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
-  const { flow, step, slot, backends, active, sim, onChange, sharedWith } = data;
+  const { flow, step, slot, backends, active, sim, onChange, onTune, sharedWith } = data;
   const backend = step.backend_id !== null ? backends.find((b) => b.id === step.backend_id) : undefined;
   const patch = (p: Partial<FlowStep>) => onChange(updateStep(flow, step.key, p));
   const slotBadge = sharedWith?.length ? (
@@ -345,7 +365,7 @@ function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
   return (
     <div className="relative">
       <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
-      <Frame accent={cn("border-emerald-500/50 text-emerald-600 dark:text-emerald-300", slot === "loose" && "border-dashed")} active={active} sim={sim} title="Route to Server" step={2} kind="Action" icon={Server} badge={slotBadge} onRemove={() => onChange(removeStep(flow, step.key))}>
+      <Frame accent={cn("border-emerald-500/50 text-emerald-600 dark:text-emerald-300", slot === "loose" && "border-dashed")} active={active} sim={sim} title="Route to Server" step={2} kind="Action" icon={Server} badge={slotBadge} actions={<TuneButton settings={step.settings} label="Advanced settings" onClick={() => onTune(flow, step.key)} />} onRemove={() => onChange(removeStep(flow, step.key))}>
         <label className="text-xs text-foreground">Use Server:</label>
         <Select value={step.backend_id === null ? "" : String(step.backend_id)} onValueChange={(v) => patch({ backend_id: Number(v), upstream_model: "" })}>
           <SelectTrigger className="nodrag h-8 text-xs" aria-label="Server">
@@ -429,7 +449,7 @@ function RaceNodeComponent({ data }: NodeProps<RaceNode>) {
  * one-line summary.
  */
 function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
-  const { flow, backends, active, sim, onChange } = data;
+  const { flow, backends, active, sim, onChange, onTune } = data;
   const group = flow.group;
   if (!group) return null;
   const collapsed = Boolean(group.collapsed);
@@ -471,6 +491,7 @@ function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
                           ))}
                         </SelectContent>
                       </Select>
+                      <TuneButton settings={m.settings} label={`Advanced settings for group server ${i + 1}`} onClick={() => onTune(flow, m.key)} />
                       <button type="button" className="nodrag rounded p-1 text-muted-foreground hover:bg-red-500/10 hover:text-red-500" aria-label={`Remove group server ${i + 1}`} onClick={() => onChange(removeGroupMember(flow, m.key))}>
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -1311,6 +1332,23 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     [allFlows, onChange, onDiscard],
   );
 
+  // ---- Advanced Settings drawer of one target (a Route to Server block or a group member)
+  const [tuning, setTuning] = useState<{ flowKey: string; stepKey: string } | null>(null);
+  const openTuning = useCallback((flow: Flow, stepKey: string) => setTuning({ flowKey: flow.key, stepKey }), []);
+  const tuned = useMemo(() => {
+    if (!tuning) return null;
+    const flow = allFlows.find((f) => f.key === tuning.flowKey);
+    const step = flow ? findAnyStep(flow, tuning.stepKey) : null;
+    if (!flow || !step) return null;
+    const backend = step.backend_id !== null ? byId.get(step.backend_id) : undefined;
+    const members = membersOf(flow, step.key);
+    const role = flow.group?.members.some((m) => m.key === step.key)
+      ? `Group server ${flow.group.members.findIndex((m) => m.key === step.key) + 1}`
+      : flow.primary?.key === step.key ? "Route to Server (target)" : flow.fallback?.key === step.key ? "Fallback" : members ? (flow.kind === "balancer" ? "Load balancer backend" : "Race candidate") : "Unconnected server block";
+    const rule = flow.model.trim() === CATCH_ALL ? CATCH_ALL_LABEL : flow.model.trim() || "unnamed rule";
+    return { flow, step, backend, members, label: `${role} · ${backend?.name ?? "no server yet"} · rule ${rule}` };
+  }, [tuning, allFlows, byId]);
+
   // Shared blocks: node id -> the steps of other rules drawn as that block.
   const sharers = useMemo(() => {
     const out = new Map<string, Array<{ flow: Flow; step: FlowStep }>>();
@@ -1340,7 +1378,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   const layoutNodes = useMemo<CanvasNode[]>(() => {
     const list: CanvasNode[] = laid.nodes.map((spec) => {
       const flow = flowsByKey.get(spec.flowKey)!;
-      const shared: Shared = { flow, backends, allModels, active: activeKey === flow.key || Boolean(sharers.get(spec.id)?.some((s) => s.flow.key === activeKey)), dirty: dirtyKeys.has(flow.key), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow };
+      const shared: Shared = { flow, backends, allModels, active: activeKey === flow.key || Boolean(sharers.get(spec.id)?.some((s) => s.flow.key === activeKey)), dirty: dirtyKeys.has(flow.key), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow, onTune: openTuning };
       if (spec.type === "trigger") return { id: spec.id, type: "trigger", position: spec.position, data: shared, draggable: true, deletable: false } as TriggerNode;
       if (spec.type === "race") return { id: spec.id, type: "race", position: spec.position, data: shared, draggable: true } as RaceNode;
       if (spec.type === "timeout") return { id: spec.id, type: "timeout", position: spec.position, data: shared, draggable: true } as TimeoutNode;
@@ -1358,7 +1396,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       list.push({ id: testNodeId(t.id), type: "test", position: { x: t.x, y: t.y }, data: { test: t.run, models: allModels, connected, draft, routeLabel: routeLabelOf(t), onChange: (patch) => patchRun(t.id, patch), onSend: () => void sendTest(t.id), onRemove: () => removeTest(t.id) }, draggable: true } as TestNode);
     }
     return list;
-  }, [laid, flowsByKey, backends, allModels, activeKey, dirtyKeys, workspaces, simTone, sharers, change, removeFlow, showAuto, autoRouting, positions, autoHome, tests, connectedOf, routeLabelOf, patchRun, sendTest, removeTest]);
+  }, [laid, flowsByKey, backends, allModels, activeKey, dirtyKeys, workspaces, simTone, sharers, change, removeFlow, openTuning, showAuto, autoRouting, positions, autoHome, tests, connectedOf, routeLabelOf, patchRun, sendTest, removeTest]);
 
   // React Flow owns the node objects (measured size, selection, the position while dragging). Every new layout
   // is merged into them instead of replacing them, so a health check, a WebSocket event or a reload of the rules
@@ -1773,6 +1811,16 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
           </div>
         </div>
       </div>
+      <AdvancedSettingsDrawer
+        open={tuned !== null}
+        onOpenChange={(o) => !o && setTuning(null)}
+        target={tuned?.label ?? ""}
+        backend={tuned?.backend}
+        settings={tuned?.step.settings}
+        onApply={(settings) => tuned && change(setStepSettings(tuned.flow, tuned.step.key, settings))}
+        onCopyToMembers={tuned?.members && tuned.members.length > 1 ? (settings) => change(copySettingsToMembers(setStepSettings(tuned.flow, tuned.step.key, settings), tuned.step.key)) : undefined}
+        memberCount={tuned?.members?.length}
+      />
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(o) => !o && !removingBusy && setRemoving(null)}

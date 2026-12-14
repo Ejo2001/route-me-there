@@ -291,6 +291,7 @@ function KioskDisplay({ onLocked }: { onLocked: () => void }) {
         maxLanes={data?.max_lanes}
         showHardware={data?.show_hardware ?? false}
         hardware={realtime.hardware}
+        showModels={data?.show_models === true}
       />
 
       {/* every control is hidden until the mouse moves or the screen is touched, and fades out 5 s later */}

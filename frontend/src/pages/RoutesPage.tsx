@@ -16,7 +16,7 @@ import { useToast } from "@/components/ui/toast";
 import { useAuth } from "@/auth";
 import { LockedBadge, LockedOverlay } from "@/components/LockedOverlay";
 import { allKnownModels, api, ApiError, canManageRoutes, isAdmin, RACE_STRATEGIES, routeToInput, type Backend, type Route } from "@/lib/api";
-import { applyLinks, CATCH_ALL, compileFlow, DEFAULT_WORKSPACE, describeFlow, flowFromRoute, flowsInWorkspace, isDirty, listWorkspaces, loadLinks, loadTimeoutStyles, newFlow, newStep, relink, rememberLinks, rememberTimeoutStyle, timeoutStyleOf, workspaceOf, type Flow } from "@/lib/flow";
+import { applyLinks, CATCH_ALL, compileFlow, DEFAULT_WORKSPACE, describeFlow, flowFromRoute, flowsInWorkspace, isDirty, listWorkspaces, loadLinks, loadTimeoutStyles, newFlow, newStep, relink, rememberLinks, rememberTimeoutStyle, scrubFlowSecrets, timeoutStyleOf, workspaceOf, type Flow } from "@/lib/flow";
 import { useRealtime } from "@/realtime";
 
 export const AUTO_ROUTING_BANNER =
@@ -60,7 +60,9 @@ export default function RoutesPage() {
   const [drafts, setDrafts] = useState<Record<string, Flow>>(readDrafts);
   useEffect(() => {
     try {
-      window.localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+      // Custom header values typed into a draft stay in this tab only: after a reload they are entered again.
+      const kept = Object.fromEntries(Object.entries(drafts).map(([key, flow]) => [key, scrubFlowSecrets(flow)]));
+      window.localStorage.setItem(DRAFTS_KEY, JSON.stringify(kept));
     } catch {
       /* ignore */
     }

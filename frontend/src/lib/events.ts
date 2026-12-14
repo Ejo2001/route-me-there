@@ -61,6 +61,27 @@ export interface InFlightStream {
    * ROUTE_DECISION that follows once a slot frees; until then the request has no server and stays "Queued".
    */
   queuedAt?: number | null;
+  /** Legs sent with a target's Advanced Settings, by server (each racer reports its own ROUTE_DECISION). */
+  tuned?: Record<number, TunedLeg>;
+}
+
+/** What a target's Advanced Settings applied to one leg: parameter names and how many custom headers (never names). */
+export interface TunedLeg {
+  params: string[];
+  headers: number;
+}
+
+/** The Advanced Settings a ROUTE_DECISION reports (`applied_params`, `applied_headers`), or null without any. */
+export function tunedLegOf(event: LiveEvent): TunedLeg | null {
+  const params = Array.isArray(event.applied_params) ? event.applied_params.filter((p): p is string => typeof p === "string") : [];
+  const headers = typeof event.applied_headers === "number" && event.applied_headers > 0 ? event.applied_headers : 0;
+  return params.length || headers ? { params, headers } : null;
+}
+
+/** "temperature, thinking · 2 custom headers": what was tuned on a leg, for tooltips. */
+export function tunedSummary(leg: TunedLeg): string {
+  const headers = leg.headers ? `${leg.headers} custom header${leg.headers === 1 ? "" : "s"}` : "";
+  return [leg.params.join(", "), headers].filter(Boolean).join(" · ");
 }
 
 /** CPU and memory of the machine the gateway runs on (HARDWARE frames, SNAPSHOT `hardware`). */
@@ -568,6 +589,9 @@ function applyEvent(state: RealtimeState, event: LiveEvent, now: number): Realti
       if (!str(event.request_id) || bid === null) break;
       const request = requestOf(state, event, now);
       const racing = event.routing_mode === "race";
+      const leg = tunedLegOf(event);
+      const { [bid]: _previous, ...otherLegs } = request.tuned ?? {};
+      const tuned = leg ? { ...otherLegs, [bid]: leg } : otherLegs;
       const updated: InFlightStream = {
         ...touch(request, bid),
         backendId: bid,
@@ -575,6 +599,7 @@ function applyEvent(state: RealtimeState, event: LiveEvent, now: number): Realti
         upstreamModel: str(event.upstream_model) ?? request.upstreamModel,
         routingMode: String(event.routing_mode ?? request.routingMode),
         queuedAt: null,
+        tuned: Object.keys(tuned).length ? tuned : undefined,
       };
       next = { ...next, inFlight: { ...state.inFlight, [updated.requestId]: updated } };
       break;
@@ -766,6 +791,8 @@ export interface RequestArm {
   phase: RequestPhase;
   /** True on the gateway ➔ server hop, where the upstream model is what matters. */
   serverSide: boolean;
+  /** The server of a gateway ➔ server hop. */
+  backendId?: number;
   request: InFlightStream;
 }
 
@@ -785,9 +812,9 @@ export interface ArmLayout {
  */
 export function requestArms(requests: InFlightStream[], layout: ArmLayout): RequestArm[] {
   const arms: RequestArm[] = [];
-  const add = (request: InFlightStream, hop: string, source: string | null, target: string | null, serverSide: boolean) => {
+  const add = (request: InFlightStream, hop: string, source: string | null, target: string | null, serverSide: boolean, backendId?: number) => {
     if (!source || !target || source === target) return;
-    arms.push({ id: `arm:${request.requestId}:${hop}`, requestId: request.requestId, source, target, index: 0, count: 1, phase: request.phase, serverSide, request });
+    arms.push({ id: `arm:${request.requestId}:${hop}`, requestId: request.requestId, source, target, index: 0, count: 1, phase: request.phase, serverSide, ...(backendId !== undefined ? { backendId } : {}), request });
   };
   for (const request of requests) {
     const client = layout.clientNode(request);
@@ -795,7 +822,7 @@ export function requestArms(requests: InFlightStream[], layout: ArmLayout): Requ
     add(request, "user", user, client, false);
     add(request, "client", client, layout.gateway, false);
     const targets = request.backendIds.length ? request.backendIds : request.backendId !== null ? [request.backendId] : [];
-    for (const bid of targets) add(request, `server-${bid}`, layout.gateway, layout.backendNode(bid), true);
+    for (const bid of targets) add(request, `server-${bid}`, layout.gateway, layout.backendNode(bid), true, bid);
   }
   const lanes = new Map<string, RequestArm[]>();
   for (const arm of arms) {
