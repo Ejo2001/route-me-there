@@ -463,7 +463,8 @@ switch measures time to the first byte of the answer.
   body and file contents go upstream byte for byte. Part headers are rebuilt, never forwarded: each part gets a
   `Content-Disposition` made from the name and filename RMT parsed, plus its own `Content-Type`, so the server reads
   the same fields RMT checked the model ACL and routed on. Headers that parsers read differently (a repeated
-  `Content-Disposition` header or parameter, an RFC 2231 `name*=` / `filename*=`, a control character) and a second
+  `Content-Disposition` header or parameter, an RFC 2231 `name*=` / `filename*=`, a control character, a quote or
+  backslash in a name or filename, so the rebuilt headers never contain a quoted-pair escape) and a second
   `model` field are a `400 invalid_upload` before anything is routed. The client's boundary is never sent either:
   every attempt's body gets a random boundary of RMT's own (`rmt-` + 32 hex), checked against every part (headers,
   values, file contents, in a worker thread) before the request is built and drawn again if any part contains it.

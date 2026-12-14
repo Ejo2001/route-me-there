@@ -15,7 +15,8 @@ A part's headers are never forwarded as received: `encode` writes a Content-Disp
 filename RMT parsed, plus the part's Content-Type, so the server reads every part exactly as RMT did (the model ACL and
 the rules decide on what RMT read). Headers another parser could read differently are refused with 400 before
 anything is routed: a repeated Content-Disposition header or parameter, an RFC 2231 `name*=` / `filename*=`, a control
-character, and a second `model` field.
+character, a quote or backslash in a name or filename, and a second `model` field. With no quote and no backslash in
+them, the names RMT writes are quoted strings without a single escape, so no parser's quoted-pair rules come into play.
 
 No dependency: the project deliberately avoids `python-multipart` (avatars are raw bodies).
 """
@@ -410,11 +411,16 @@ def _refuse_ambiguous(dispositions: list[str], params: list[tuple[str, str]], co
         seen.add(name)
     if any(_CONTROL.search(text) for text in [*dispositions, content_type or ""]):
         raise UploadError(400, "A multipart part's headers contain a control character (a bare line break?).")
+    for name, value in params:
+        if name in ("name", "filename") and ('"' in value or "\\" in value):
+            # Re-sent, it would need a quoted-pair escape, which parsers decode differently: python-multipart's
+            # email.message rules read `name="x\\"; filename="a; name=model; z="` as name=model.
+            raise UploadError(400, f"A multipart part's {name} contains a quote or a backslash: send it without them.")
 
 
 def _part_headers(name: str, filename: str | None = None, content_type: str | None = None) -> bytes:
     """A part's header block as RMT sends it (no trailing blank line): its Content-Disposition from the parsed name and
-    filename (quoted strings, backslash escapes) and its Content-Type."""
+    filename (quoted strings with no escape in them) and its Content-Type."""
     disposition = f"Content-Disposition: form-data; name={_quoted(name)}"
     if filename is not None:
         disposition += f"; filename={_quoted(filename)}"
@@ -422,4 +428,6 @@ def _part_headers(name: str, filename: str | None = None, content_type: str | No
 
 
 def _quoted(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    if '"' in value or "\\" in value:  # `_refuse_ambiguous` refused these in a client's part; RMT's own names have none
+        raise ValueError(f"{value!r} would need an escape in a quoted string")
+    return '"' + value + '"'

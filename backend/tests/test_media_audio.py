@@ -558,6 +558,27 @@ async def test_unparsable_json_bodies_are_a_400_never_a_500(client, make_backend
 
 
 # ------------------------------------------------------------------ an upload that cannot be re-sent
+async def test_a_name_ending_in_a_backslash_never_reaches_the_server(client, make_backend, make_route, make_api_key, fake_transport, auth_header):
+    """Re-sent, a name ending in a backslash needs an escape, and python-multipart's rules then read `name=model` inside
+    the filename (see test_multipart.test_why_a_quote_or_backslash_is_refused). A quote or backslash in a name or
+    filename is a 400."""
+    srv, fake = await _media(make_backend, fake_transport, "speaches", media_models=["whisper-small", "whisper-large-FORBIDDEN"])
+    await make_route(public_model_name="whisper-small", primary_backend_id=srv["id"], primary_upstream_model="Systran/faster-whisper-small")
+    key = await make_api_key("narrow", allowed_models=["whisper-small"])
+    body = (
+        b'--XyZ\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-small\r\n'
+        b'--XyZ\r\nContent-Disposition: form-data; name="x\\\\"; filename="a; name=model; z="\r\n\r\nwhisper-large-FORBIDDEN\r\n'
+        b'--XyZ\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n'
+        b"--XyZ--\r\n"
+    )
+    headers = {**auth_header(key["raw_key"]), "Content-Type": "multipart/form-data; boundary=XyZ"}
+    resp = await client.post("/v1/audio/transcriptions", content=body, headers=headers)
+    assert resp.status_code == 400, resp.text
+    error = resp.json()["error"]
+    assert error["code"] == "invalid_upload" and "name contains a quote or a backslash" in error["message"]
+    assert fake.requests == []
+
+
 def _upload_with_model(model: bytes) -> bytes:
     return (
         b'--XyZ\r\nContent-Disposition: form-data; name="model"\r\n\r\n' + model + b"\r\n"

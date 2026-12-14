@@ -61,7 +61,8 @@ the database, environment variables, ports or established UI features
   unchanged.
 - Uploads stream to a temporary file (never held in memory) and are refused with `413` above `MAX_UPLOAD_MB` (new
   setting, default 25). JSON media bodies have their own cap, `MAX_JSON_BODY_KB` (new setting, default 1024). Every part is re-sent under headers rebuilt from what RMT parsed and a boundary of RMT's own (never the client's); part headers that servers
-  could read differently (a repeated parameter or `Content-Disposition`, `name*=` / `filename*=`, a bare line break)
+  could read differently (a repeated parameter or `Content-Disposition`, `name*=` / `filename*=`, a bare line break,
+  a quote or backslash in a field name or file name)
   and a second `model` field are refused with `400`. Answers stream back untouched with the server's content type.
 - Advanced Settings on media requests: custom headers always, and the extra body for JSON ones. Tip: an extra body of
   `{"response_format": "b64_json"}` on an image server returns images inline, so clients never receive URLs pointing

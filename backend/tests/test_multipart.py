@@ -99,17 +99,17 @@ async def test_preamble_epilogue_quoted_names_and_empty_parts():
     boundary = "b0und'ary"
     body = (
         b"this is a preamble\r\n"
-        b"--b0und'ary\r\nContent-Disposition: form-data; name=\"we\\\"ird\"; filename=\"x;y.wav\"\r\nContent-Type: audio/wav\r\n\r\nDATA\r\n"
+        b"--b0und'ary\r\nContent-Disposition: form-data; name=\"we;ird\"; filename=\"x;y.wav\"\r\nContent-Type: audio/wav\r\n\r\nDATA\r\n"
         b"--b0und'ary\r\ncontent-disposition: form-data; name=empty\r\n\r\n\r\n"
         b"--b0und'ary  \r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm\r\n"
         b"--b0und'ary--\r\nepilogue"
     )
     upload = await _spool(body, f'multipart/form-data; boundary="{boundary}"')
-    assert [(p.name, p.filename, p.size) for p in upload.parts] == [('we"ird', "x;y.wav", 4), ("empty", None, 0), ("model", None, 1)]
+    assert [(p.name, p.filename, p.size) for p in upload.parts] == [("we;ird", "x;y.wav", 4), ("empty", None, 0), ("model", None, 1)]
     assert upload.fields == {"empty": "", "model": "m"}
     sent, sent_type, _ = await _bytes(upload, {"model": "n"})
     parsed = parse_multipart(sent_type, sent)
-    assert parsed["fields"] == {"empty": "", "model": "n"} and parsed["files"]['we"ird']["data"] == b"DATA"
+    assert parsed["fields"] == {"empty": "", "model": "n"} and parsed["files"]["we;ird"]["data"] == b"DATA"
     upload.close()
 
 
@@ -300,6 +300,12 @@ def _one_part(part_headers: bytes, value: bytes = b"v") -> bytes:
         (b'Content-Disposition: form-data; name="f"; filename="a.wav"\r\nContent-Type: audio/wav\nContent-Disposition: form-data; name="model"', "control character"),
         (b'Content-Disposition: form-data; name="mo\ndel"', "control character"),
         (b'Content-Disposition: form-data; name="f"; filename="a\rb.wav"', "control character"),
+        (b'Content-Disposition: form-data; name="a\\"b"', "name contains a quote or a backslash"),
+        (b'Content-Disposition: form-data; name="a\\\\b"', "name contains a quote or a backslash"),
+        (b"Content-Disposition: form-data; name=a\\b", "name contains a quote or a backslash"),
+        (b'Content-Disposition: form-data; name=a"b', "name contains a quote or a backslash"),
+        (b'Content-Disposition: form-data; name="f"; filename="say \\"hi\\".wav"', "filename contains a quote or a backslash"),
+        (b'Content-Disposition: form-data; name="f"; filename="C:\\\\clips\\\\a.wav"', "filename contains a quote or a backslash"),
     ],
 )
 async def test_ambiguous_part_headers_are_refused(part_headers, message):
@@ -327,23 +333,23 @@ async def test_encode_rebuilds_every_parts_headers_from_what_was_parsed():
     body = (
         b'--zz\r\ncontent-disposition:form-data;name=model;foo="bar"\r\nX-Smuggle: name="model"\r\n\r\nwhisper-1\r\n'
         b"--zz\r\nContent-Disposition: form-data; name=language\r\nX-Note: hi\r\n\r\nsv\r\n"
-        b'--zz\r\nContent-Type: audio/wav\r\nContent-Disposition: form-data; name="file"; filename="a\\"b\\\\c.wav"\r\n'
+        b'--zz\r\nContent-Type: audio/wav\r\nContent-Disposition: form-data; name="file"; filename="a b;c.wav"\r\n'
         b"Content-Transfer-Encoding: binary\r\n\r\nRIFF\r\n"
         b"--zz--\r\n"
     )
     upload = await _spool(body, "multipart/form-data; boundary=zz")
-    assert [(p.name, p.filename, p.content_type) for p in upload.parts] == [("model", None, None), ("language", None, None), ("file", 'a"b\\c.wav', "audio/wav")]
+    assert [(p.name, p.filename, p.content_type) for p in upload.parts] == [("model", None, None), ("language", None, None), ("file", "a b;c.wav", "audio/wav")]
     sent, sent_type, length = await _bytes(upload, {"model": "large-v3", "prompt": "Hej"})
     upload.close()
     assert sent == (
         b'--zz\r\nContent-Disposition: form-data; name="model"\r\n\r\nlarge-v3\r\n'
         b'--zz\r\nContent-Disposition: form-data; name="language"\r\n\r\nsv\r\n'
-        b'--zz\r\nContent-Disposition: form-data; name="file"; filename="a\\"b\\\\c.wav"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n'
+        b'--zz\r\nContent-Disposition: form-data; name="file"; filename="a b;c.wav"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n'
         b'--zz\r\nContent-Disposition: form-data; name="prompt"\r\n\r\nHej\r\n'
         b"--zz--\r\n"
     ).replace(b"--zz", b"--" + _boundary_of(sent_type)) and length == len(sent)
     parsed = parse_multipart(sent_type, sent)
-    assert parsed["fields"] == {"model": "large-v3", "language": "sv", "prompt": "Hej"} and parsed["files"]["file"]["filename"] == 'a"b\\c.wav'
+    assert parsed["fields"] == {"model": "large-v3", "language": "sv", "prompt": "Hej"} and parsed["files"]["file"]["filename"] == "a b;c.wav"
 
 
 async def test_the_boundary_scan_runs_off_the_event_loop(monkeypatch):
@@ -384,3 +390,24 @@ async def test_a_request_cancelled_during_the_scan_still_closes_its_spool(monkey
         await task
     release.set()
     assert spools[0].closed
+
+
+# A name ending in a backslash, and a filename carrying "; name=model": RMT reads one part named `x\` with that filename.
+TRAILING_BACKSLASH = b'Content-Disposition: form-data; name="x\\\\"; filename="a; name=model; z="'
+
+
+def test_why_a_quote_or_backslash_is_refused():
+    """Re-sent, that part needs `\\` in a quoted string. python-multipart (FastAPI / Starlette servers) reads parameters
+    with email.message's get_params, which counts quotes instead of decoding escapes: it ends the name's quoted string
+    later, at the filename's quote, and finds `name=model` inside the filename. A second model field, last one wins."""
+    escaped = b'--zz\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-small\r\n--zz\r\n' + TRAILING_BACKSLASH
+    escaped += b"\r\n\r\nwhisper-large-FORBIDDEN\r\n--zz--\r\n"
+    assert starlette_form("multipart/form-data; boundary=zz", escaped) == [("model", "whisper-small"), ("model", "whisper-large-FORBIDDEN")]
+
+
+async def test_a_trailing_backslash_name_is_refused_before_anything_is_sent():
+    with pytest.raises(UploadError) as caught:
+        await _spool(_one_part(TRAILING_BACKSLASH), "multipart/form-data; boundary=zz")
+    assert caught.value.status_code == 400 and "name contains a quote or a backslash" in caught.value.message
+    with pytest.raises(ValueError):  # and RMT itself never writes an escape
+        multipart._part_headers("x\\")
