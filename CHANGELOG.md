@@ -9,6 +9,8 @@ the database, environment variables, ports or established UI features
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-14
+
 ### Added
 
 - The running version is shown everywhere you look for it: in the startup banner
@@ -66,5 +68,6 @@ The first release.
 - **Deployment**: a digest-pinned multi-arch image (`linux/amd64`, `linux/arm64`), a zero-config Docker Compose file
   and Kustomize bases for one replica (SQLite) or several (PostgreSQL and Redis).
 
-[Unreleased]: https://github.com/Ejo2001/route-me-there/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Ejo2001/route-me-there/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Ejo2001/route-me-there/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Ejo2001/route-me-there/releases/tag/v1.0.0
