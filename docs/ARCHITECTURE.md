@@ -505,6 +505,10 @@ without assuming a standard exists:
   of it: polling does not spend `max_uses` or the rpm / rpd quotas.
 - Only the key that started the job, or a key owned by an admin, may read it. A job started without a key belongs to
   anonymous callers, and a deleted key's jobs are left to admins. Anyone else gets the same `404` as for a missing job.
+- An anonymous job is guarded by its id alone, and the id is part of the URL, so an anonymous job's id appears in
+  access logs: Uvicorn's (on by default, `LOG_LEVEL=info`), a reverse proxy's or an ingress controller's. Whoever can
+  read those logs can read such a job for its 24 hours. Treat them as secret while *Require API keys* is off, or keep
+  it on: a keyed job needs its key as well.
 - Expired jobs answer `404` and are purged every 10 minutes (`media_jobs.MediaJobJanitor`). Jobs go with their server.
 
 **Accounting and privacy.** Media requests write a request log row (`endpoint` names them) with **zero tokens**, so

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import sqlalchemy as sa
 from alembic import command
@@ -127,6 +128,15 @@ async def test_anonymous_jobs_belong_to_anonymous_callers(app, client, admin_cli
     assert (await _job(app, job["id"])).anonymous
     assert (await client.get(f"/v1/videos/{job['id']}")).status_code == 200
     assert (await client.get(f"/v1/videos/{job['id']}", headers=_bearer(dave))).status_code == 404
+
+
+def test_the_docs_warn_that_anonymous_job_ids_appear_in_access_logs():
+    """An anonymous job is guarded by its id alone, and the id is part of the URL, so access logs (Uvicorn's at
+    LOG_LEVEL=info, a reverse proxy's) hold everything needed to read it. Operators must be told."""
+    root = Path(__file__).resolve().parents[2]
+    for doc in ("docs/ARCHITECTURE.md", "README.md", "deploy/README.md"):
+        text = " ".join((root / doc).read_text().split())
+        assert re.search(r"anonymous job[^.]*access logs", text, re.I), f"{doc} does not say that anonymous job ids appear in access logs"
 
 
 async def test_multipart_creation_and_the_jobs_custom_headers(app, client, make_backend, make_route, make_api_key, fake_transport):
