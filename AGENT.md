@@ -18,10 +18,15 @@ backend/  FastAPI (async) + SQLAlchemy 2.0 async + httpx         frontend/  Reac
    app/services/ports.py InferenceApp: /v1-only ASGI wrapper        src/lib/api.ts        typed client + endpointUrls()
    app/services/alias.py /api/<slug>/v1 alias + admin-port guard    src/lib/events.ts     pure realtime reducer (in-flight streams)
    app/api/v1_proxy.py  authorize_request: keys, quotas, ACLs       src/lib/flow.ts       pure flow model + layout + compile
+   app/api/v1_media.py  /v1/audio/*, /v1/images/*, /v1/videos       src/lib/media.ts      capabilities, presets, endpoint icons
    app/services/router_engine.py  routing / fallback / race         src/components/FlowCanvas.tsx   visual builder
    app/services/proxy_stream.py   httpx transport (passthrough)     src/components/TopologyGraph.tsx live topology
    app/services/translators.py    Anthropic / Gemini / Ollama       src/components/EndpointBanner.tsx URLs + Quick Connect
    app/services/target_settings.py per-target settings              src/components/AdvancedSettingsDrawer.tsx (+ lib/advanced.ts)
+   app/services/endpoints.py      endpoint table + capabilities
+   app/services/multipart.py      upload spool, cap, re-encoding
+   app/services/media_adapters.py / media_transport.py  MediaAdapter per provider + transport
+   app/services/media_jobs.py     video job ids, ownership, purge
    app/services/health_worker.py  probes, status transitions        src/pages/*           Dashboard, Backends, RoutesPage,
    app/services/wol_service.py    magic packets + webhooks + detect_mac                                SecurityAndLogs, Users, Settings, Setup
    app/services/event_bus.py      in-memory / Redis pub-sub         deploy/   Dockerfile, docker-compose.yml, k8s/{base,standard,ha}
@@ -183,9 +188,10 @@ members, shared blocks); an unresolvable mask is a 422. On PUT a settings field 
 `model_fields_set`) and `null` clears; `RouteBase` clears primary / fallback params when that target does not exist.
 `_apply` keeps race rows, so members keep their params. `bootstrap`'s `RequestValidationError` handler masks header
 values in 422 inputs (`redact_validation_error`). **Engine:** `_attempt(..., settings=)` (each caller passes its own
-target's settings; auto-pool none) calls `target_settings.resolve` on a **deep copy** of the payload (chat and
-completions only; `ctx.request.payload` is never changed, so logs, quotas and the next attempt see the client's
-request), skips `UNSUPPORTED_PARAMS` per provider, writes `max_tokens` as `max_completion_tokens` for OpenAI chat,
+target's settings; auto-pool none) calls `target_settings.resolve` on a **deep copy** of the payload (params / thinking
+for chat and completions only; media endpoints get only the headers and, for JSON bodies (`multipart=False`), the
+extra body; embeddings nothing; `ctx.request.payload` is never changed, so logs, quotas and the next attempt see the
+client's request), skips `UNSUPPORTED_PARAMS` per provider, writes `max_tokens` as `max_completion_tokens` for OpenAI chat,
 strips the client's thinking controls in override mode, and hands `proxy_stream.UpstreamOverrides(thinking,
 extra_body, headers)` to `start_upstream` (None without settings: the old call). The transport maps thinking
 (`translators.openai_thinking` for passthrough providers; `thinking=` of `anthropic_request` / `gemini_request` /
@@ -200,11 +206,68 @@ llamacpp `enable_thinking`, off also `reasoning_effort: "none"`; strata / openai
 only when something applied; header names and values never reach events, logs or errors. Tests:
 `tests/test_advanced_settings.py`.
 
+### Media endpoints
+`api/v1_media.py`: `POST /v1/audio/transcriptions|translations` (multipart, `stt`), `/v1/audio/speech` (JSON →
+audio, `tts`; `input` required, `speed` 0.25–4.0 checked before routing, `invalid_speed`), `/v1/images/generations`
+(JSON) and `/v1/images/edits` (multipart) (`image`, `prompt` required), and the EXPERIMENTAL `/v1/videos` jobs
+(`video`). Same `authenticate_api_key` dependency as chat, model ACL (403), `_route_while_connected` (499), every
+`/v1` path so the inference port and the alias serve them. `services/endpoints.py` is the single table (name, path,
+capability, body kind); `ProxyRequest.endpoint` carries the name (`audio.speech`, ...), stored in the existing
+`RequestLog.endpoint` column (NOT NULL since 0001, old rows hold chat / completions / embeddings).
+**Capabilities** (migration 0017, `BackendServer.capabilities`, `JSON(none_as_null=True)`): NULL =
+`default_capabilities(provider)` = chat / completions / embeddings (media providers: piper tts, whispercpp stt,
+voicebox stt+tts); `supports(cap)`, `effective_capabilities`; the API keeps a list ⊆ `provider_capabilities` (anthropic
+/ gemini text only; 422 otherwise, also when a provider change no longer fits), stores it canonical, and returns the
+effective list (`BackendOut.capabilities`, `validation_alias="effective_capabilities"`). `manual_models` (JSON NULL):
+hand-listed names, in `hosts_model` / `model_names`, `/v1/models`, `/api/admin/backends/models/all`, the kiosk's model
+sets and the UI pickers (`lib/api.modelNamesOf`). **Engine:** `handle` resolves `capability_of(endpoint)`; an explicit
+rule (or route override) whose servers all lack it (`_incapable_targets`; a rule without any server is left to the old
+errors) is `400 capability_not_supported` naming capability and servers; a `*` rule that cannot serve it gives way to
+the auto-pool (strict mode: the 400); `_restrict_capability` drops an incapable fallback and members;
+`_route_primary_fallback` skips an incapable primary straight to `_fallback`; the auto-pool filters candidates (hosted
+only by incapable servers → the 400). With NULL capabilities every filter is a no-op for text endpoints (proved by
+`tests/test_upgrade_no_regression.py`). RACE_FASTEST + media → `_route_group(balancer=True, race=True)`
+(`GROUP_SELECTED.race_as_balance`). **Transport:** `multipart.spool_upload` streams the body into a
+`SpooledTemporaryFile` (1 MiB in memory), `413 upload_too_large` above `Settings.max_upload_mb` (`MAX_UPLOAD_MB`, 25;
+declared Content-Length first), finds the parts by boundary (≤ 64 parts, 16 KB headers, 64 KB text fields), and
+`MultipartUpload.encode(fields)` re-emits it per attempt (replace / drop / add text fields, files byte for byte,
+positional reads, exact Content-Length; the boundary is quoted only when it is not a plain token); `route_media` closes
+the spool once routing ends. `_attempt` sends media to `media_transport.start_media_upstream` (chat still calls
+`start_upstream`, untouched): the provider's `MediaAdapter` (`media_adapters.MEDIA_ADAPTERS`, default OpenAI
+passthrough with `model` rewritten) builds an `UpstreamCall`; extra body is merged after the mapping minus
+`PROTECTED_BODY_KEYS`; `native_fallback` retries a missing route; `busy_statuses` (Voicebox 202) become a retriable
+503; the start returns at the first body byte (timeout switch = time to first byte). `_media_response` /
+`_media_stream`: upstream status and Content-Type (handler passes it as a header, so no charset is appended), bytes
+untouched, no model emulation, `STREAM_STARTED` / `STREAM_FINISHED`, `TrackedBody` 499, tokens 0 (no estimates, no
+`record_ttft`), never any content (`CONTENT_ENDPOINTS` = chat, completions). Adapters (checked against upstream source,
+Dec 2026): `piper` speech → `/synthesize` (`text`, `voice` or the upstream model, `length_scale = 1/speed`; WAV only:
+`wav_only` 400 before sending), voices from `/voices`; `voicebox` OpenAI routes, native `/generate/stream`
+(`profile_id` = voice) and `/transcribe` (`format`) on 404/405/501, discovery `/v1/models` ([] on 404); `whispercpp`
+`/inference` (`model` dropped, `translate`, `language=auto` unless given), no discovery (manual list). Health path
+`/health` for all three (`DEFAULT_HEALTH_PATHS`); `discover_backend_models` asks the adapter first. **Video jobs**
+(migration 0018, `MediaJob`): `POST /v1/videos` routes like any media request but the adapter reads the job JSON
+(`response="json"`), `RoutedResponse.backend_id` / `upstream_model` / `target_settings` (set on `UpstreamStart` by
+`_attempt`) let the handler store the job (`public_id` `video_` + 32 hex, upstream id, key, user, `anonymous`, the
+target's still-encrypted headers via `media_jobs.headers_only`, `expires_at` = +24 h) and rewrite `id`. `GET
+/v1/videos/{id}[/content]` (`media_transport.open_job`, `MediaAdapter.job_call`, only `variant` passed on) goes to that
+backend with the stored headers; `may_read`: same key, an admin-owned key, or anonymous for an anonymous job (a deleted
+key's jobs: admins only); everyone else and expired jobs get the same 404; model / backend ACL re-checked (403),
+disabled server 503. `MediaJobJanitor` (started with the health loop, rebound by `swap_database`) purges every 10 min.
+**Events:** `RouterEngine._event` adds `endpoint` to every request event; `KioskPrivacy` drops a media `endpoint`
+when models are hidden. **UI:** `lib/media.ts` (capabilities, `capabilitiesForSave` = null while equal to the
+provider default, presets, `endpointIcon`), `BackendModal` (Preset select when adding, Capabilities fieldset,
+Manual models field), Backends cards (`capabilityBadges`: none for plain LLM servers), `InFlightStream.endpoint` → icon
+on the topology's legs and backend lines (gated by `showModels`), request log badge. Tests: `test_capabilities.py`,
+`test_multipart.py`, `test_media_audio.py`, `test_media_adapters.py`, `test_media_images.py`, `test_media_video.py`,
+`test_upgrade_no_regression.py` (a real Alembic 0016 database seeded like a 1.1.0 install must route exactly like
+`tests/data/upgrade_baseline.json`, recorded on main 934fd37 with `RMT_RECORD_UPGRADE_BASELINE=1`; only additive
+`endpoint` / `capabilities` / `manual_models` fields may differ), `src/test/media.test.tsx`.
+
 ### State shared via `app.state`
 `settings`, `db` (engine + session factory), `secret` (the application secret: JWTs, setup code), `secret_box` (Fernet),
 `login_limiter` / `kiosk_limiter` (`auth.LoginRateLimiter`), `hardware` (`services/hardware.HardwareMonitor`), `gateway` (`GatewayRuntime`, in-memory mirror of
 the single `gateway_settings` row, updated by the settings API), `gateway_slug`, `router_engine`, `health_worker`,
-`wol_service`, `event_bus`, `metrics`, `api_key_limiter`.
+`wol_service`, `event_bus`, `metrics`, `api_key_limiter`, `media_jobs` (`MediaJobJanitor`).
 
 ### Auth & RBAC
 Session cookie JWT (`deps.get_current_user`). `require_user` (any active account), `require_admin` (role admin),
@@ -594,7 +657,9 @@ the Dockerfile copies must still get through).
 
 - **Tests first-class**: every backend feature gets a test in `backend/tests/` using the fixtures in `conftest.py`
   (`client`, `admin_client`, `make_backend`, `make_api_key`, `make_route`, `set_online`, `fake_transport`, `events`).
-  `tests/fakes.py` hosts fake upstreams (`FakeBackend(kind="openai"|"anthropic"|"gemini"|"ollama_legacy")`).
+  `tests/fakes.py` hosts fake upstreams (`FakeBackend(kind="openai"|"anthropic"|"gemini"|"ollama_legacy")`, and the
+  media personalities `"media"|"piper"|"voicebox"|"whispercpp"`; `parse_multipart` reads uploads with the stdlib's
+  email parser, independent of RMT's own).
   Frontend logic that can be pure (`lib/flow.ts`, `lib/events.ts`, `lib/api.ts` helpers) is pure and unit-tested;
   React Flow does not lay nodes out in jsdom, so test palettes/toolbars/readouts, not node internals.
 - **Schema changes**: edit `app/db/models.py`, add an idempotent `apply_NNNN(conn)` step to `app/db/schema_sync.py`
@@ -604,8 +669,9 @@ the Dockerfile copies must still get through).
 - **Tokens** are always reported as prompt, completion and total, never a single merged number.
 - **API keys**: `PATCH is_active` pauses, `DELETE /api/admin/keys/{id}` deletes permanently (there is no soft revoke).
   An admin's pause or limits on another account's key bind its owner (`ApiKey.admin_limits`, see **Auth & RBAC**).
-- **Privacy**: never add logging of prompt/response content outside the `log_chat_content` gate; never add outbound
-  calls that are not to a configured backend.
+- **Privacy**: never add logging of prompt/response content outside the `log_chat_content` gate (chat and completions
+  only: media content, transcripts included, is never stored); never add outbound calls that are not to a configured
+  backend.
 - **Energy**: health checks must never wake servers; WoL backends are probed with `tcp_probe` only.
 - **Style**: Python 3.12, type hints, `from __future__ import annotations`; TypeScript strict; Tailwind utility
   classes; shadcn-style UI primitives in `frontend/src/components/ui/`.

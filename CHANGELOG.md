@@ -22,8 +22,9 @@ the database, environment variables, ports or established UI features
   - up to 20 custom headers. Values are stored encrypted and shown masked; RMT's own authentication and framing
     headers cannot be replaced.
   - an extra body: raw JSON merged into the final upstream request.
-- Settings apply only to the requests sent to that target, on chat and completions. A fallback, another race
-  candidate or the next group member never inherits them, and embeddings pass unchanged.
+- Settings apply only to the requests sent to that target, on chat and completions; media requests get the custom
+  headers and the extra body only (see below). A fallback, another race candidate or the next group member never
+  inherits them, and embeddings pass unchanged.
 - "Copy to all members" for race, load balancer and group blocks, and a dot on every block that has settings.
 - The live Test Request applies the settings of saved rules and of unsaved drafts.
 - The topology marks a request leg sent with settings as `⚙ tuned`. `ROUTE_DECISION` events carry the names of
@@ -32,6 +33,41 @@ the database, environment variables, ports or established UI features
 - API: `primary_params` and `fallback_params` on routing rules, and `params` on race targets. Leaving them out of
   an update keeps what is stored, so existing API clients keep working unchanged. Migration 0016 adds the columns;
   existing rules start without settings and route exactly as before.
+- Media endpoints, OpenAI-compatible, on the inference port and the `/api/<slug>/v1` alias, through the same keys,
+  ACLs, rate limits and user quotas as chat:
+  - `POST /v1/audio/transcriptions` and `/v1/audio/translations` (multipart uploads).
+  - `POST /v1/audio/speech` (audio streamed back). `speed` must be between 0.25 and 4.0.
+  - `POST /v1/images/generations` and `/v1/images/edits`.
+  - `POST /v1/videos`, `GET /v1/videos/{id}` and `GET /v1/videos/{id}/content`, **experimental**. OpenAI shut its
+    own Videos API down in September 2026; RMT follows that job shape without assuming a standard. RMT hands out its
+    own job ids, sends every read to the server that started the job, and lets only the key that started it (or an
+    admin) read it. Jobs expire after 24 hours.
+- Backend capabilities: chat, completions, embeddings, speech to text, text to speech, image and video. A server is
+  only sent the endpoints it serves.
+  - Existing servers keep chat, completions and embeddings (nothing is stored for them), so they never receive a
+    media request and an upgrade routes exactly as before.
+  - A rule none of whose servers has the endpoint's capability answers `400 capability_not_supported`, naming the
+    capability. A `*` catch-all that cannot serve an endpoint gives way to Smart Auto-Routing.
+- Media servers: Piper (piper1-gpl HTTP server), Voicebox (its OpenAI routes, with its native API for older builds)
+  and the whisper.cpp server are new provider types. Anything OpenAI-compatible (Speaches, faster-whisper-server,
+  openedai-speech, Kokoro-FastAPI, LocalAI, OpenAI) works as before. *Add backend server* has presets for Speaches,
+  Piper, Voicebox, whisper.cpp and OpenAI (audio + images).
+- Manual model / voice lists per server, for servers without a model list (whisper.cpp). These names are routed and
+  listed on `/v1/models` like discovered ones.
+- Media routing: groups, load balancers and fallbacks work as for chat; a race rule balances media requests instead
+  of racing them; the timeout switch measures time to the first byte; Wake-on-LAN and the gateway queue apply
+  unchanged.
+- Uploads stream to a temporary file (never held in memory) and are refused with `413` above `MAX_UPLOAD_MB` (new
+  setting, default 25). Answers stream back untouched with the server's content type.
+- Advanced Settings on media requests: custom headers always, and the extra body for JSON ones. Tip: an extra body of
+  `{"response_format": "b64_json"}` on an image server returns images inline, so clients never receive URLs pointing
+  at your internal network.
+- Token quotas do not limit media requests (they carry no tokens), but requests-per-minute and per-day quotas do.
+  Their content (audio, transcripts, images, video) is never logged, even with chat logging on.
+- Every request event carries `endpoint`. The topology and the kiosk mark media legs with an icon, hidden on the
+  kiosk whenever it hides model names, and the request log marks media rows.
+- API: `capabilities` and `manual_models` on backend servers (null = the provider's default / none). Migration 0017
+  adds them; migration 0018 adds the `media_jobs` table.
 
 ## [1.1.0] - 2026-12-14
 

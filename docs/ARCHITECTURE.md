@@ -21,6 +21,7 @@
    9. [Frontend architecture](#19-frontend-architecture)
    10. [Observability endpoints and metrics](#110-observability-endpoints-and-metrics)
    11. [Per-target Advanced Settings](#111-per-target-advanced-settings)
+   12. [Media endpoints: speech, images and video jobs](#112-media-endpoints-speech-images-and-video-jobs)
 2. [Concurrency & Queuing](#2-concurrency--queuing)
    1. [Design goals](#21-design-goals)
    2. [Why not `asyncio.Semaphore`?](#22-why-not-asynciosemaphore)
@@ -284,6 +285,17 @@ validated.
 Before giving up on a server whose stored status is `OFFLINE` or `WAKING` and older than `RECHECK_AFTER_SECONDS`
 (5 s), the engine re-probes it (`_confirm_available`), so a server that came back since the last health round is used.
 
+**Capabilities.** A server is only ever sent the endpoints it serves (`BackendServer.capabilities`, see
+[1.12](#112-media-endpoints-speech-images-and-video-jobs)). A server without stored capabilities serves chat,
+completions and embeddings, which is every server an older RMT knew about, so for those endpoints every filter below
+keeps every server:
+
+- an explicit rule leaves out an incapable fallback and incapable members, and skips an incapable primary for its
+  fallback; a rule with no capable server at all answers `400 capability_not_supported` naming the capability;
+- a `*` rule with no capable server gives way to Smart Auto-Routing (in strict mode it answers that `400` instead);
+- Smart Auto-Routing only takes capable servers, and answers the same `400` when the model is hosted only by
+  incapable ones.
+
 ### 1.7 Upstream transport
 
 - **One connection pool.** `bootstrap.build_http_client` creates a single `httpx.AsyncClient` with explicit
@@ -385,7 +397,8 @@ so clients that do not know about the feature never wipe it. A rejected header v
 **Applying them.** `RouterEngine._attempt` receives the settings of the target it is about to try and calls
 `target_settings.resolve`, which works on a **deep copy** of the client's payload: one attempt's settings never reach
 a fallback, another race candidate or the next group member, and the request log and quotas still see what the
-client sent. Embeddings and every endpoint other than chat and completions are never touched. Parameters a provider
+client sent. Embeddings are never touched, and media endpoints get only the custom headers and, for JSON bodies, the
+extra body (see [1.12](#112-media-endpoints-speech-images-and-video-jobs)). Parameters a provider
 cannot take are not sent: OpenAI answers HTTP 400 to unknown fields (`top_k`, `min_p`, `repetition_penalty`), and the
 Anthropic and Gemini translators have nothing to map some of them to. `max_tokens` goes to OpenAI chat as
 `max_completion_tokens`. In `override` mode the client's own thinking controls (`reasoning_effort`, `reasoning`,
@@ -411,6 +424,82 @@ particular model needs instead.
 count); header names and values never appear in events, logs, request logs or errors. The topology marks such a leg
 `⚙ tuned`, and the kiosk drops both fields, and the mark, whenever it hides model names. Only accounts with
 *Manage Model Routes* can change settings; the live test request applies them, for saved rules and unsaved drafts.
+
+### 1.12 Media endpoints: speech, images and video jobs
+
+RMT routes OpenAI-shaped media requests with the same machinery as chat: authorisation, rules, fallbacks, groups,
+Wake-on-LAN, the gateway queue, the timeout switch, client-disconnect handling and the topology.
+
+| Endpoint | Body | Capability |
+|---|---|---|
+| `POST /v1/audio/transcriptions`, `POST /v1/audio/translations` | multipart (`file`, `model`, ...) | `stt` |
+| `POST /v1/audio/speech` | JSON (`model`, `input`, `voice`, `speed`, `response_format`, ...) → audio | `tts` |
+| `POST /v1/images/generations` | JSON | `image` |
+| `POST /v1/images/edits` | multipart (`image`, `image[]`, `mask`, ...) | `image` |
+| `POST /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content` (**experimental**) | JSON or multipart (`input_reference`) | `video` |
+
+`services/endpoints.py` holds this table; `api/v1_media.py` the handlers (on the inference port and the
+`/api/<slug>/v1` alias like every `/v1` route).
+
+**Capabilities.** `BackendServer.capabilities` (migration 0017) lists what a server may be sent: `chat`,
+`completions`, `embeddings`, `stt`, `tts`, `image`, `video`. NULL means the provider's default: chat, completions and
+embeddings, except for the media providers (`piper`: tts, `whispercpp`: stt, `voicebox`: stt and tts). The API refuses
+capabilities a provider's transport cannot serve (Anthropic and Gemini speak text only). `BackendServer.manual_models`
+lists model or voice names by hand, for servers without a model list (whisper.cpp) or names a list misses. They are
+routed and listed on `/v1/models` like discovered ones.
+
+**Routing semantics.** PRIMARY_FALLBACK, LOAD_BALANCE and BALANCER work as for chat. A RACE_FASTEST rule **balances**
+media requests over its members instead of racing them (`_route_group(..., race=True)`, `GROUP_SELECTED` with
+`race_as_balance: true`), because a race would upload the file to every server and render it several times. The timeout
+switch measures time to the first byte of the answer.
+
+**Transport** (`services/multipart.py`, `media_adapters.py`, `media_transport.py`):
+
+- An upload is streamed into a `SpooledTemporaryFile` (in memory up to 1 MiB, then on disk) and refused with `413`
+  above `MAX_UPLOAD_MB` (default 25; the declared `Content-Length` is checked first, then the bytes as they arrive).
+  The parts are located by their boundary and only small text fields are read. Every attempt re-emits the upload from
+  the spool, part by part, with `model` set to the upstream name, so a fallback or the next group member gets a fresh
+  body and files go upstream byte for byte. The spool is closed when routing ends. JSON media bodies are capped the
+  same way.
+- The answer streams back with the upstream status and `Content-Type`; nothing is buffered, parsed or rewritten (no
+  model emulation for media). `X-RMT-*` headers are sent as for chat. Video job objects are the exception: they are
+  read whole so RMT can hand out its own job id.
+- A `MediaAdapter` per provider type builds each attempt. The default passes OpenAI-shaped requests through, which
+  covers Speaches, faster-whisper-server, openedai-speech, Kokoro-FastAPI, LocalAI and OpenAI (`openai_compat` /
+  `openai`). Three provider types speak their server's own API, each checked against its source:
+
+| Provider type | Server | Mapping |
+|---|---|---|
+| `piper` | piper1-gpl HTTP server (port 5000) | speech → `POST /synthesize` (`input` → `text`, `voice` → `voice`, or the model when no voice is given, `speed` → `length_scale = 1/speed`); WAV only, any other `response_format` is a `400` before anything is sent; voices from `GET /voices` |
+| `voicebox` | Voicebox (port 17493) | its OpenAI routes `/v1/audio/speech` and `/v1/audio/transcriptions`; on `404` / `405` / `501` (older builds) the native `/generate/stream` (`voice` → `profile_id`, WAV only) and `/transcribe` (`response_format` → `format`; a `202` while its model downloads fails over) |
+| `whispercpp` | whisper.cpp server (port 8080) | transcriptions and translations → `POST /inference` (`model` dropped, `translate=true|false`, `language=auto` unless given, since its own default is English); no model list, so names go in the manual list |
+
+`speed` on `/v1/audio/speech` must be a number from 0.25 to 4.0 (OpenAI's range) and is checked before routing, so no
+adapter ever sees another value.
+
+**Advanced Settings on media.** Parameters and thinking stay chat / completions only. A target's **custom headers**
+apply to every media request and its **extra body** to JSON media bodies (never to an upload's fields), on the same
+per-attempt copy, after the adapter's mapping; it never replaces the text being spoken. Typical use:
+`{"response_format": "b64_json"}` on an image target, so image answers are inline and clients never receive URLs that
+point at an internal server.
+
+**Video jobs (experimental).** OpenAI shut its own Videos API down in September 2026. RMT follows that API's job shape
+without assuming a standard exists:
+
+- `POST /v1/videos` is routed like any media request. The job object comes back with RMT's own id (`video_` + 128
+  random bits), stored in `media_jobs` (migration 0018) with the server, the server's job id, the key, the answering
+  target's custom headers (still encrypted) and an expiry (24 h).
+- `GET /v1/videos/{id}` and `GET /v1/videos/{id}/content` (only `variant` is passed on) always go to that server with
+  that id.
+- Only the key that started the job, or a key owned by an admin, may read it. A job started without a key belongs to
+  anonymous callers, and a deleted key's jobs are left to admins. Anyone else gets the same `404` as for a missing job.
+- Expired jobs answer `404` and are purged every 10 minutes (`media_jobs.MediaJobJanitor`). Jobs go with their server.
+
+**Accounting and privacy.** Media requests write a request log row (`endpoint` names them) with **zero tokens**, so
+token quotas never limit them while rpm / rpd quotas do. Nothing of their content is ever stored, even with *Log chat
+prompts & responses* on: no audio, transcript, image, prompt or video. Every request event carries `endpoint`. The
+topology marks a media leg with an icon (🎤 🔊 🖼️ 🎬); the kiosk drops a media `endpoint` whenever it hides model
+names, like `⚙ tuned`.
 
 ---
 
@@ -708,11 +797,12 @@ revision 0008): dropping a column would break a rollback to an older RMT.
 |---|---|---|
 | `users` | accounts, role (admin / user), feature permissions, allowed servers and models, quotas, avatar file name | passwords as Argon2 hashes |
 | `api_keys` | client keys: owner, ACL, limits (rpm, rpd, tokens per day / month, max uses), expiry, last and recent client IPs | only the SHA-256 of the key and an 8-character display prefix are stored |
-| `backend_servers` | upstream servers: provider type, base URL, encrypted upstream API key, health status and latency, discovered models, Wake-on-LAN settings, `max_concurrent_requests`, avatar file name | upstream keys are Fernet-encrypted |
+| `backend_servers` | upstream servers: provider type, base URL, encrypted upstream API key, health status and latency, discovered and hand-listed models, capabilities, Wake-on-LAN settings, `max_concurrent_requests`, avatar file name | upstream keys are Fernet-encrypted; NULL capabilities = the provider's default |
 | `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace, Advanced Settings of the primary and the fallback | `*` is the catch-all rule; custom header values encrypted |
 | `model_route_race_targets` | members of race, group and load-balancer rules, each with its own Advanced Settings | unique per (`route_id`, `backend_id`) |
 | `gateway_settings` | one row: API access mode, model emulation, chat-content logging, endpoint alias slug, Smart Auto-Routing, kiosk options, topology lane cap | mirrored in memory by `GatewayRuntime` |
-| `request_logs` | one row per request: requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP | prompt and response text only when *Log chat prompts & responses* is on |
+| `request_logs` | one row per request: endpoint, requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP | prompt and response text only when *Log chat prompts & responses* is on, for chat and completions only |
+| `media_jobs` | video jobs started through RMT: RMT's public id, server, the server's job id, models, key, user, the target's encrypted custom headers, expiry | purged once expired |
 
 ### 3.5 The data directory
 
@@ -1064,7 +1154,8 @@ CIDR when other workloads share the cluster, and **never keep `*` once a Service
 
 - **Metadata-only logging by default.** A request log row records model names, server, status, timings, token
   counts, key, user and client IP. Prompt and response text are captured only while an admin has switched on
-  *Log chat prompts & responses* (`log_chat_content`), and never written to the application log.
+  *Log chat prompts & responses* (`log_chat_content`), and never written to the application log. Media requests
+  (audio, transcripts, images, video) are never captured at all.
 - **Kiosk privacy is enforced server-side.** The kiosk receives users only if they are ticked in *Show Specific Users
   on Kiosk* (new accounts stay hidden), keys are hidden by default, model names can be hidden (and with them the
   `applied_params` / `applied_headers` of tuned requests), and MAC addresses are always removed
@@ -1370,18 +1461,18 @@ visibility, and **Max Connection Visuals**. Controls and the cursor fade out 5 s
 
 | Event | Published by | Meaning |
 |---|---|---|
-| `REQUEST_STARTED` | `RouterEngine.handle` | a request was accepted and is being routed (`model`, `routing_mode`, `endpoint`, `stream`) |
+| `REQUEST_STARTED` | `RouterEngine.handle` | a request was accepted and is being routed (`model`, `routing_mode`, `endpoint`, `stream`). Every request event below carries `endpoint` too |
 | `REQUEST_QUEUED` | `RouterEngine._queued_event` | the request waits at the gateway for a slot (`backend`, `position`, `active`, `limit`) |
 | `BACKEND_BUSY` | `RouterEngine._busy_event` | a server was skipped because it is at its limit (`active`, `limit`, `overflow_backend`) |
 | `ROUTE_DECISION` | `RouterEngine._attempt` | a slot is owned and the request is being sent (`backend`, `model`, `upstream_model`, `fallback_used`; with Advanced Settings also `applied_params` (names) and `applied_headers` (a count)) |
-| `STREAM_STARTED` | `_tracked_stream` | the first chunk is on its way to the client |
-| `STREAM_FINISHED` | `_tracked_stream` | `data: [DONE]` (or the end of the stream) reached the client |
+| `STREAM_STARTED` | `_tracked_stream`, `_media_stream` | the first chunk is on its way to the client |
+| `STREAM_FINISHED` | `_tracked_stream`, `_media_stream` | `data: [DONE]` (or the end of the stream, or of a media answer) reached the client |
 | `REQUEST_COMPLETED` | `_record` | the request is over and logged: status (`499` = client gone), tokens, duration |
 | `REQUEST_FAILED` | `handle` | routing failed with an error status and message |
 | `FALLBACK` | engine | the request moved to a fallback server or model |
 | `TIMEOUT` | engine | a timeout switch expired; the fallback answers |
 | `RACE_STARTED`, `RACE_WINNER`, `RACE_CANCELLED`, `RACE_FAILED` | engine | race lifecycle |
-| `GROUP_SELECTED` | `_route_group` | a group or load-balancer member was chosen (`balancer: true` for the Load Balancer block) |
+| `GROUP_SELECTED` | `_route_group` | a group or load-balancer member was chosen (`balancer: true` for the Load Balancer block; `race_as_balance: true` for a race rule serving a media request) |
 | `WOL_TRIGGERED`, `WAKING` | `WolService`, engine | a wake-up was sent; a server is waking and the request is held |
 | `BACKEND_STATUS`, `BACKEND_LATENCY` | `HealthWorker` | health transitions and probe latency |
 | `MODELS_SYNCED` | `HealthWorker`, admin API | a server's discovered model list changed |
@@ -1406,6 +1497,7 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `HEALTH_CHECK_INTERVAL_SECONDS`, `HEALTH_PROBE_TIMEOUT_SECONDS`, `HEALTH_DEGRADED_LATENCY_MS` | `15`, `5`, `2000` | [1.8](#18-health-checks-model-discovery-and-wake-on-lan) |
 | `WOL_POLL_INTERVAL_SECONDS` | `2` | [1.8](#18-health-checks-model-discovery-and-wake-on-lan) |
 | `UPSTREAM_CONNECT_TIMEOUT`, `UPSTREAM_READ_TIMEOUT`, `UPSTREAM_WRITE_TIMEOUT`, `UPSTREAM_POOL_TIMEOUT` | `10`, `300`, `30`, `10` | [1.7](#17-upstream-transport) |
+| `MAX_UPLOAD_MB` | `25` | [1.12](#112-media-endpoints-speech-images-and-video-jobs) |
 | `CORS_ORIGINS` | none | [1.3](#13-the-asgi-stack) |
 | `FRONTEND_DIST` | auto (`/app/static` or `frontend/dist`) | [1.9](#19-frontend-architecture) |
 
@@ -1420,6 +1512,7 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `backend/app/core/tls.py` | self-signed certificate generation |
 | `backend/app/db/` | models, async engine (`session.py`), URL handling and SQLite containment (`urls.py`), `schema_sync.py` |
 | `backend/app/api/v1_proxy.py` | `/v1` endpoints, API key authentication, quotas, ACLs, client-disconnect watcher |
+| `backend/app/api/v1_media.py` | `/v1/audio/*`, `/v1/images/*` and the experimental `/v1/videos` jobs |
 | `backend/app/api/ws.py`, `kiosk.py` | topology WebSockets, kiosk API and privacy filter |
 | `backend/app/api/auth.py` | login, setup wizard, kiosk login, rate limiting |
 | `backend/app/api/admin_*.py` | management API (servers, routes, keys, users, gateway settings) |
@@ -1428,6 +1521,10 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `backend/app/services/backend_load.py` | concurrency slots, the gateway queue, load ranking |
 | `backend/app/services/proxy_stream.py`, `translators.py` | upstream transport and protocol translation, the thinking switch per provider |
 | `backend/app/services/target_settings.py` | per-target Advanced Settings: validation, encryption and masking, applying them to one attempt |
+| `backend/app/services/endpoints.py` | every routed endpoint and the capability it needs |
+| `backend/app/services/multipart.py` | upload spooling, the upload cap, multipart parsing and re-encoding |
+| `backend/app/services/media_adapters.py`, `media_transport.py` | media requests per provider type (OpenAI passthrough, Piper, Voicebox, whisper.cpp) and their transport |
+| `backend/app/services/media_jobs.py` | video job ids, ownership, expiry and purging |
 | `backend/app/services/health_worker.py`, `wol_service.py`, `model_sync.py` | probes, wake-ups, model discovery |
 | `backend/app/services/event_bus.py`, `in_flight.py`, `hardware.py` | event fan-out, late-joiner state, host metrics |
 | `backend/app/services/ports.py`, `alias.py` | inference-port wrapper, endpoint alias and admin-port guard |
@@ -1439,4 +1536,5 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `frontend/src/pages/KioskTopology.tsx` | kiosk page, passcode screen, overlays |
 | `frontend/src/components/FlowCanvas.tsx`, `lib/flow.ts` | visual routing builder |
 | `frontend/src/components/AdvancedSettingsDrawer.tsx`, `lib/advanced.ts` | the Advanced Settings drawer of a target |
+| `frontend/src/lib/media.ts` | capabilities, media presets and endpoint icons |
 | `deploy/` | Dockerfile, Compose, Kubernetes manifests, container health check |
