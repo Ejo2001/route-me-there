@@ -29,6 +29,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { displayState, type ApiKey } from "@/lib/api";
 import { armLift, armLiftFor, capLanes, edgeKey, heldAtGateway, MAX_LANES_PER_HOP, formatElapsed, keyEdgeKey, modelLabel, requestArms, tunedSummary, type BackendLive, type ClientSeen, type EdgeKind, type EdgeState, type HardwareSample, type InFlightStream, type RequestPhase } from "@/lib/events";
 import { finite, mergeNodes } from "@/lib/graph";
+import { endpointIcon, endpointLabel } from "@/lib/media";
 import { useAppTheme } from "@/hooks/useAppTheme";
 import { cn, formatBytes, formatCompact, formatMs, formatNumber, usageTone } from "@/lib/utils";
 
@@ -828,11 +829,17 @@ function BackendNodeComponent({ data }: NodeProps<BackendNodeType>) {
           {requestList.slice(0, BACKEND_REQUESTS_SHOWN).map((s) => {
             const line = `${s.phase === "response" ? "⬅ " : "⏳ "}${modelLabel(s.model, s.upstreamModel, backend.name)}${s.apiKeyName ? ` · key ${s.apiKeyName}` : ""}${s.username ? ` · ${s.username}` : ""}`;
             const leg = showModels !== false ? s.tuned?.[backend.id] : undefined;
+            const icon = showModels !== false ? endpointIcon(s.endpoint) : null;
             return (
               <li key={s.requestId} className={cn("min-w-0 truncate font-mono text-xl leading-snug", s.phase === "response" ? "text-emerald-600 dark:text-emerald-500" : "text-yellow-700 dark:text-yellow-400")} title={`${line} · ${s.phase === "response" ? "Response: this server is streaming tokens back" : "Waiting: sent to this server, queued until its first token"}${leg ? ` · tuned: ${tunedSummary(leg)}` : ""}`}>
                 {leg && (
                   <span className="mr-1.5 rounded border border-sky-500/50 px-1 text-lg text-sky-600 dark:text-sky-400" data-testid={`backend-tuned-${backend.id}`}>
                     ⚙ tuned
+                  </span>
+                )}
+                {icon && (
+                  <span className="mr-1.5" data-testid={`backend-endpoint-${backend.id}`} title={endpointLabel(s.endpoint)}>
+                    {icon}
                   </span>
                 )}
                 {line}
@@ -1501,6 +1508,9 @@ function TopologyCanvas(props: TopologyGraphProps) {
       const remapped = modelLabel(r.model, r.upstreamModel, server);
       // Only the gateway ➔ server leg that carried the settings; hidden wherever model names are hidden (kiosk).
       const leg = showModels && arm.serverSide && arm.backendId !== undefined ? r.tuned?.[arm.backendId] : undefined;
+      // A media request (speech, a transcription, an image, a video) is marked on every leg, under the same rule.
+      const icon = showModels ? endpointIcon(r.endpoint) : null;
+      const mark = icon ? `${icon} ` : "";
       flowEdges.push({
         id: arm.id,
         source: arm.source,
@@ -1515,11 +1525,11 @@ function TopologyCanvas(props: TopologyGraphProps) {
           overflow: overflow.get(arm.id),
           phase: arm.phase,
           // Client side speaks the requested name; the server side shows what is really running there.
-          requestLabel: arm.serverSide ? remapped : r.apiKeyName ? `${r.model} · key ${r.apiKeyName}` : r.model,
-          responseLabel: arm.serverSide ? r.upstreamModel : r.model,
+          requestLabel: mark + (arm.serverSide ? remapped : r.apiKeyName ? `${r.model} · key ${r.apiKeyName}` : r.model),
+          responseLabel: mark + (arm.serverSide ? r.upstreamModel : r.model),
           elapsed: elapsedLabel(r.startedAt, now),
           fallback: arm.serverSide && r.routingMode === "fallback",
-          title: `${remapped}${r.apiKeyName ? ` · key ${r.apiKeyName}` : ""}${r.username ? ` · ${r.username}` : ""}`,
+          title: `${icon ? `${endpointLabel(r.endpoint)} · ` : ""}${remapped}${r.apiKeyName ? ` · key ${r.apiKeyName}` : ""}${r.username ? ` · ${r.username}` : ""}`,
           tuned: leg ? tunedSummary(leg) : undefined,
         },
       });

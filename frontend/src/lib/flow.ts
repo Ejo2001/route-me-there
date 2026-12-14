@@ -13,7 +13,7 @@
  * live plain-English sentence. Framework-free so it is unit tested directly.
  */
 import { normalizeSettings, scrubHeaderValues, settingsProblems } from "./advanced";
-import type { Backend, RaceStrategy, Route, RouteInput, TargetSettings } from "./api";
+import { modelNamesOf, type Backend, type RaceStrategy, type Route, type RouteInput, type TargetSettings } from "./api";
 
 /** Trigger value meaning "any model": the rule catches every request without a more specific rule. */
 export const CATCH_ALL = "*";
@@ -27,8 +27,8 @@ const sameModel = (a: string, b: string) => a === b || a.replace(/:latest$/, "")
  * server's known model list. False when nothing can be checked: no server, a server that lists no models, or a
  * catch-all / blank model that only resolves per request.
  */
-export function modelMissingOnServer(server: Pick<Backend, "discovered_models"> | undefined, upstream: string, requested: string): boolean {
-  const known = server?.discovered_models ?? [];
+export function modelMissingOnServer(server: Pick<Backend, "discovered_models" | "manual_models"> | undefined, upstream: string, requested: string): boolean {
+  const known = modelNamesOf(server);
   const wanted = upstream.trim() && upstream.trim() !== CATCH_ALL ? upstream.trim() : requested.trim();
   if (!known.length || !wanted || wanted === CATCH_ALL) return false;
   return !known.some((m) => sameModel(m, wanted));

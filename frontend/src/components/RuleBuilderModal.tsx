@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { api, ApiError, RACE_STRATEGIES, type Backend, type RaceStrategy, type Route } from "@/lib/api";
+import { api, ApiError, modelNamesOf, RACE_STRATEGIES, type Backend, type RaceStrategy, type Route } from "@/lib/api";
 import { compileFlow, describeFlow, listWorkspaces, modelMissingOnServer, newFlow, newStep, workspaceOf, type Flow, type FlowStep } from "@/lib/flow";
 import { cn } from "@/lib/utils";
 
@@ -104,7 +104,7 @@ function ServerPicker({ id, step, backends, exclude, onChange, requestedModel, l
           id={`${id}-model`}
           value={step.upstream_model}
           onChange={(v) => onChange({ upstream_model: v })}
-          options={backend?.discovered_models ?? []}
+          options={modelNamesOf(backend)}
           emptyOptionLabel={`Same as requested model${requestedModel ? ` (${requestedModel})` : ""}`}
           placeholder={requestedModel || "same as requested model"}
           aria-label={`${label} model`}
@@ -251,7 +251,7 @@ export function RuleBuilderModal({ open, onOpenChange, initial, backends, allMod
                           id={`rb-race-model-${b.id}`}
                           value={target?.upstream_model ?? ""}
                           onChange={(v) => target && patchStep(target.key, { upstream_model: v })}
-                          options={b.discovered_models ?? []}
+                          options={modelNamesOf(b)}
                           emptyOptionLabel="Same as requested model"
                           placeholder={flow.model.trim() || "same as requested model"}
                           disabled={!target}

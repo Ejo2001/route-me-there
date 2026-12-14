@@ -17,6 +17,7 @@ import { useToast } from "@/components/ui/toast";
 import { useAuth } from "@/auth";
 import { LockedBadge } from "@/components/LockedOverlay";
 import { api, ApiError, canManageBackends, canManageRoutes, type Backend, type DiscoveredModel, type Route } from "@/lib/api";
+import { CAPABILITY_META, capabilityBadges } from "@/lib/media";
 import { cn, formatMs, timeAgo } from "@/lib/utils";
 import { useRealtime } from "@/realtime";
 
@@ -211,13 +212,18 @@ export default function Backends() {
                           <Zap className="h-3 w-3" /> {b.mac_address ?? "webhook"}
                         </Badge>
                       )}
+                      {capabilityBadges(b).map((c) => (
+                        <Badge key={c} variant="info" data-testid={`capability-${b.id}-${c}`} title={CAPABILITY_META[c].endpoints}>
+                          <span aria-hidden>{CAPABILITY_META[c].icon}</span> {CAPABILITY_META[c].short}
+                        </Badge>
+                      ))}
                     </div>
                     <div className="text-xs">
                       <div className="mb-1 text-[11px] uppercase tracking-wide text-muted-foreground">
                         {b.discovered_models.length} model{b.discovered_models.length === 1 ? "" : "s"} · auto-routed at /v1{b.models_synced_at ? ` · synced ${timeAgo(b.models_synced_at)}` : ""}
                       </div>
                       {b.discovered_models.length === 0 ? (
-                        <span className="text-muted-foreground">No models discovered yet — test the connection or click Discover.</span>
+                        (b.manual_models ?? []).length === 0 && <span className="text-muted-foreground">No models discovered yet — test the connection or click Discover.</span>
                       ) : (
                         <ul className="flex flex-wrap gap-1">
                           {b.discovered_models.slice(0, 6).map((m) => (
@@ -227,6 +233,20 @@ export default function Backends() {
                           ))}
                           {b.discovered_models.length > 6 && <li className="px-1 py-0.5 text-[10px] text-muted-foreground">+{b.discovered_models.length - 6} more</li>}
                         </ul>
+                      )}
+                      {(b.manual_models ?? []).length > 0 && (
+                        <div className="mt-2" data-testid={`backend-manual-${b.id}`}>
+                          <div className="mb-1 text-[11px] uppercase tracking-wide text-muted-foreground" title="Listed by hand on this server: routed and listed on /v1/models like discovered models">
+                            Listed by hand
+                          </div>
+                          <ul className="flex flex-wrap gap-1">
+                            {(b.manual_models ?? []).map((m) => (
+                              <li key={m} className="max-w-full break-all rounded border border-border px-1.5 py-0.5 font-mono text-[10px]">
+                                {m}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
                       )}
                       {remapsFor(routes, b.id).length > 0 && (
                         <div className="mt-2" data-testid={`backend-remaps-${b.id}`}>

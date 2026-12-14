@@ -8,7 +8,12 @@ export type ProviderType =
   | "openai_compat"
   | "openai"
   | "anthropic"
-  | "gemini";
+  | "gemini"
+  | "piper"
+  | "voicebox"
+  | "whispercpp";
+/** What a backend server may be sent (see lib/media.ts). */
+export type Capability = "chat" | "completions" | "embeddings" | "stt" | "tts" | "image" | "video";
 export type BackendStatus = "ONLINE" | "OFFLINE" | "WAKING" | "DEGRADED";
 export type RoutingMode = "PRIMARY_FALLBACK" | "RACE_FASTEST" | "LOAD_BALANCE" | "BALANCER";
 export type OfflinePolicy = "FAIL_IMMEDIATELY" | "WAKE_ON_DEMAND" | "FALLBACK_MODEL";
@@ -109,6 +114,10 @@ export interface Backend {
   /** Model ids this server reported; smart auto-routing makes every one of them reachable at /v1. */
   discovered_models: string[];
   models_synced_at: string | null;
+  /** What RMT may send it: the stored capabilities, or its provider's default (chat, completions, embeddings). */
+  capabilities?: Capability[];
+  /** Model / voice names listed by hand (servers without a model list, e.g. whisper.cpp); routed like discovered ones. */
+  manual_models?: string[] | null;
   has_api_key: boolean;
   has_webhook_token: boolean;
   created_at: string;
@@ -131,6 +140,9 @@ export interface BackendInput {
   wol_check_interval_seconds: number;
   is_enabled?: boolean;
   max_concurrent_requests?: number | null;
+  /** null = the provider's default capabilities. */
+  capabilities?: Capability[] | null;
+  manual_models?: string[] | null;
   api_key?: string | null;
   wol_webhook_token?: string | null;
 }
@@ -865,10 +877,16 @@ export function routeToInput(route: Route): RouteInput {
   };
 }
 
-/** Deduplicated, sorted union of every enabled server's discovered models plus the names of routing rules ("*" excluded). */
+/** Every model a server serves: the ones it reported, then the ones listed by hand that it did not report. */
+export function modelNamesOf(backend: Pick<Backend, "discovered_models" | "manual_models"> | undefined): string[] {
+  const discovered = backend?.discovered_models ?? [];
+  return [...discovered, ...(backend?.manual_models ?? []).filter((m) => !discovered.includes(m))];
+}
+
+/** Deduplicated, sorted union of every enabled server's models plus the names of routing rules ("*" excluded). */
 export function allKnownModels(backends: Backend[], routes: Route[] = []): string[] {
   const names = new Set<string>();
-  for (const b of backends) if (b.is_enabled !== false) for (const m of b.discovered_models ?? []) names.add(m);
+  for (const b of backends) if (b.is_enabled !== false) for (const m of modelNamesOf(b)) names.add(m);
   for (const r of routes) {
     // a load balancer's name is only a label: it serves the models it lists
     if (r.routing_mode === "BALANCER") for (const m of r.balanced_models ?? []) names.add(m);

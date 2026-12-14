@@ -8,10 +8,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { api, ApiError, type Backend, type BackendInput, type BackendTestConfigResult, type ProviderType } from "@/lib/api";
+import { api, ApiError, type Backend, type BackendInput, type BackendTestConfigResult, type Capability, type ProviderType } from "@/lib/api";
+import { CAPABILITIES, CAPABILITY_META, capabilitiesForSave, capabilitiesOf, capabilityProblems, defaultCapabilities, MEDIA_PRESETS, parseModelList, presetById, providerCapabilities } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
-const PROVIDERS: ProviderType[] = ["llamacpp", "vllm", "ollama", "strata", "openai_compat", "openai", "anthropic", "gemini"];
+const PROVIDERS: ProviderType[] = ["llamacpp", "vllm", "ollama", "strata", "openai_compat", "openai", "anthropic", "gemini", "piper", "voicebox", "whispercpp"];
+const NO_PRESET = "none";
 
 interface FormState {
   name: string;
@@ -29,6 +31,10 @@ interface FormState {
   wol_check_interval_seconds: string;
   /** Concurrency limit ("" or "0" = unlimited). */
   max_concurrent: string;
+  /** What RMT may send the server; saved as null while it equals the provider's default. */
+  capabilities: Capability[];
+  /** Hand-listed model / voice names, comma separated. */
+  manual_models: string;
 }
 
 // "Add backend server" never pre-fills an address: the Base URL starts empty and only shows a muted placeholder.
@@ -47,6 +53,8 @@ export const EMPTY: FormState = {
   wol_timeout_seconds: "60",
   wol_check_interval_seconds: "60",
   max_concurrent: "",
+  capabilities: defaultCapabilities("llamacpp"),
+  manual_models: "",
 };
 
 function fromBackend(b: Backend): FormState {
@@ -65,6 +73,8 @@ function fromBackend(b: Backend): FormState {
     wol_timeout_seconds: String(b.wol_timeout_seconds),
     wol_check_interval_seconds: String(b.wol_check_interval_seconds ?? 60),
     max_concurrent: b.max_concurrent_requests ? String(b.max_concurrent_requests) : "",
+    capabilities: capabilitiesOf(b),
+    manual_models: (b.manual_models ?? []).join(", "),
   };
 }
 
@@ -125,7 +135,24 @@ export function validateBackend(form: FormState): string[] {
   if (!/^https?:\/\//.test(form.base_url.trim())) errors.push("Base URL must start with http:// or https://.");
   const limit = form.max_concurrent.trim();
   if (limit && (!/^\d+$/.test(limit) || Number(limit) > 10000)) errors.push("Max Concurrent Requests must be a whole number from 0 to 10000 (empty or 0 = unlimited).");
+  errors.push(...capabilityProblems(form.provider_type, form.capabilities, PROVIDER_META[form.provider_type].label));
+  if (parseModelList(form.manual_models).some((m) => m.length > 255)) errors.push("Manual model names may be at most 255 characters.");
   return [...errors, ...advancedWolProblems(form)];
+}
+
+/** The form with a media preset applied: provider, address, health path, capabilities and hand-listed models. */
+export function applyPreset(form: FormState, presetId: string): FormState {
+  const preset = presetById(presetId);
+  if (!preset) return form;
+  return {
+    ...form,
+    name: form.name.trim() ? form.name : preset.name,
+    provider_type: preset.provider,
+    base_url: form.base_url.trim() ? form.base_url : preset.baseUrl,
+    health_check_path: preset.healthPath,
+    capabilities: [...preset.capabilities],
+    manual_models: preset.manualModels.join(", "),
+  };
 }
 
 export function BackendModal({
@@ -154,6 +181,7 @@ export function BackendModal({
   const [testResult, setTestResult] = useState<BackendTestConfigResult | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [preset, setPreset] = useState(NO_PRESET);
 
   useEffect(() => {
     if (open) {
@@ -169,10 +197,12 @@ export function BackendModal({
       setClearKey(false);
       setClearToken(false);
       setShowKey(false);
+      setPreset(NO_PRESET);
     }
   }, [open, backend]);
 
   const meta = useMemo(() => PROVIDER_META[form.provider_type], [form.provider_type]);
+  const chosenPreset = presetById(preset);
   const dropped = droppedSecrets(backend, form, clearKey, clearToken);
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
 
@@ -186,8 +216,23 @@ export function BackendModal({
       // Cloud providers have one well-known API base; local servers stay empty until the admin types an address.
       base_url: touchedUrl && f.base_url.trim() ? f.base_url : preset.defaultBaseUrl,
       health_check_path: preset.healthPath,
+      capabilities: defaultCapabilities(value),
     }));
+    setPreset(NO_PRESET);
   };
+
+  const onPresetChange = (id: string) => {
+    setPreset(id);
+    setTestResult(null);
+    const chosen = presetById(id);
+    if (!chosen) return;
+    // A preset's health path is the provider's own, or (Custom) one the admin may still edit.
+    setOverrideHealth(chosen.provider !== CUSTOM_PROVIDER && chosen.healthPath !== PROVIDER_META[chosen.provider].healthPath);
+    setForm((f) => applyPreset(f, id));
+  };
+
+  const toggleCapability = (capability: Capability, on: boolean) =>
+    setForm((f) => ({ ...f, capabilities: CAPABILITIES.filter((c) => (c === capability ? on : f.capabilities.includes(c))) }));
 
   const testConnection = async () => {
     if (!/^https?:\/\//.test(form.base_url.trim())) {
@@ -242,6 +287,8 @@ export function BackendModal({
         wol_timeout_seconds: Number(form.wol_timeout_seconds),
         wol_check_interval_seconds: Number(form.wol_check_interval_seconds) || 60,
         max_concurrent_requests: concurrencyLimit(form.max_concurrent),
+        capabilities: capabilitiesForSave(form.provider_type, form.capabilities),
+        manual_models: parseModelList(form.manual_models).length ? parseModelList(form.manual_models) : null,
       };
       let saved: Backend;
       if (backend) {
@@ -301,6 +348,29 @@ export function BackendModal({
               />
             </div>
           )}
+          {!backend && (
+            <div className="grid gap-1.5">
+              <Label>Preset (optional)</Label>
+              <Select value={preset} onValueChange={onPresetChange}>
+                <SelectTrigger aria-label="Preset">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_PRESET}>None: pick the provider below</SelectItem>
+                  {MEDIA_PRESETS.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {chosenPreset && (
+                <p className="text-[11px] text-muted-foreground" data-testid="preset-hint">
+                  {chosenPreset.hint}
+                </p>
+              )}
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-1.5">
               <Label htmlFor="b-name">Name</Label>
@@ -331,7 +401,7 @@ export function BackendModal({
                   setTestResult(null);
                   update("base_url", e.target.value);
                 }}
-                placeholder={meta.placeholderUrl}
+                placeholder={chosenPreset?.placeholderUrl ?? meta.placeholderUrl}
                 className="font-mono placeholder:text-muted-foreground/60"
               />
               <div className="flex flex-wrap items-center gap-2">
@@ -418,6 +488,38 @@ export function BackendModal({
             <Input id="b-concurrency" inputMode="numeric" value={form.max_concurrent} onChange={(e) => update("max_concurrent", e.target.value)} placeholder="unlimited" className="font-mono" />
             <p className="text-[11px] text-muted-foreground">At most this many requests reach the server at once, for engines that slow down under parallel batching. Further requests go to a fallback, another group member or race candidate first; with nowhere else to go they wait in a queue at the gateway (first come, first served) until a slot frees. Empty or 0 = unlimited.</p>
           </div>
+
+          <fieldset className="rounded-lg border border-border bg-background/40 p-4" data-testid="capabilities">
+            <legend className="px-1 text-sm font-medium">Capabilities</legend>
+            <p className="text-xs text-muted-foreground">What RMT may send this server. Requests for anything else never reach it: routing rules and Smart Auto-Routing skip it for those endpoints.</p>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              {CAPABILITIES.map((capability) => {
+                const supported = providerCapabilities(form.provider_type).includes(capability);
+                const info = CAPABILITY_META[capability];
+                return (
+                  <label key={capability} className={cn("flex items-start gap-2 text-sm", !supported && "opacity-50")} title={supported ? info.endpoints : `${meta.label} servers cannot serve this`}>
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 accent-emerald-500"
+                      checked={form.capabilities.includes(capability)}
+                      disabled={!supported}
+                      onChange={(e) => toggleCapability(capability, e.target.checked)}
+                      aria-label={info.label}
+                    />
+                    <span>
+                      <span aria-hidden>{info.icon}</span> {info.label}
+                      <span className="block font-mono text-[10px] text-muted-foreground">{info.endpoints}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="mt-4 grid gap-1.5">
+              <Label htmlFor="b-manual">Manual models / voices (optional)</Label>
+              <Input id="b-manual" value={form.manual_models} onChange={(e) => update("manual_models", e.target.value)} placeholder="e.g. whisper-1, tts-1" className="font-mono" />
+              <p className="text-[11px] text-muted-foreground">Comma-separated names routed to this server and listed on /v1/models, for servers without a model list (whisper.cpp) or names its list misses.</p>
+            </div>
+          </fieldset>
 
           <div className="rounded-lg border border-border bg-background/40 p-4">
             <div className="flex items-center justify-between gap-3">

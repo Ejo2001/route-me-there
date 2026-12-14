@@ -246,6 +246,8 @@ export function settingsFromDraft(draft: SettingsDraft): { settings: TargetSetti
 }
 
 // ------------------------------------------------------------------ provider notes
+// Media requests get a target's custom headers and (JSON bodies) its extra body; parameters and thinking never.
+const MEDIA_NOTE = "Media server: only custom headers and the extra body (JSON requests) apply; parameters and thinking are for chat.";
 const THINKING_NOTES: Record<ProviderType, string> = {
   vllm: "vLLM: chat_template_kwargs.enable_thinking, plus reasoning_effort for Low / Medium / High. Templates that read another switch ignore it.",
   llamacpp: "llama.cpp: chat_template_kwargs.enable_thinking; Off also sends reasoning_effort \"none\". Levels need server flags.",
@@ -255,6 +257,9 @@ const THINKING_NOTES: Record<ProviderType, string> = {
   openai: "OpenAI: reasoning_effort (\"none\" for Off). Models that cannot switch reasoning off answer HTTP 400.",
   anthropic: "Claude: thinking disabled / adaptive with an effort (a token budget on 4.5 and older). Always-on models refuse Off. Temperature and Top K are dropped while thinking.",
   gemini: "Gemini: thinkingBudget on 2.5 (Off = 0; 2.5 Pro cannot switch off), thinkingLevel on 3 and later (Off = MINIMAL, near-off).",
+  piper: MEDIA_NOTE,
+  voicebox: MEDIA_NOTE,
+  whispercpp: MEDIA_NOTE,
 };
 /** Parameters the provider cannot take: RMT does not send them. */
 const UNSUPPORTED: Partial<Record<ProviderType, ParamName[]>> = {

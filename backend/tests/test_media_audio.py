@@ -435,3 +435,14 @@ async def test_a_client_gone_while_its_upload_is_routed_frees_everything(app, ma
     await _settle(app)
     assert fake.cancelled and [log.status_code for log in await _logs(app)] == [499]
     assert app.state.router_engine.load.active(srv["id"]) == 0
+
+
+def test_the_kiosk_hides_media_endpoints_together_with_the_models():
+    from app.api.kiosk import KioskPrivacy
+
+    row = GatewaySettings(kiosk_show_models=False, kiosk_show_users=True, kiosk_shown_users=[], kiosk_show_keys=False, kiosk_hidden_keys=[])
+    hidden = KioskPrivacy(row)
+    assert "endpoint" not in hidden.event({"type": "ROUTE_DECISION", "endpoint": "audio.speech", "model": "tts-1"})
+    assert hidden.event({"type": "REQUEST_STARTED", "endpoint": "chat", "model": "m"})["endpoint"] == "chat"  # as before
+    row.kiosk_show_models = True
+    assert KioskPrivacy(row).event({"type": "ROUTE_DECISION", "endpoint": "audio.speech"})["endpoint"] == "audio.speech"

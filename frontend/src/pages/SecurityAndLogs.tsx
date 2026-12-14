@@ -41,6 +41,7 @@ import {
   type UserWithUsage,
 } from "@/lib/api";
 import { ModelRemap } from "@/components/ModelRemap";
+import { endpointIcon, endpointLabel } from "@/lib/media";
 import { cn, copyToClipboard, formatDateTime, formatMs, formatNumber, formatTokens, timeAgo } from "@/lib/utils";
 import { useRealtime } from "@/realtime";
 
@@ -826,6 +827,11 @@ export default function SecurityAndLogs() {
                             <TableCell className="min-w-[9rem]">
                               <div className="flex flex-wrap items-center gap-1.5 [&>*]:whitespace-nowrap">
                                 <Badge variant={mode.variant}>{mode.label}</Badge>
+                                {endpointIcon(l.endpoint) && (
+                                  <Badge variant="muted" data-testid={`log-endpoint-${l.id}`} title={`${l.endpoint}: media requests carry no tokens and their content is never logged`}>
+                                    <span aria-hidden>{endpointIcon(l.endpoint)}</span> {endpointLabel(l.endpoint)}
+                                  </Badge>
+                                )}
                                 {l.wol_triggered && <Badge variant="warning">WoL</Badge>}
                                 {l.race_candidates_count > 1 && <Badge variant="muted">{l.race_candidates_count} raced</Badge>}
                                 {l.streamed && <Badge variant="info">stream</Badge>}

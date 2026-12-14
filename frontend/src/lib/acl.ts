@@ -1,4 +1,4 @@
-import { ACL_ALL, type Backend, type Route } from "@/lib/api";
+import { ACL_ALL, modelNamesOf, type Backend, type Route } from "@/lib/api";
 
 /** One pickable entry of an "Allowed models" list: a discovered model and / or a custom routing rule. */
 export interface AclModelOption {
@@ -24,7 +24,7 @@ const namedRoutes = (routes: Route[]): Route[] => routes.filter((r) => r.public_
 /** Every model name RMT knows about; a selected name outside of it was typed into the custom input. */
 export function modelCatalogue(backends: Backend[], routes: Route[], extraModels: string[] = []): Set<string> {
   const names = new Set<string>(extraModels);
-  for (const b of usable(backends)) for (const m of b.discovered_models ?? []) names.add(m);
+  for (const b of usable(backends)) for (const m of modelNamesOf(b)) names.add(m);
   for (const r of namedRoutes(routes)) names.add(r.public_model_name);
   return names;
 }
@@ -42,7 +42,7 @@ export function aclModelOptions(allowedBackends: string[], backends: Backend[], 
   const serverName = new Map(backends.map((b) => [b.id, b.name]));
   const options = new Map<string, AclModelOption>();
   const hosts = new Map<string, string[]>();
-  for (const b of servers) for (const m of b.discovered_models ?? []) hosts.set(m, [...(hosts.get(m) ?? []), b.name]);
+  for (const b of servers) for (const m of modelNamesOf(b)) hosts.set(m, [...(hosts.get(m) ?? []), b.name]);
   for (const [model, names] of hosts) options.set(model, { value: model, label: model, hint: names.join(", ") });
   if (all) for (const model of extraModels) if (!options.has(model)) options.set(model, { value: model, label: model });
   for (const route of namedRoutes(routes)) {
