@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import threading
 
 import httpx
 import pytest
@@ -243,3 +244,43 @@ async def test_encode_rebuilds_every_parts_headers_from_what_was_parsed():
     ) and length == len(sent)
     parsed = parse_multipart(sent_type, sent)
     assert parsed["fields"] == {"model": "large-v3", "language": "sv", "prompt": "Hej"} and parsed["files"]["file"]["filename"] == 'a"b\\c.wav'
+
+
+async def test_the_boundary_scan_runs_off_the_event_loop(monkeypatch):
+    """Finding the parts reads the whole spool, from disk for a big upload: a worker thread does it, so every other
+    request's stream keeps flowing meanwhile."""
+    threads: list[int] = []
+    original = multipart._parse
+
+    def spy(*args):
+        threads.append(threading.get_ident())
+        return original(*args)
+
+    monkeypatch.setattr(multipart, "_parse", spy)
+    body, content_type = _form({"model": "m"}, {"file": ("a.wav", AUDIO, "audio/wav")})
+    upload = await _spool(body, content_type)
+    upload.close()
+    assert len(threads) == 1 and threads[0] != threading.get_ident()
+
+
+async def test_a_request_cancelled_during_the_scan_still_closes_its_spool(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    spools = []
+    original = multipart._parse
+
+    def slow(spool, *args):
+        spools.append(spool)
+        started.set()
+        release.wait(5)
+        return original(spool, *args)
+
+    monkeypatch.setattr(multipart, "_parse", slow)
+    body, content_type = _form({"model": "m"}, {"file": ("a.wav", AUDIO, "audio/wav")})
+    task = asyncio.ensure_future(_spool(body, content_type))
+    while not started.is_set():
+        await asyncio.sleep(0.005)  # the loop is free while the scan runs
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    assert spools[0].closed

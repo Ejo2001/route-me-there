@@ -2,7 +2,7 @@
 
 `spool_upload` streams the request body into a `SpooledTemporaryFile` (kept in memory up to `SPOOL_MEMORY_BYTES`,
 then on disk) and refuses more than the configured cap (413). The parts are then found by their boundary; only small
-text fields are read (`model`, `language`, ...). `MultipartUpload.encode` re-emits the upload for one upstream
+text fields are read (`model`, `language`, ...), in a worker thread. `MultipartUpload.encode` re-emits the upload for one upstream
 attempt, part by part from the spool, with some text fields replaced, dropped or added: file contents go upstream
 exactly as the client sent them, and every attempt (fallback, next group member) gets a fresh body.
 
@@ -16,6 +16,7 @@ No dependency: the project deliberately avoids `python-multipart` (avatars are r
 """
 from __future__ import annotations
 
+import asyncio
 import re
 import tempfile
 from collections.abc import AsyncIterator, Mapping
@@ -211,7 +212,9 @@ async def spool_upload(request: Any, max_bytes: int) -> MultipartUpload:
             if size > max_bytes:
                 raise _too_large(max_bytes)
             spool.write(chunk)
-        parts, fields = _parse(spool, size, boundary)
+        # The scan reads the whole spool (from disk above 1 MiB): a worker thread does it, never the event loop. A
+        # request cancelled meanwhile closes the spool under it; that thread's read then fails and is discarded.
+        parts, fields = await asyncio.to_thread(_parse, spool, size, boundary)
         return MultipartUpload(spool, size, boundary, parts, fields)
     except BaseException:
         spool.close()

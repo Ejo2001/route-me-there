@@ -230,7 +230,7 @@ only by incapable servers → the 400). With NULL capabilities every filter is a
 (`GROUP_SELECTED.race_as_balance`). **Transport:** `multipart.spool_upload` streams the body into a
 `SpooledTemporaryFile` (1 MiB in memory), `413 upload_too_large` above `Settings.max_upload_mb` (`MAX_UPLOAD_MB`, 25;
 declared Content-Length first; JSON media bodies: `read_capped` at `Settings.max_json_body_kb` (`MAX_JSON_BODY_KB`, 1024,
-`413 body_too_large`), any parse error incl. `RecursionError` → `400 invalid_json`), finds the parts by boundary (≤ 64 parts, 16 KB headers, 64 KB text fields), and
+`413 body_too_large`), any parse error incl. `RecursionError` → `400 invalid_json`), finds the parts by boundary in `asyncio.to_thread` (≤ 64 parts, 16 KB headers, 64 KB text fields), and
 `MultipartUpload.encode(fields)` re-emits it per attempt (replace / drop / add text fields, file contents byte for
 byte, positional reads, exact Content-Length; the boundary is quoted only when it is not a plain token). Part headers
 are never forwarded: `_part_headers` rebuilds each from the parsed name / filename plus the part's Content-Type, and

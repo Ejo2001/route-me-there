@@ -457,7 +457,8 @@ switch measures time to the first byte of the answer.
 
 - An upload is streamed into a `SpooledTemporaryFile` (in memory up to 1 MiB, then on disk) and refused with `413`
   above `MAX_UPLOAD_MB` (default 25; the declared `Content-Length` is checked first, then the bytes as they arrive).
-  The parts are located by their boundary and only small text fields are read. Every attempt re-emits the upload from
+  The parts are located by their boundary, in a worker thread (`asyncio.to_thread`) so a large upload read back from
+  disk never holds up the event loop, and only small text fields are read. Every attempt re-emits the upload from
   the spool, part by part, with `model` set to the upstream name, so a fallback or the next group member gets a fresh
   body and file contents go upstream byte for byte. Part headers are rebuilt, never forwarded: each part gets a
   `Content-Disposition` made from the name and filename RMT parsed, plus its own `Content-Type`, so the server reads
