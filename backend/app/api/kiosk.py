@@ -206,7 +206,7 @@ async def kiosk_topology(request: Request, row: GatewaySettings = Depends(requir
     keys = (await session.execute(select(ApiKey).where(ApiKey.is_active.is_(True)).order_by(ApiKey.id))).scalars().all()
     routes = (await session.execute(select(ModelRoute).where(ModelRoute.is_enabled.is_(True)))).scalars().unique().all()
 
-    models: dict[int, set[str]] = {b.id: set(b.discovered_models or []) for b in backends}
+    models: dict[int, set[str]] = {b.id: set(b.model_names) for b in backends}
     for route in routes:
         ids = [route.primary_backend_id, route.fallback_backend_id, *(t.backend_id for t in route.race_targets)]
         for backend_id in ids:

@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
-from app.db.models import DEFAULT_WORKSPACE, BackendStatus, OfflinePolicy, ProviderType, RoutingMode, UserRole
+from app.db.models import CAPABILITIES, DEFAULT_WORKSPACE, BackendStatus, OfflinePolicy, ProviderType, RoutingMode, UserRole, provider_capabilities
 from app.services import avatars, target_settings
 from app.services.target_settings import MASK
 
@@ -347,6 +347,54 @@ DEFAULT_HEALTH_PATHS: dict[ProviderType, str] = {
 }
 
 
+MAX_MANUAL_MODELS = 200
+MAX_MODEL_NAME = 255
+
+
+def clean_capabilities(value: Any) -> list[str] | None:
+    """Known capability names, each once, in CAPABILITIES order; None = the provider's default."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError("capabilities must be a list of names")
+    unknown = sorted({v for v in value if v not in CAPABILITIES})
+    if unknown:
+        raise ValueError(f"unknown capabilit{'y' if len(unknown) == 1 else 'ies'} {', '.join(unknown)}; known: {', '.join(CAPABILITIES)}")
+    if not value:
+        raise ValueError("pick at least one capability (disable the server to stop sending it requests)")
+    return [c for c in CAPABILITIES if c in set(value)]
+
+
+def capabilities_problem(provider: ProviderType, capabilities: list[str] | None) -> str | None:
+    """Why a `provider` server cannot be given `capabilities`, None when it can."""
+    if capabilities is None:
+        return None
+    unsupported = [c for c in capabilities if c not in provider_capabilities(provider)]
+    if unsupported:
+        return f"{provider.value} servers cannot serve {', '.join(unsupported)}"
+    return None
+
+
+def clean_manual_models(value: Any) -> list[str] | None:
+    """Hand-listed model / voice names: trimmed, each once, in the order given; an empty list is stored as None."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError("manual_models must be a list of names")
+    names: list[str] = []
+    for raw in value:
+        name = raw.strip()
+        if not name:
+            continue
+        if len(name) > MAX_MODEL_NAME:
+            raise ValueError(f"model names may be at most {MAX_MODEL_NAME} characters")
+        if name not in names:
+            names.append(name)
+    if len(names) > MAX_MANUAL_MODELS:
+        raise ValueError(f"at most {MAX_MANUAL_MODELS} manual models")
+    return names or None
+
+
 def normalize_mac(value: str) -> str:
     cleaned = value.strip().replace("-", ":").replace(".", ":")
     if ":" not in cleaned and len(cleaned) == 12:
@@ -373,11 +421,33 @@ class BackendBase(BaseModel):
     # Concurrency limit: at most this many requests reach the server at once; the next ones overflow to a fallback
     # or wait in the gateway queue. None (or 0, stored as None) = unlimited.
     max_concurrent_requests: int | None = Field(default=None, ge=0, le=10000)
+    # What the server may be sent (chat, completions, embeddings, stt, tts, image, video). None = its provider's
+    # default (chat / completions / embeddings for LLM servers).
+    capabilities: list[str] | None = None
+    # Model / voice names for servers without a model list (whisper.cpp) or names the list misses.
+    manual_models: list[str] | None = None
 
     @field_validator("max_concurrent_requests")
     @classmethod
     def _unlimited(cls, value):
         return value or None
+
+    @field_validator("capabilities", mode="before")
+    @classmethod
+    def _capabilities(cls, value):
+        return clean_capabilities(value)
+
+    @field_validator("manual_models", mode="before")
+    @classmethod
+    def _manual_models(cls, value):
+        return clean_manual_models(value)
+
+    @model_validator(mode="after")
+    def _provider_serves_capabilities(self):
+        problem = capabilities_problem(self.provider_type, self.capabilities)
+        if problem:
+            raise ValueError(problem)
+        return self
 
     @field_validator("mac_address")
     @classmethod
@@ -430,6 +500,9 @@ class BackendUpdate(BaseModel):
     is_enabled: bool | None = None
     # Explicit null or 0 clears the limit (unlimited).
     max_concurrent_requests: int | None = Field(default=None, ge=0, le=10000)
+    # Omitted -> keep; null -> the provider's default (capabilities) / none (manual_models).
+    capabilities: list[str] | None = None
+    manual_models: list[str] | None = None
     # Secrets: omitted -> keep; "" -> clear; value -> replace
     api_key: str | None = None
     wol_webhook_token: str | None = None
@@ -438,6 +511,16 @@ class BackendUpdate(BaseModel):
     @classmethod
     def _unlimited(cls, value):
         return value or None
+
+    @field_validator("capabilities", mode="before")
+    @classmethod
+    def _capabilities(cls, value):
+        return clean_capabilities(value)
+
+    @field_validator("manual_models", mode="before")
+    @classmethod
+    def _manual_models(cls, value):
+        return clean_manual_models(value)
 
     @field_validator("mac_address")
     @classmethod
@@ -478,6 +561,9 @@ class BackendOut(BaseModel):
     max_concurrent_requests: int | None = None
     discovered_models: list[str] = Field(default_factory=list)
     models_synced_at: datetime | None = None
+    # What the server is sent: its stored capabilities, or its provider's default when none are stored.
+    capabilities: list[str] = Field(default_factory=list, validation_alias="effective_capabilities")
+    manual_models: list[str] | None = None
     has_api_key: bool = False
     has_webhook_token: bool = False
     created_at: datetime

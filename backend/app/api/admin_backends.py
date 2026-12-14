@@ -18,6 +18,7 @@ from app.api.schemas import (
     DiscoveredModel,
     DiscoverResult,
     WakeResult,
+    capabilities_problem,
 )
 from app.core.security import SecretBox
 from app.services.event_bus import make_event
@@ -198,6 +199,10 @@ async def update_backend(
             if not value.startswith("/"):
                 value = "/" + value
         setattr(backend, field, value)
+    problem = capabilities_problem(backend.provider_type, backend.capabilities)
+    if problem:
+        await session.rollback()
+        raise HTTPException(status_code=422, detail=f"{problem}: change the capabilities together with the provider")
     if api_key is not ...:
         backend.encrypted_api_key = box.encrypt(api_key) if api_key else None
     if webhook_token is not ...:
@@ -306,6 +311,10 @@ async def discover_models(backend_id: int, request: Request, session: AsyncSessi
 
 @router.get("/models/all", response_model=list[str], include_in_schema=False)
 async def all_discovered_models(session: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
-    """Deduplicated union of every enabled (and, for standard users, permitted) server's discovered models."""
-    rows = (await session.execute(select(BackendServer.id, BackendServer.discovered_models).where(BackendServer.is_enabled.is_(True)))).all()
-    return sorted({m for bid, models in rows if user.backend_allowed(bid) for m in (models or [])})
+    """Deduplicated union of every enabled (and, for standard users, permitted) server's discovered and manual models."""
+    rows = (
+        await session.execute(
+            select(BackendServer.id, BackendServer.discovered_models, BackendServer.manual_models).where(BackendServer.is_enabled.is_(True))
+        )
+    ).all()
+    return sorted({m for bid, models, manual in rows if user.backend_allowed(bid) for m in [*(models or []), *(manual or [])]})

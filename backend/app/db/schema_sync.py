@@ -157,6 +157,15 @@ def apply_0016(conn: Connection) -> None:
     _add_columns(conn, "model_route_race_targets", [sa.Column("params", sa.JSON(), nullable=True)])
 
 
+def apply_0017(conn: Connection) -> None:
+    """Revision 0017: media foundation. Backend capabilities (NULL = the provider's default, chat / completions /
+    embeddings for every existing server, so nothing they are sent changes) and a hand-written model / voice list."""
+    _add_columns(
+        conn, "backend_servers",
+        [sa.Column("capabilities", sa.JSON(), nullable=True), sa.Column("manual_models", sa.JSON(), nullable=True)],
+    )
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -170,3 +179,4 @@ def sync_schema(conn: Connection) -> None:
     apply_0014(conn)
     apply_0015(conn)
     apply_0016(conn)
+    apply_0017(conn)

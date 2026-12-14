@@ -51,6 +51,7 @@ from app.db.models import (
     RoutingMode,
 )
 from app.services.backend_load import BackendLoad
+from app.services.endpoints import capability_of, path_of
 from app.services.event_bus import InMemoryEventBus, make_event
 from app.services.in_flight import InFlightRequests
 from app.services.gateway_state import GatewayRuntime
@@ -228,19 +229,45 @@ class RouterEngine:
         model = model.strip()
         if len(model) > MAX_MODEL_NAME_LENGTH:
             raise RoutingError(400, f"The 'model' field may be at most {MAX_MODEL_NAME_LENGTH} characters.", "invalid_request", "invalid_request_error")
+        # Servers are only sent what they serve (`BackendServer.capabilities`). Servers without stored capabilities serve
+        # chat / completions / embeddings, so for those endpoints every filter below keeps every server.
+        capability = capability_of(request.endpoint)
         if request.route_override is not None:
             route = request.route_override
             if request.allowed_backend_ids is not None:
                 _restrict_route(route, request.allowed_backend_ids)
         else:
             route = await self._load_route(model, request.allowed_backend_ids)
+            if (
+                route is not None and route.public_model_name == CATCH_ALL and model != CATCH_ALL
+                and self._gateway.smart_auto_routing_enabled and _incapable_targets(route, capability)
+            ):
+                route = None  # a "*" rule none of whose servers serves this endpoint: smart auto-routing may still
+        if route is not None:
+            incapable = _incapable_targets(route, capability)
+            if incapable:
+                lack = ", ".join(sorted({b.name for b in incapable}))
+                raise RoutingError(
+                    400,
+                    f"No server of rule '{route.public_model_name}' can serve {path_of(request.endpoint)}: it needs the "
+                    f"'{capability}' capability ({lack} {'lacks' if len(incapable) == 1 else 'lack'} it).",
+                    "capability_not_supported", "invalid_request_error",
+                )
+            _restrict_capability(route, capability)
         candidates: list[BackendServer] = []
         if route is None and not self._gateway.smart_auto_routing_enabled:
             raise RoutingError(
                 404, f"Model '{model}' is not routed (Smart Auto-Routing is disabled).", "model_not_routed", "invalid_request_error",
             )
         if route is None:
-            candidates = await self._load_auto_candidates(model, request.allowed_backend_ids)
+            hosting = await self._load_auto_candidates(model, request.allowed_backend_ids)
+            candidates = [b for b in hosting if b.supports(capability)]
+            if hosting and not candidates:
+                raise RoutingError(
+                    400,
+                    f"The servers hosting '{model}' cannot serve {path_of(request.endpoint)}: none has the '{capability}' capability.",
+                    "capability_not_supported", "invalid_request_error",
+                )
             if not candidates:
                 if request.allowed_backend_ids is not None and await self._load_auto_candidates(model, None):
                     raise RoutingError(403, f"The servers hosting '{model}' are not permitted for this API key. Contact admin to request access.", "backend_not_permitted", "permission_error")
@@ -282,8 +309,8 @@ class RouterEngine:
         return self._build_response(ctx, start)
 
     async def list_public_models(self, allowed_backend_ids: set[int] | None = None) -> list[dict[str, Any]]:
-        """Deduplicated union of every enabled server's discovered models plus the names of enabled flow rules
-        (the "*" catch-all rule is never listed). With `allowed_backend_ids`, only those servers contribute."""
+        """Deduplicated union of every enabled server's discovered (and hand-listed) models plus the names of enabled
+        flow rules (the "*" catch-all rule is never listed). With `allowed_backend_ids`, only those servers contribute."""
         async with self._sessions() as session:
             route_rows = (
                 await session.execute(
@@ -292,7 +319,7 @@ class RouterEngine:
                     )
                 )
             ).all()
-            stmt = select(BackendServer.discovered_models, BackendServer.created_at).where(BackendServer.is_enabled.is_(True))
+            stmt = select(BackendServer.discovered_models, BackendServer.manual_models, BackendServer.created_at).where(BackendServer.is_enabled.is_(True))
             if allowed_backend_ids is not None:
                 stmt = stmt.where(BackendServer.id.in_(allowed_backend_ids or [-1]))
             backend_rows = (await session.execute(stmt)).all()
@@ -304,9 +331,9 @@ class RouterEngine:
         created_by_name: dict[str, int] = {}
         for name, created in route_rows:
             created_by_name.setdefault(name, int(created.timestamp()) if created else int(time.time()))
-        for models, created in backend_rows:
+        for models, manual, created in backend_rows:
             stamp = int(created.timestamp()) if created else int(time.time())
-            for name in models or []:
+            for name in [*(models or []), *(manual or [])]:
                 created_by_name.setdefault(name, stamp)
         return [
             {"id": name, "object": "model", "created": created_by_name[name], "owned_by": "rmt"}
@@ -506,6 +533,11 @@ class RouterEngine:
         assert route is not None
         policy = route.offline_policy
         primary = route.primary_backend
+        capability = capability_of(ctx.request.endpoint)
+        if primary is not None and not primary.supports(capability):
+            # Not a candidate for this endpoint at all (whatever its health): the fallback is the rule's server for it.
+            ctx.errors.append(f"{primary.name}: no '{capability}' capability")
+            return await self._fallback(ctx, f"primary lacks the '{capability}' capability")
         if primary is None:
             ctx.errors.append("no primary server assigned")
             if policy == OfflinePolicy.FALLBACK_MODEL:
@@ -633,7 +665,7 @@ class RouterEngine:
 
         def hosts(target: ModelRouteRaceTarget) -> bool:
             backend = target.backend
-            if not backend.discovered_models:
+            if not backend.model_names:
                 return True
             return backend.hosts_model(_upstream_name(ctx.model, target.upstream_model_name))
 
@@ -1166,6 +1198,34 @@ def _restrict_route(route: ModelRoute, allowed: set[int]) -> None:
         route.fallback_backend = None
         route.fallback_backend_id = None
     route.race_targets = [t for t in route.race_targets if t.backend is not None and t.backend.id in allowed]
+
+
+def _rule_targets(route: ModelRoute) -> list[BackendServer]:
+    """The servers a rule can send a request to in its routing mode (its fallback included)."""
+    if route.routing_mode == RoutingMode.PRIMARY_FALLBACK:
+        targets = [route.primary_backend]
+    else:
+        targets = [t.backend for t in route.race_targets]
+    return [b for b in [*targets, route.fallback_backend] if b is not None]
+
+
+def _incapable_targets(route: ModelRoute, capability: str) -> list[BackendServer]:
+    """The rule's servers when none of them serves `capability` (empty when one does, or when it has none at all)."""
+    targets = _rule_targets(route)
+    if any(b.supports(capability) for b in targets):
+        return []
+    return targets
+
+
+def _restrict_capability(route: ModelRoute, capability: str) -> None:
+    """Drop the fallback and members of a (detached) rule that cannot serve `capability`. An incapable primary stays
+    on the rule and is skipped by `_route_primary_fallback`, so the fallback answers."""
+    if route.fallback_backend is not None and not route.fallback_backend.supports(capability):
+        route.fallback_backend = None
+        route.fallback_backend_id = None
+    kept = [t for t in route.race_targets if t.backend is None or t.backend.supports(capability)]
+    if len(kept) != len(route.race_targets):
+        route.race_targets = kept
 
 
 def _token_count(value: Any) -> int:
