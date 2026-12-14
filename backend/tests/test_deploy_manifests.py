@@ -242,3 +242,20 @@ def test_kubernetes_manifests_are_consistent(variant):
     allowed = [ipaddress.ip_network(n) for n in admin["metadata"]["annotations"]["nginx.ingress.kubernetes.io/whitelist-source-range"].split(",")]
     assert allowed and all(any(n.version == p.version and n.subnet_of(p) for p in private) for n in allowed)
     assert "nginx.ingress.kubernetes.io/whitelist-source-range" not in inference["metadata"]["annotations"]
+
+
+def test_media_caps_are_documented_and_wired_everywhere():
+    """Every place an operator configures RMT names the media caps with their defaults, and compose passes them on: a
+    variable in deploy/.env only reaches the container when compose's `environment:` lists it."""
+    from app.core.config import Settings
+
+    caps = {"MAX_UPLOAD_MB": "max_upload_mb", "MAX_JSON_BODY_KB": "max_json_body_kb"}
+    compose = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text())["services"]["rmt"]["environment"]
+    config = next(doc for doc in _load_all(DEPLOY / "k8s" / "base" / "configmap.yaml") if doc["kind"] == "ConfigMap")["data"]
+    for name, field_name in caps.items():
+        default = str(Settings.model_fields[field_name].default)
+        for example in (DEPLOY.parent / ".env.example", DEPLOY / ".env.example"):
+            assert re.search(rf"^{name}={default}$", example.read_text(), re.M), f"{name}={default} missing from {example}"
+        assert compose.get(name) == f"${{{name}:-{default}}}", f"compose does not pass {name} on"
+        assert config.get(name) == default, f"{name} missing from the k8s ConfigMap"
+        assert f"| `{name}` | `{default}` |" in (DEPLOY / "README.md").read_text()

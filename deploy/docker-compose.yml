@@ -50,6 +50,9 @@ services:
       RMT_SECRET_KEY: ${RMT_SECRET_KEY:-}
       HEALTH_CHECK_INTERVAL_SECONDS: ${HEALTH_CHECK_INTERVAL_SECONDS:-15}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Media endpoints: largest upload (MB) and largest JSON body (KB), 413 above them
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+      MAX_JSON_BODY_KB: ${MAX_JSON_BODY_KB:-1024}
       # Reverse proxies whose X-Forwarded-For is believed (empty = 127.0.0.1,::1, a proxy on this host)
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-}
       # Optional: external PostgreSQL / MySQL / Redis
