@@ -58,7 +58,9 @@ the database, environment variables, ports or established UI features
   of racing them; the timeout switch measures time to the first byte; Wake-on-LAN and the gateway queue apply
   unchanged.
 - Uploads stream to a temporary file (never held in memory) and are refused with `413` above `MAX_UPLOAD_MB` (new
-  setting, default 25). Answers stream back untouched with the server's content type.
+  setting, default 25). Every part is re-sent under headers rebuilt from what RMT parsed; part headers that servers
+  could read differently (a repeated parameter or `Content-Disposition`, `name*=` / `filename*=`, a bare line break)
+  and a second `model` field are refused with `400`. Answers stream back untouched with the server's content type.
 - Advanced Settings on media requests: custom headers always, and the extra body for JSON ones. Tip: an extra body of
   `{"response_format": "b64_json"}` on an image server returns images inline, so clients never receive URLs pointing
   at your internal network.

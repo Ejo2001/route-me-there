@@ -179,3 +179,67 @@ async def test_a_value_carrying_the_boundary_is_refused():
     with pytest.raises(UploadError):
         upload.encode({"model": "--" + upload.boundary})
     upload.close()
+
+
+def _one_part(part_headers: bytes, value: bytes = b"v") -> bytes:
+    return b"--zz\r\n" + part_headers + b"\r\n\r\n" + value + b"\r\n--zz--\r\n"
+
+
+@pytest.mark.parametrize(
+    ("part_headers", "message"),
+    [
+        (b'Content-Disposition: form-data; name="x"; name="model"', "repeats the 'name' parameter"),
+        (b'Content-Disposition: form-data; name="x"; NAME=model', "repeats the 'name' parameter"),
+        (b'Content-Disposition: form-data; name="f"; filename="a.wav"; filename="b.wav"', "repeats the 'filename' parameter"),
+        (b"Content-Disposition: form-data; name=\"x\"; name*=UTF-8''model", "extended parameter 'name*'"),
+        (b"Content-Disposition: form-data; name=\"f\"; filename*=UTF-8''a.wav", "extended parameter 'filename*'"),
+        (b'Content-Disposition: form-data; name*0="mo"; name*1="del"', "extended parameter 'name*0'"),
+        (b'Content-Disposition: form-data; name="x"\r\nContent-Disposition: form-data; name="model"', "more than one Content-Disposition"),
+        (b'content-disposition: form-data; name="x"\r\nCONTENT-DISPOSITION : form-data; name="x"', "more than one Content-Disposition"),
+        (b'Content-Disposition: form-data; name="f"; filename="a.wav"\r\nContent-Type: audio/wav\nContent-Disposition: form-data; name="model"', "control character"),
+        (b'Content-Disposition: form-data; name="mo\ndel"', "control character"),
+        (b'Content-Disposition: form-data; name="f"; filename="a\rb.wav"', "control character"),
+    ],
+)
+async def test_ambiguous_part_headers_are_refused(part_headers, message):
+    """What RMT reads from a part's headers is what the server gets: anything another parser could read differently
+    (a repeated or RFC 2231 parameter, two Content-Disposition headers, a bare line break) is a 400."""
+    with pytest.raises(UploadError) as caught:
+        await _spool(_one_part(part_headers), "multipart/form-data; boundary=zz")
+    assert caught.value.status_code == 400 and message in caught.value.message, caught.value.message
+
+
+@pytest.mark.parametrize(
+    "second",
+    [b'Content-Disposition: form-data; name="model"', b'Content-Disposition: form-data; name="model"; filename="m.txt"\r\nContent-Type: text/plain'],
+)
+async def test_a_second_model_field_is_refused(second):
+    body = b'--zz\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-1\r\n--zz\r\n' + second + b"\r\n\r\nother\r\n--zz--\r\n"
+    with pytest.raises(UploadError) as caught:
+        await _spool(body, "multipart/form-data; boundary=zz")
+    assert caught.value.status_code == 400 and "'model' appears more than once" in caught.value.message
+
+
+async def test_encode_rebuilds_every_parts_headers_from_what_was_parsed():
+    """The client's header blocks are never forwarded: each part gets a Content-Disposition built from the parsed name
+    and filename, plus its original Content-Type. Everything else in the client's headers is dropped."""
+    body = (
+        b'--zz\r\ncontent-disposition:form-data;name=model;foo="bar"\r\nX-Smuggle: name="model"\r\n\r\nwhisper-1\r\n'
+        b"--zz\r\nContent-Disposition: form-data; name=language\r\nX-Note: hi\r\n\r\nsv\r\n"
+        b'--zz\r\nContent-Type: audio/wav\r\nContent-Disposition: form-data; name="file"; filename="a\\"b\\\\c.wav"\r\n'
+        b"Content-Transfer-Encoding: binary\r\n\r\nRIFF\r\n"
+        b"--zz--\r\n"
+    )
+    upload = await _spool(body, "multipart/form-data; boundary=zz")
+    assert [(p.name, p.filename, p.content_type) for p in upload.parts] == [("model", None, None), ("language", None, None), ("file", 'a"b\\c.wav', "audio/wav")]
+    sent, sent_type, length = await _bytes(upload, {"model": "large-v3", "prompt": "Hej"})
+    upload.close()
+    assert sent == (
+        b'--zz\r\nContent-Disposition: form-data; name="model"\r\n\r\nlarge-v3\r\n'
+        b'--zz\r\nContent-Disposition: form-data; name="language"\r\n\r\nsv\r\n'
+        b'--zz\r\nContent-Disposition: form-data; name="file"; filename="a\\"b\\\\c.wav"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n'
+        b'--zz\r\nContent-Disposition: form-data; name="prompt"\r\n\r\nHej\r\n'
+        b"--zz--\r\n"
+    ) and length == len(sent)
+    parsed = parse_multipart(sent_type, sent)
+    assert parsed["fields"] == {"model": "large-v3", "language": "sv", "prompt": "Hej"} and parsed["files"]["file"]["filename"] == 'a"b\\c.wav'

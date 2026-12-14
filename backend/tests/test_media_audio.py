@@ -15,10 +15,11 @@ from app.api.v1_media import route_media
 from app.api.v1_proxy import ClientIdentity
 from app.db.models import GatewaySettings, RequestLog
 from app.services.bootstrap import load_gateway_state
+from app.services import multipart
 from app.services.multipart import spool_upload
 from app.services.ports import InferenceApp
 from app.services.router_engine import ProxyRequest
-from tests.fakes import AUDIO_CHUNKS, FakeBackend
+from tests.fakes import AUDIO_CHUNKS, FakeBackend, starlette_form
 
 CLIP = b"RIFF" + bytes(range(256)) * 64 + b"\r\n--looks-like-a-boundary\r\n" + b"WAVE" * 100
 AUDIO = b"".join(AUDIO_CHUNKS)
@@ -446,3 +447,34 @@ def test_the_kiosk_hides_media_endpoints_together_with_the_models():
     assert hidden.event({"type": "REQUEST_STARTED", "endpoint": "chat", "model": "m"})["endpoint"] == "chat"  # as before
     row.kiosk_show_models = True
     assert KioskPrivacy(row).event({"type": "ROUTE_DECISION", "endpoint": "audio.speech"})["endpoint"] == "audio.speech"
+
+
+# ------------------------------------------------------------------ multipart parameter confusion
+# The payload of the media-foundation review: RMT read part two as "x", a FastAPI / Starlette server (python-multipart:
+# the last `name` wins) as a second "model", so a key allowed only whisper-small got whisper-large-FORBIDDEN run.
+REVIEW_PAYLOAD = (
+    b'--XyZ\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-small\r\n'
+    b'--XyZ\r\nContent-Disposition: form-data; name="x"; name="model"\r\n\r\nwhisper-large-FORBIDDEN\r\n'
+    b'--XyZ\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\nRIFF....\r\n'
+    b"--XyZ--\r\n"
+)
+
+
+async def test_a_smuggled_second_model_never_reaches_the_server(client, make_backend, make_route, make_api_key, fake_transport, auth_header, monkeypatch):
+    srv, fake = await _media(make_backend, fake_transport, "speaches", media_models=["whisper-small", "whisper-large-FORBIDDEN"])
+    await make_route(public_model_name="whisper-small", primary_backend_id=srv["id"], primary_upstream_model="Systran/faster-whisper-small")
+    key = await make_api_key("narrow", allowed_models=["whisper-small"])
+    headers = {**auth_header(key["raw_key"]), "Content-Type": "multipart/form-data; boundary=XyZ"}
+    resp = await client.post("/v1/audio/transcriptions", content=REVIEW_PAYLOAD, headers=headers)
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["error"]["code"] == "invalid_upload" and "repeats the 'name' parameter" in resp.json()["error"]["message"]
+    assert fake.requests == []
+    # Defence in depth: with the header checks switched off, the rebuilt part headers still leave the server exactly
+    # one model field, the routed one, whichever parser it uses.
+    monkeypatch.setattr(multipart, "_refuse_ambiguous", lambda *args: None, raising=False)
+    resp = await client.post("/v1/audio/transcriptions", content=REVIEW_PAYLOAD, headers=headers)
+    assert resp.status_code == 200, resp.text
+    sent = _upstream(fake)
+    form = starlette_form(sent["headers"]["content-type"], sent["raw"])
+    assert [value for name, value in form if name == "model"] == ["Systran/faster-whisper-small"]
+    assert [name for name, _ in form] == ["model", "x", "file"] and b"whisper-large-FORBIDDEN" in sent["raw"]

@@ -9,6 +9,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from email import policy
+from email.message import Message
 from email.parser import BytesParser
 from dataclasses import dataclass, field
 from typing import Any
@@ -97,6 +98,22 @@ def parse_multipart(content_type: str, raw: bytes) -> dict[str, Any]:
         else:
             files[name] = {"filename": filename, "content_type": part.get_content_type(), "data": data}
     return {"fields": fields, "files": files, "names": names}
+
+
+def starlette_form(content_type: str, raw: bytes) -> list[tuple[str, str]]:
+    """The (name, value) pairs a FastAPI / Starlette server reads from an upload, by python-multipart's rules: a part's
+    last Content-Disposition header counts, its parameters go through `email.message`'s get_params (an RFC 2231
+    `name*` collapses into `name`) and a repeated parameter overrides the earlier one. Values are text."""
+    message = BytesParser(policy=policy.compat32).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + raw)
+    pairs: list[tuple[str, str]] = []
+    for part in message.get_payload():
+        disposition = Message()
+        disposition["content-type"] = part.get_all("content-disposition")[-1]
+        params: dict[str, str] = {}
+        for key, value in disposition.get_params()[1:]:
+            params[key.lower()] = value[-1] if isinstance(value, tuple) else value
+        pairs.append((params.get("name", ""), (part.get_payload(decode=True) or b"").decode("utf-8", "replace")))
+    return pairs
 
 
 @dataclass
@@ -318,7 +335,7 @@ class FakeTransport(httpx.AsyncBaseTransport):
         raw = await request.aread()
         content_type = request.headers.get("content-type", "")
         body = parse_multipart(content_type, raw) if content_type.startswith("multipart/") else json.loads(raw or b"{}")
-        fb.requests.append({"path": path, "body": body, "auth": request.headers.get("authorization"), "headers": dict(request.headers), "size": len(raw)})
+        fb.requests.append({"path": path, "body": body, "auth": request.headers.get("authorization"), "headers": dict(request.headers), "size": len(raw), "raw": raw})
         try:
             if fb.ttfb:
                 await asyncio.sleep(fb.ttfb)

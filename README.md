@@ -468,8 +468,9 @@ on the same rules, keys, quotas, queue and topology, the **media** endpoints:
 - **Routing.** Primary / fallback, groups and load balancers work as for chat. A race rule *balances* media requests
   (one upload, one rendering) instead of racing them. The timeout switch measures time to the first byte. Wake-on-LAN
   and the gateway queue apply unchanged.
-- **Uploads** stream to a temporary file and are refused above `MAX_UPLOAD_MB` (25 MB). Answers stream back untouched
-  with the server's content type.
+- **Uploads** stream to a temporary file and are refused above `MAX_UPLOAD_MB` (25 MB). Each part is re-sent under
+  headers RMT rebuilds from what it parsed, and ambiguous part headers are refused, so a server always reads the
+  `model` the key was checked against. Answers stream back untouched with the server's content type.
 - **Quotas and privacy.** Media requests count toward requests-per-minute / per-day quotas but carry no tokens, so
   token quotas never limit them. Their content (audio, transcripts, images, video) is never logged, even with chat
   logging on.

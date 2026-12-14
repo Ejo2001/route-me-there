@@ -230,8 +230,12 @@ only by incapable servers → the 400). With NULL capabilities every filter is a
 (`GROUP_SELECTED.race_as_balance`). **Transport:** `multipart.spool_upload` streams the body into a
 `SpooledTemporaryFile` (1 MiB in memory), `413 upload_too_large` above `Settings.max_upload_mb` (`MAX_UPLOAD_MB`, 25;
 declared Content-Length first), finds the parts by boundary (≤ 64 parts, 16 KB headers, 64 KB text fields), and
-`MultipartUpload.encode(fields)` re-emits it per attempt (replace / drop / add text fields, files byte for byte,
-positional reads, exact Content-Length; the boundary is quoted only when it is not a plain token); `route_media` closes
+`MultipartUpload.encode(fields)` re-emits it per attempt (replace / drop / add text fields, file contents byte for
+byte, positional reads, exact Content-Length; the boundary is quoted only when it is not a plain token). Part headers
+are never forwarded: `_part_headers` rebuilds each from the parsed name / filename plus the part's Content-Type, and
+`_refuse_ambiguous` 400s what parsers read differently (repeated Content-Disposition header or parameter, `name*=` /
+`filename*=`, control characters), as does a second `model` field (`tests.fakes.starlette_form` reads an upload by
+python-multipart's last-wins rules); `route_media` closes
 the spool once routing ends. `_attempt` sends media to `media_transport.start_media_upstream` (chat still calls
 `start_upstream`, untouched): the provider's `MediaAdapter` (`media_adapters.MEDIA_ADAPTERS`, default OpenAI
 passthrough with `model` rewritten) builds an `UpstreamCall`; extra body is merged after the mapping minus

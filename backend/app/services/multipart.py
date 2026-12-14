@@ -3,8 +3,14 @@
 `spool_upload` streams the request body into a `SpooledTemporaryFile` (kept in memory up to `SPOOL_MEMORY_BYTES`,
 then on disk) and refuses more than the configured cap (413). The parts are then found by their boundary; only small
 text fields are read (`model`, `language`, ...). `MultipartUpload.encode` re-emits the upload for one upstream
-attempt, part by part from the spool, with some text fields replaced, dropped or added: files go upstream exactly as
-the client sent them, and every attempt (fallback, next group member) gets a fresh body.
+attempt, part by part from the spool, with some text fields replaced, dropped or added: file contents go upstream
+exactly as the client sent them, and every attempt (fallback, next group member) gets a fresh body.
+
+A part's headers are never forwarded as received: `encode` writes a Content-Disposition built from the name and
+filename RMT parsed, plus the part's Content-Type, so the server reads every part exactly as RMT did (the model ACL and
+the rules decide on what RMT read). Headers another parser could read differently are refused with 400 before
+anything is routed: a repeated Content-Disposition header or parameter, an RFC 2231 `name*=` / `filename*=`, a control
+character, and a second `model` field.
 
 No dependency: the project deliberately avoids `python-multipart` (avatars are raw bodies).
 """
@@ -23,6 +29,7 @@ MAX_HEADER_BYTES = 16 * 1024  # one part's header block
 MAX_FIELD_BYTES = 64 * 1024  # one text field's value (a prompt, a language, ...)
 _BOUNDARY = re.compile(r"^[0-9A-Za-z'()+_,\-./:=? ]{1,70}$")  # RFC 2046 bchars
 _PLAIN_BOUNDARY = re.compile(r"^[0-9A-Za-z_.\-]+$")
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")  # control characters but HT: a bare CR / LF above all
 
 
 class UploadError(Exception):
@@ -36,14 +43,19 @@ class UploadError(Exception):
 
 
 def content_type_params(value: str) -> tuple[str, dict[str, str]]:
-    """`type/subtype` (lower case) and the parameters of a Content-Type or Content-Disposition value."""
+    """`type/subtype` (lower case) and the parameters of a Content-Type or Content-Disposition value (the first of a
+    repeated parameter)."""
     kind, _, rest = value.partition(";")
-    return kind.strip().lower(), _params(rest)
-
-
-def _params(text: str) -> dict[str, str]:
-    """`; name="value"; other=token` parameters; quoted strings may contain `;` and backslash escapes."""
     params: dict[str, str] = {}
+    for name, param in _param_list(rest):
+        params.setdefault(name, param)
+    return kind.strip().lower(), params
+
+
+def _param_list(text: str) -> list[tuple[str, str]]:
+    """`; name="value"; other=token` parameters in order, names in lower case, repeats kept; quoted strings may contain
+    `;` and backslash escapes."""
+    params: list[tuple[str, str]] = []
     i, n = 0, len(text)
     while i < n:
         while i < n and text[i] in " \t;":
@@ -72,8 +84,8 @@ def _params(text: str) -> dict[str, str]:
             while i < n and text[i] != ";":
                 i += 1
             value = text[start:i].strip()
-        if name and name not in params:
-            params[name] = value
+        if name:
+            params.append((name, value))
     return params
 
 
@@ -81,7 +93,7 @@ def _params(text: str) -> dict[str, str]:
 class Part:
     name: str
     filename: str | None
-    headers: bytes  # the part's header block exactly as received (no trailing blank line)
+    content_type: str | None  # the part's own Content-Type, the only header kept from the client's
     start: int  # body offsets in the spool
     end: int
 
@@ -138,7 +150,8 @@ class MultipartUpload:
 
     def encode(self, fields: Mapping[str, str | None] | None = None) -> EncodedBody:
         """The upload as sent upstream. `fields`: a text field to set (its first part gets the value, repeats are
-        dropped, a missing one is appended) or to drop (None). Everything else, files above all, is re-emitted as is."""
+        dropped, a missing one is appended) or to drop (None). Every other part's content, files above all, is
+        re-emitted as is, under headers rebuilt from what was parsed (`_part_headers`)."""
         fields = dict(fields or {})
         delimiter = b"--" + self.boundary.encode("ascii")
         for value in fields.values():
@@ -147,7 +160,7 @@ class MultipartUpload:
         segments: list[bytes | tuple[int, int]] = []
         written: set[str] = set()
         for part in self.parts:
-            head = delimiter + b"\r\n" + part.headers + b"\r\n\r\n"
+            head = delimiter + b"\r\n" + _part_headers(part.name, part.filename, part.content_type) + b"\r\n\r\n"
             if part.name in fields:
                 value = fields[part.name]
                 if value is None or part.name in written:
@@ -159,8 +172,7 @@ class MultipartUpload:
         for name, value in fields.items():
             if value is None or name in written or any(p.name == name for p in self.parts):
                 continue
-            quoted = name.replace("\\", "\\\\").replace('"', '\\"').encode("utf-8")
-            segments.append(delimiter + b'\r\nContent-Disposition: form-data; name="' + quoted + b'"\r\n\r\n' + value.encode("utf-8") + b"\r\n")
+            segments.append(delimiter + b"\r\n" + _part_headers(name) + b"\r\n\r\n" + value.encode("utf-8") + b"\r\n")
         segments.append(delimiter + b"--\r\n")
         length = sum(len(s) if isinstance(s, bytes) else s[1] - s[0] for s in segments)
         return EncodedBody(f"multipart/form-data; boundary={self.content_type_boundary}", length, segments, self)
@@ -293,18 +305,59 @@ def _parse(spool: IO[bytes], size: int, boundary: str) -> tuple[list[Part], dict
             except UnicodeDecodeError:
                 raise UploadError(400, f"The form field '{part.name}' is not UTF-8 text.") from None
         position = next_delimiter + 2
+    if sum(part.name == "model" for part in parts) > 1:
+        raise UploadError(400, "The form field 'model' appears more than once.")
     return parts, fields
 
 
 def _part(headers: bytes, start: int, end: int) -> Part:
-    disposition = None
+    dispositions: list[str] = []
+    content_type = None
     for line in headers.split(b"\r\n"):
         name, sep, value = line.partition(b":")
-        if sep and name.strip().lower() == b"content-disposition":
-            disposition = value.decode("utf-8", "replace")
-    if disposition is None:
+        if not sep:
+            continue
+        header = name.strip().lower()
+        if header == b"content-disposition":
+            dispositions.append(value.decode("utf-8", "replace"))
+        elif header == b"content-type" and content_type is None:
+            content_type = value.decode("utf-8", "replace").strip() or None
+    if not dispositions:
         raise UploadError(400, "A multipart part has no Content-Disposition header.")
-    kind, params = content_type_params(disposition)
-    if kind != "form-data" or not params.get("name"):
+    kind, _, rest = dispositions[0].partition(";")
+    params = _param_list(rest)
+    _refuse_ambiguous(dispositions, params, content_type)
+    named = dict(reversed(params))  # the first of a repeated parameter (only reachable with the checks off)
+    if kind.strip().lower() != "form-data" or not named.get("name"):
         raise UploadError(400, "A multipart part is not a named form-data field.")
-    return Part(name=params["name"], filename=params.get("filename"), headers=headers, start=start, end=end)
+    return Part(name=named["name"], filename=named.get("filename"), content_type=content_type, start=start, end=end)
+
+
+def _refuse_ambiguous(dispositions: list[str], params: list[tuple[str, str]], content_type: str | None) -> None:
+    """400 for part headers that parsers read differently: python-multipart (FastAPI / Starlette servers) lets the
+    last of a repeated parameter or header win and folds `name*=` into `name`, other parsers take the first or
+    split on a bare line break. RMT would then route (and check the model ACL) on a field the server never reads."""
+    if len(dispositions) > 1:
+        raise UploadError(400, "A multipart part has more than one Content-Disposition header.")
+    seen: set[str] = set()
+    for name, _ in params:
+        if name.startswith(("name*", "filename*")):
+            raise UploadError(400, f"A multipart part's Content-Disposition uses the extended parameter '{name}': send plain name= and filename=.")
+        if name in seen:
+            raise UploadError(400, f"A multipart part's Content-Disposition repeats the '{name}' parameter.")
+        seen.add(name)
+    if any(_CONTROL.search(text) for text in [*dispositions, content_type or ""]):
+        raise UploadError(400, "A multipart part's headers contain a control character (a bare line break?).")
+
+
+def _part_headers(name: str, filename: str | None = None, content_type: str | None = None) -> bytes:
+    """A part's header block as RMT sends it (no trailing blank line): its Content-Disposition from the parsed name and
+    filename (quoted strings, backslash escapes) and its Content-Type."""
+    disposition = f"Content-Disposition: form-data; name={_quoted(name)}"
+    if filename is not None:
+        disposition += f"; filename={_quoted(filename)}"
+    return (disposition + (f"\r\nContent-Type: {content_type}" if content_type else "")).encode("utf-8")
+
+
+def _quoted(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
