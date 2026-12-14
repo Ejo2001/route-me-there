@@ -245,7 +245,7 @@ passthrough with `model` rewritten) builds an `UpstreamCall`; extra body is merg
 503; the start returns at the first body byte (timeout switch = time to first byte). `_media_response` /
 `_media_stream`: upstream status and Content-Type (handler passes it as a header, so no charset is appended), bytes
 untouched, no model emulation, `STREAM_STARTED` / `STREAM_FINISHED`, `TrackedBody` 499, tokens 0 (no estimates, no
-`record_ttft`), never any content (`CONTENT_ENDPOINTS` = chat, completions). Adapters (checked against upstream source,
+`record_ttft`, no `rmt_time_to_first_token_seconds` sample), never any content (`CONTENT_ENDPOINTS` = chat, completions). Adapters (checked against upstream source,
 Dec 2026): `piper` speech → `/synthesize` (`text`, `voice` = always the routed upstream model, the client's `voice` ignored so the
 model ACL and rules pick the voice; `length_scale = 1/speed`; WAV only:
 `wav_only` 400 before sending), voices from `/voices`; `voicebox` OpenAI routes, native `/generate/stream`

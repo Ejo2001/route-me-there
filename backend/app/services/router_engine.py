@@ -982,10 +982,11 @@ class RouterEngine:
         }
         if ctx.routing_label == "race":
             headers["X-RMT-Race-TTFT-Ms"] = f"{start.ttft_ms:.1f}"
-        self._metrics.time_to_first_token_seconds.labels(model=ctx.metric_model, backend=backend.name).observe(start.ttft_ms / 1000.0)
         if is_media(ctx.request.endpoint):
-            # Time to the first byte of an image or a sound is not a first token: it stays out of the ranking.
+            # Time to the first byte of an image or a sound is not a first token: it stays out of the ranking and out
+            # of the time-to-first-token histogram.
             return self._media_response(ctx, start, headers)
+        self._metrics.time_to_first_token_seconds.labels(model=ctx.metric_model, backend=backend.name).observe(start.ttft_ms / 1000.0)
         self.load.record_ttft(backend.id, start.ttft_ms)
         if start.is_stream:
 

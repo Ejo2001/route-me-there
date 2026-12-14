@@ -571,3 +571,21 @@ async def test_a_refused_model_closes_the_spooled_upload(client, make_backend, m
     resp = await _transcribe(client, narrow, auth_header, model="whisper-1")
     assert resp.status_code == 403 and resp.json()["error"]["code"] == "model_not_permitted"
     assert len(spooled) == 1 and spooled[0]._spool.closed and fake.requests == []
+
+
+async def test_media_time_to_first_byte_stays_out_of_the_ttft_histogram(app, client, make_backend, make_api_key, fake_transport, auth_header):
+    """rmt_time_to_first_token_seconds is about tokens: the first byte of a sound or an image is not one."""
+    srv, fake = await _media(make_backend, fake_transport, "kokoro")
+    llm, _ = await _llm(make_backend, fake_transport, "llm")
+    key = await make_api_key()
+    assert (await _speak(client, key, auth_header)).status_code == 200
+    assert (await _transcribe(client, key, auth_header)).status_code == 200
+    registry = app.state.metrics.registry
+
+    def observed(backend):
+        samples = [s for m in registry.collect() if m.name == "rmt_time_to_first_token_seconds" for s in m.samples]
+        return sum(s.value for s in samples if s.name.endswith("_count") and s.labels.get("backend") == backend)
+
+    assert observed("kokoro") == 0
+    chat = await client.post("/v1/chat/completions", json={"model": "model-a", "messages": [{"role": "user", "content": "hi"}]}, headers=auth_header(key["raw_key"]))
+    assert chat.status_code == 200 and observed("llm") == 1  # chat still observes it
