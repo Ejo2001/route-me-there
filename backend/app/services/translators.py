@@ -9,6 +9,7 @@ SSE / NDJSON stream into OpenAI-style `data: {...}` chunks terminated by `data: 
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from collections.abc import Iterable
@@ -307,6 +308,97 @@ class NDJSONDecoder:
 
 
 # ---------------------------------------------------------------------------
+# Thinking (per-target Advanced Settings, services/target_settings.py): level off | low | medium | high
+# ---------------------------------------------------------------------------
+# Each mapping below was checked against the server's documentation or source (December 2026). A model may still
+# ignore it (its chat template reads another switch, it cannot think, or it cannot stop thinking); the target's extra
+# body is merged over the final upstream body and can send whatever that model needs. Nothing is ever written into
+# the messages (no "/no_think" or similar).
+TEMPLATE_THINKING_PROVIDERS = frozenset({"vllm", "llamacpp", "strata", "openai_compat"})
+
+
+def openai_thinking(body: dict[str, Any], provider: str, level: str) -> None:
+    """Set the thinking switch an OpenAI-compatible `provider` (a ProviderType value) understands on `body`."""
+    off = level == "off"
+    if provider in TEMPLATE_THINKING_PROVIDERS:
+        # vLLM and llama.cpp hand `chat_template_kwargs` to the model's Jinja template, and Qwen3-style templates read
+        # `enable_thinking` (the generic servers are assumed to follow them). Templates that read another key
+        # (Granite and DeepSeek-V3.1 use `thinking`) ignore it.
+        kwargs = body.get("chat_template_kwargs")
+        body["chat_template_kwargs"] = {**(kwargs if isinstance(kwargs, dict) else {}), "enable_thinking": not off}
+        if provider == "vllm" and not off:
+            # vLLM passes reasoning_effort to the template as well. "none" is never sent: older vLLM accepted only
+            # low / medium / high and answered 400.
+            body["reasoning_effort"] = level
+        elif provider == "llamacpp" and off:
+            # llama.cpp's own per-request off switch (PR #26045, July 2026). It ignores every other effort value
+            # (levels need server flags) and older builds ignore the field.
+            body["reasoning_effort"] = "none"
+    elif provider in ("ollama", "openai"):
+        # Ollama's /v1 maps reasoning_effort onto `think` ("none" -> false; a model that can only switch thinking on
+        # takes any level as on) and does not read `think` there. OpenAI: a model that cannot switch reasoning off
+        # answers "none" with HTTP 400, and a model without reasoning may reject the field.
+        body["reasoning_effort"] = "none" if off else level
+
+
+# Claude models without extended thinking: nothing is sent to them.
+_ANTHROPIC_NO_THINKING = re.compile(r"claude-(?:3-5-|3-(?:opus|sonnet|haiku)|2|instant)")
+# Claude models that take only a fixed budget (`enabled` + budget_tokens). The newer ones (4.6 and later) take adaptive
+# thinking with an effort, and 4.7 and later answer `enabled` with HTTP 400.
+_ANTHROPIC_BUDGET_ONLY = re.compile(r"claude-(?:3-7-sonnet|(?:opus|sonnet|haiku)-4-(?:0|1|5)(?![0-9])|(?:opus|sonnet)-4-20\d{6})")
+ANTHROPIC_THINKING_BUDGETS = {"low": 2048, "medium": 8192, "high": 16384}
+ANTHROPIC_MIN_THINKING_BUDGET = 1024
+
+
+def _anthropic_thinking(body: dict[str, Any], model: str, level: str, max_tokens_set: bool) -> None:
+    if _ANTHROPIC_NO_THINKING.search(model):
+        return
+    if level == "off":
+        # Valid on the models where thinking is optional. The always-on models (Opus 5.5, Fable / Mythos 5.x) and
+        # Sonnet 5.5 (which offers "between_tools" instead) answer HTTP 400.
+        body["thinking"] = {"type": "disabled"}
+        return
+    if _ANTHROPIC_BUDGET_ONLY.search(model):
+        budget = ANTHROPIC_THINKING_BUDGETS[level]
+        if not max_tokens_set:
+            body["max_tokens"] = max(int(body["max_tokens"]), budget + DEFAULT_MAX_TOKENS)  # room for the answer too
+        budget = min(budget, int(body["max_tokens"]) - 1)  # the budget must stay below max_tokens
+        if budget < ANTHROPIC_MIN_THINKING_BUDGET:
+            return  # the client's answer cap leaves no room for the smallest budget (1,024 tokens)
+        body["thinking"] = {"type": "enabled", "budget_tokens": budget}
+    else:
+        body["thinking"] = {"type": "adaptive"}
+        body["output_config"] = {"effort": level}
+    # The Messages API refuses temperature and top_k next to thinking, and top_p outside 0.95-1. Thinking blocks are
+    # not carried across turns by this translator, so a tool loop with thinking on may be refused.
+    body.pop("temperature", None)
+    body.pop("top_k", None)
+    top_p = body.get("top_p")
+    if isinstance(top_p, (int, float)) and not 0.95 <= top_p <= 1:
+        body.pop("top_p")
+
+
+# Gemini 2.5 takes a token budget (it refuses thinkingLevel); Gemini 3 and later take a level (thinkingBudget is
+# deprecated there, and both together are an error).
+GEMINI_THINKING_BUDGETS = {"off": 0, "low": 1024, "medium": 8192, "high": 24576}
+GEMINI_THINKING_LEVELS = {"off": "MINIMAL", "low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
+
+
+def _gemini_thinking(config: dict[str, Any], name: str, level: str) -> None:
+    if not name.startswith("gemini-") or name.startswith(("gemini-1.", "gemini-2.0")):
+        return  # models without thinking
+    if name.startswith("gemini-2.5"):
+        # 0 = off on Flash and Flash-Lite; 2.5 Pro cannot switch thinking off and answers 0 with HTTP 400.
+        value: dict[str, Any] = {"thinkingBudget": GEMINI_THINKING_BUDGETS[level]}
+    else:
+        # MINIMAL is near-off, not off. Models without MINIMAL or MEDIUM (3 Pro, 3.1 Pro, 3.7 Flash and later) answer
+        # those with HTTP 400.
+        value = {"thinkingLevel": GEMINI_THINKING_LEVELS[level]}
+    existing = config.get("thinkingConfig")
+    config["thinkingConfig"] = {**(existing if isinstance(existing, dict) else {}), **value}
+
+
+# ---------------------------------------------------------------------------
 # Anthropic Claude: /v1/messages
 # ---------------------------------------------------------------------------
 _ANTHROPIC_STOP = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length", "tool_use": "tool_calls", "refusal": "content_filter"}
@@ -373,7 +465,7 @@ def anthropic_messages(payload: dict[str, Any], endpoint: str) -> tuple[str | No
     return ("\n\n".join(system_parts) or None), out
 
 
-def anthropic_request(endpoint: str, payload: dict[str, Any], model: str, stream: bool) -> tuple[str, dict[str, Any]]:
+def anthropic_request(endpoint: str, payload: dict[str, Any], model: str, stream: bool, thinking: str | None = None) -> tuple[str, dict[str, Any]]:
     if endpoint == "embeddings":
         raise TranslationError("Anthropic does not provide an embeddings API")
     system, messages = anthropic_messages(payload, endpoint)
@@ -411,6 +503,8 @@ def anthropic_request(endpoint: str, payload: dict[str, Any], model: str, stream
             body["tool_choice"] = {"type": "tool", "name": choice["function"]["name"]}
         elif choice == "auto" or choice is None:
             body["tool_choice"] = {"type": "auto"}
+    if thinking is not None:
+        _anthropic_thinking(body, model, thinking, bool(payload.get("max_completion_tokens") or payload.get("max_tokens")))
     return "/v1/messages", body
 
 
@@ -585,7 +679,7 @@ def gemini_contents(payload: dict[str, Any], endpoint: str) -> tuple[str | None,
     return ("\n\n".join(system_parts) or None), contents
 
 
-def gemini_request(endpoint: str, payload: dict[str, Any], model: str, stream: bool) -> tuple[str, dict[str, Any]]:
+def gemini_request(endpoint: str, payload: dict[str, Any], model: str, stream: bool, thinking: str | None = None) -> tuple[str, dict[str, Any]]:
     name = gemini_model_name(model)
     if endpoint == "embeddings":
         inputs = _embedding_inputs(payload)
@@ -623,6 +717,8 @@ def gemini_request(endpoint: str, payload: dict[str, Any], model: str, stream: b
         schema = (payload.get("response_format") or {}).get("json_schema", {}).get("schema")
         if schema:
             config["responseSchema"] = schema
+    if thinking is not None:
+        _gemini_thinking(config, name, thinking)
     if config:
         body["generationConfig"] = config
     tools = payload.get("tools")
@@ -798,7 +894,7 @@ def ollama_messages(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def ollama_request(endpoint: str, payload: dict[str, Any], model: str, stream: bool) -> tuple[str, dict[str, Any]]:
+def ollama_request(endpoint: str, payload: dict[str, Any], model: str, stream: bool, thinking: str | None = None) -> tuple[str, dict[str, Any]]:
     if endpoint == "embeddings":
         return "/api/embed", {"model": model, "input": _embedding_inputs(payload)}
     body: dict[str, Any] = {"model": model, "stream": stream}
@@ -818,6 +914,10 @@ def ollama_request(endpoint: str, payload: dict[str, Any], model: str, stream: b
         raise TranslationError("at least one message is required")
     if payload.get("tools") and payload.get("tool_choice") != "none":
         body["tools"] = payload["tools"]
+    if thinking is not None:
+        # Ollama's `think`: false, or a level name. A model that can only switch thinking on takes a level as on, and
+        # an unknown level falls back to the model's default.
+        body["think"] = False if thinking == "off" else thinking
     return "/api/chat", body
 
 
@@ -1017,4 +1117,5 @@ __all__: Iterable[str] = (
     "extract_delta_text",
     "request_content_summary",
     "content_text",
+    "openai_thinking",
 )
