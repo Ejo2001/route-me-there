@@ -1,6 +1,11 @@
 # Release: when a version tag is pushed, test it, publish the multi-arch image to Docker Hub and create the GitHub
 # Release. The steps a maintainer takes are in RELEASING.md.
 #
+# Each architecture is built, booted and pushed on a runner of its own: linux/arm64 on GitHub's arm64 runner, never
+# emulated (v1.1.0's arm64 build under QEMU ran past the two-hour limit). Both push by digest, without tags. Only when
+# both have been pushed does the merge job join them into one multi-arch index and give it its tags, so a tag never
+# points at one architecture alone.
+#
 # Written without third-party actions, so no code outside this repository and the runner image ever sees the Docker
 # Hub token: the jobs check out with plain git and use the runner's docker buildx and gh. Every image they pull is
 # pinned by digest: the *_IMAGE values below (check_pins.py checks them) and the base images deploy/Dockerfile pins
@@ -21,8 +26,6 @@ concurrency:
 
 env:
   REPOSITORY: docker.io/ejo2001/route-me-there
-  # QEMU, so the amd64 runner builds linux/arm64 (the same binfmt digest docker-build.yml uses).
-  BINFMT_IMAGE: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
   # The builder (the same BuildKit docker-build.yml uses). docker/setup-buildx-action would start
   # moby/buildkit:buildx-stable-1, a tag that moves.
   BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
@@ -40,6 +43,7 @@ jobs:
       prerelease: ${{ steps.version.outputs.prerelease }}
       tags: ${{ steps.tags.outputs.tags }}
       notes: ${{ steps.notes.outputs.notes }}
+      labels: ${{ steps.labels.outputs.labels }}
     steps:
       - name: Check out the tagged commit
         run: |
@@ -80,6 +84,28 @@ jobs:
           echo "Docker Hub tags: $tags"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
 
+      - name: OCI labels (one set for both architectures and the multi-arch index)
+        id: labels
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Worked out once, so both images and the index carry the same values, `created` included.
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          created=$(date --utc +%Y-%m-%dT%H:%M:%SZ)
+          delimiter="labels-$(openssl rand -hex 16)"
+          {
+            echo "labels<<$delimiter"
+            echo "org.opencontainers.image.title=Route Me There"
+            echo "org.opencontainers.image.description=Self-hosted privacy-first OpenAI-compatible gateway for local and cloud LLM servers"
+            echo "org.opencontainers.image.version=$VERSION"
+            echo "org.opencontainers.image.revision=$GITHUB_SHA"
+            echo "org.opencontainers.image.source=$source"
+            echo "org.opencontainers.image.url=$source"
+            echo "org.opencontainers.image.licenses=AGPL-3.0"
+            echo "org.opencontainers.image.created=$created"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
       - name: The images the test suites run in (the ones deploy/Dockerfile pins)
         run: |
           # The first substitution, then quit (T skips the q while nothing matched). No `| head -n 1`: pick returns
@@ -111,17 +137,19 @@ jobs:
             --env UV_PYTHON_DOWNLOADS=never --env UV_PROJECT_ENVIRONMENT=/tmp/venv --env UV_LINK_MODE=copy \
             "$TEST_PYTHON_REF" sh -c 'uv sync --locked && uv run --locked pytest -q -ra'
 
-  publish:
-    name: Build, smoke-test and push linux/amd64 + linux/arm64
+  build-amd64:
+    name: Build, smoke-test and push linux/amd64 by digest
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 120 # arm64 builds under QEMU from scratch
+    timeout-minutes: 45
     permissions: {} # Docker Hub credentials come from secrets, not from the GitHub token
     outputs:
       digest: ${{ steps.push.outputs.digest }}
     env:
+      PLATFORM: linux/amd64
       VERSION: ${{ needs.verify.outputs.version }}
-      TAGS: ${{ needs.verify.outputs.tags }}
+      LABELS: ${{ needs.verify.outputs.labels }}
+    # The same steps as build-arm64, word for word (tests/test_release_workflow.py checks it).
     steps:
       - name: Check out the tagged commit
         run: |
@@ -129,18 +157,18 @@ jobs:
           git fetch --quiet --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
 
-      - name: Register QEMU for linux/arm64
-        run: docker run --rm --privileged "$BINFMT_IMAGE" --install arm64
-
       - name: Start a BuildKit builder from the pinned image
         run: |
           docker buildx create --name rmt-release --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" --bootstrap --use
           docker buildx inspect rmt-release
 
-      - name: Smoke-test the amd64 image before anything is pushed
+      - name: Smoke-test the image before anything is pushed
         run: |
-          docker buildx build --file deploy/Dockerfile --platform linux/amd64 --build-arg "RMT_GIT_SHA=$GITHUB_SHA" \
+          docker buildx build --file deploy/Dockerfile --platform "$PLATFORM" --build-arg "RMT_GIT_SHA=$GITHUB_SHA" \
             --tag rmt:release-smoke --load .
+          # Built for this runner's own architecture: nothing here emulates another one.
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' rmt:release-smoke)
+          if [ "$platform" != "$PLATFORM" ]; then echo "::error::built $platform, expected $PLATFORM"; exit 1; fi
           banner="Route Me There v$VERSION (${GITHUB_SHA:0:7})"
           printed=$(docker run --rm rmt:release-smoke python -m app --version)
           if [ "$printed" != "$banner" ]; then echo "::error::--version printed '$printed', expected '$banner'"; exit 1; fi
@@ -171,35 +199,189 @@ jobs:
           fi
           printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
 
-      - name: Build and push the multi-arch image
+      - name: Build and push the image by digest, without tags
         id: push
         run: |
-          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          labels=(
-            "org.opencontainers.image.title=Route Me There"
-            "org.opencontainers.image.description=Self-hosted privacy-first OpenAI-compatible gateway for local and cloud LLM servers"
-            "org.opencontainers.image.version=$VERSION"
-            "org.opencontainers.image.revision=$GITHUB_SHA"
-            "org.opencontainers.image.source=$source"
-            "org.opencontainers.image.url=$source"
-            "org.opencontainers.image.licenses=AGPL-3.0"
-            "org.opencontainers.image.created=$(date --utc +%Y-%m-%dT%H:%M:%SZ)"
-          )
           args=()
-          for tag in $TAGS; do args+=(--tag "$REPOSITORY:$tag"); done
-          # Labels go into each platform's image config, the same values as annotations onto the multi-arch index.
-          for label in "${labels[@]}"; do args+=(--label "$label" --annotation "index:$label"); done
-          docker buildx build --file deploy/Dockerfile --platform linux/amd64,linux/arm64 \
-            --build-arg "RMT_GIT_SHA=$GITHUB_SHA" \
+          while IFS= read -r label; do
+            if [ -n "$label" ]; then args+=(--label "$label"); fi
+          done <<< "$LABELS"
+          # Untagged: the merge job tags the multi-arch index once both architectures are pushed. The builder still
+          # holds the smoke-tested build, so this reuses its layers.
+          docker buildx build --file deploy/Dockerfile --platform "$PLATFORM" \
+            --build-arg "RMT_GIT_SHA=$GITHUB_SHA" "${args[@]}" \
             --provenance=mode=max --attest "type=sbom,generator=$SBOM_SCANNER_IMAGE" \
-            --metadata-file "$RUNNER_TEMP/metadata.json" "${args[@]}" --push .
+            --output "type=image,name=$REPOSITORY,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "$RUNNER_TEMP/metadata.json" .
           digest=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "$RUNNER_TEMP/metadata.json")
           if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then echo "::error::no image digest in the build metadata"; exit 1; fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "### $PLATFORM: pushed \`$REPOSITORY@$digest\` (untagged)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout docker.io || true
+
+  build-arm64:
+    name: Build, smoke-test and push linux/arm64 by digest
+    needs: verify
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions: {} # Docker Hub credentials come from secrets, not from the GitHub token
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      PLATFORM: linux/arm64
+      VERSION: ${{ needs.verify.outputs.version }}
+      LABELS: ${{ needs.verify.outputs.labels }}
+    # The same steps as build-amd64, word for word (tests/test_release_workflow.py checks it).
+    steps:
+      - name: Check out the tagged commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+
+      - name: Start a BuildKit builder from the pinned image
+        run: |
+          docker buildx create --name rmt-release --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" --bootstrap --use
+          docker buildx inspect rmt-release
+
+      - name: Smoke-test the image before anything is pushed
+        run: |
+          docker buildx build --file deploy/Dockerfile --platform "$PLATFORM" --build-arg "RMT_GIT_SHA=$GITHUB_SHA" \
+            --tag rmt:release-smoke --load .
+          # Built for this runner's own architecture: nothing here emulates another one.
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' rmt:release-smoke)
+          if [ "$platform" != "$PLATFORM" ]; then echo "::error::built $platform, expected $PLATFORM"; exit 1; fi
+          banner="Route Me There v$VERSION (${GITHUB_SHA:0:7})"
+          printed=$(docker run --rm rmt:release-smoke python -m app --version)
+          if [ "$printed" != "$banner" ]; then echo "::error::--version printed '$printed', expected '$banner'"; exit 1; fi
+
+          docker run --detach --name rmt-smoke --env TLS_ENABLED=false \
+            --publish 127.0.0.1:8080:8080 --publish 127.0.0.1:8000:8000 rmt:release-smoke
+          for attempt in $(seq 1 60); do
+            if curl --silent --fail --output /dev/null http://127.0.0.1:8080/healthz; then break; fi
+            if [ "$attempt" -eq 60 ]; then docker logs rmt-smoke; echo "::error::RMT did not answer /healthz within 120 seconds"; exit 1; fi
+            sleep 2
+          done
+          docker logs rmt-smoke > "$RUNNER_TEMP/smoke.log" 2>&1
+          cat "$RUNNER_TEMP/smoke.log"
+          if ! grep --fixed-strings --quiet "$banner" "$RUNNER_TEMP/smoke.log"; then
+            echo "::error::the container log does not contain '$banner'"; exit 1
+          fi
+          code=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8000/api/version)
+          if [ "$code" != 404 ]; then echo "::error::/api/version answered $code on the inference port, expected 404"; exit 1; fi
+          docker rm --force rmt-smoke > /dev/null
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::add the repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN first (RELEASING.md)"; exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Build and push the image by digest, without tags
+        id: push
+        run: |
+          args=()
+          while IFS= read -r label; do
+            if [ -n "$label" ]; then args+=(--label "$label"); fi
+          done <<< "$LABELS"
+          # Untagged: the merge job tags the multi-arch index once both architectures are pushed. The builder still
+          # holds the smoke-tested build, so this reuses its layers.
+          docker buildx build --file deploy/Dockerfile --platform "$PLATFORM" \
+            --build-arg "RMT_GIT_SHA=$GITHUB_SHA" "${args[@]}" \
+            --provenance=mode=max --attest "type=sbom,generator=$SBOM_SCANNER_IMAGE" \
+            --output "type=image,name=$REPOSITORY,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "$RUNNER_TEMP/metadata.json" .
+          digest=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "$RUNNER_TEMP/metadata.json")
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then echo "::error::no image digest in the build metadata"; exit 1; fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "### $PLATFORM: pushed \`$REPOSITORY@$digest\` (untagged)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout docker.io || true
+
+  merge:
+    name: Tag the multi-arch image (both architectures pushed)
+    needs: [verify, build-amd64, build-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {} # Docker Hub credentials come from secrets, not from the GitHub token
+    outputs:
+      digest: ${{ steps.merge.outputs.digest }}
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      TAGS: ${{ needs.verify.outputs.tags }}
+      LABELS: ${{ needs.verify.outputs.labels }}
+      AMD64_DIGEST: ${{ needs.build-amd64.outputs.digest }}
+      ARM64_DIGEST: ${{ needs.build-arm64.outputs.digest }}
+    steps:
+      # No checkout and no BuildKit container: `docker buildx imagetools` reads and writes manifests on the registry.
+      - name: Both architectures handed over a digest
+        run: |
+          for digest in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then echo "::error::'$digest' is not an image digest"; exit 1; fi
+          done
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::add the repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN first (RELEASING.md)"; exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Join both images into one multi-arch index and tag it
+        id: merge
+        run: |
+          args=()
+          for tag in $TAGS; do args+=(--tag "$REPOSITORY:$tag"); done
+          # The labels both images carry, as annotations on the index (what a registry shows for a multi-arch tag).
+          while IFS= read -r label; do
+            if [ -n "$label" ]; then args+=(--annotation "index:$label"); fi
+          done <<< "$LABELS"
+          sources=("$REPOSITORY@$AMD64_DIGEST" "$REPOSITORY@$ARM64_DIGEST")
+
+          # First without pushing: the index must hold the linux/amd64 and the linux/arm64 image, each with its SBOM
+          # and provenance attestation, or no tag is written at all.
+          docker buildx imagetools create --dry-run "${args[@]}" "${sources[@]}" > "$RUNNER_TEMP/index.json"
+          python3 - "$RUNNER_TEMP/index.json" <<'PY'
+          import json, sys
+
+          manifests = json.load(open(sys.argv[1])).get("manifests") or []
+          kind = lambda m: (m.get("annotations") or {}).get("vnd.docker.reference.type")  # noqa: E731
+          attested = {m["annotations"].get("vnd.docker.reference.digest") for m in manifests if kind(m) == "attestation-manifest"}
+          images = {f"{m['platform']['os']}/{m['platform']['architecture']}": m["digest"] for m in manifests if kind(m) is None and m.get("platform")}
+          problems = []
+          if sorted(images) != ["linux/amd64", "linux/arm64"] or len(manifests) != 4:
+              problems.append(f"the index would hold {sorted(images)} in {len(manifests)} manifests, expected linux/amd64 and linux/arm64, each with one attestation")
+          problems += [f"the {platform} image would have no SBOM or provenance attestation" for platform, digest in images.items() if digest not in attested]
+          for problem in problems:
+              print(f"::error::{problem}")
+          sys.exit(1 if problems else 0)
+          PY
+
+          docker buildx imagetools create "${args[@]}" "${sources[@]}"
+          # The exact version tag is this release's alone, so it names the index just pushed.
+          docker buildx imagetools inspect "$REPOSITORY:$VERSION" --format '{{json .Manifest}}' > "$RUNNER_TEMP/pushed.json"
+          digest=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["digest"])' "$RUNNER_TEMP/pushed.json")
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then echo "::error::$REPOSITORY:$VERSION has no index digest"; exit 1; fi
+          echo "Multi-arch index: $REPOSITORY@$digest"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           {
             echo "### Pushed \`$REPOSITORY@$digest\`"
             echo
             echo "Tags: $(for tag in $TAGS; do printf '`%s` ' "$tag"; done)"
+            echo
+            echo "From linux/amd64 \`$AMD64_DIGEST\` and linux/arm64 \`$ARM64_DIGEST\`"
             echo
             echo "Deploy by digest: \`$REPOSITORY:$VERSION@$digest\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -210,20 +392,20 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [verify, publish]
+    needs: [verify, merge]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write # the only write permission in this workflow: creating the release
     steps:
-      # No checkout: this job runs only the runner's gh, with the notes and digest the earlier jobs produced.
+      # No checkout: this job runs only the runner's gh, with the notes and index digest the earlier jobs produced.
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.verify.outputs.version }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
           NOTES: ${{ needs.verify.outputs.notes }}
-          DIGEST: ${{ needs.publish.outputs.digest }}
+          DIGEST: ${{ needs.merge.outputs.digest }}
         run: |
           {
             printf '%s\n\n' "$NOTES"

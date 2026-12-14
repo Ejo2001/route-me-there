@@ -152,12 +152,15 @@ the runner's `docker buildx` / `gh`; images it pulls are `*_IMAGE` env values pi
 `check_pins.py` enforces). The `verify` job checks `bump_version.py --check <tag>` and `changelog_section.py`,
 computes the Docker Hub tags with `scripts/release_tags.py` (exact version always; `MAJOR.MINOR`, `MAJOR`, `latest`
 only for a final release that is the newest it covers; pre-releases only the exact tag), and runs both suites in the
-base images `deploy/Dockerfile` pins. `publish` (the only job with `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`) boots an
-amd64 build before logging in, then pushes `docker.io/ejo2001/route-me-there` for amd64 + arm64 (QEMU) with
-provenance `mode=max` and an SBOM, and no BuildKit cache. `release` (`contents: write`, no checkout) runs
-`gh release create`. `deploy/docker-compose.yml` pulls `ejo2001/route-me-there:1`, the one tag-only image
-`check_pins.ALLOWED_UNPINNED_IMAGES` allows for that file; `deploy/DOCKERHUB.md` is the Docker Hub overview, updated
-by hand.
+base images `deploy/Dockerfile` pins, and emits one set of OCI labels. `build-amd64` (`ubuntu-24.04`) and `build-arm64`
+(`ubuntu-24.04-arm`, native, no QEMU) run word-for-word identical steps: boot their own build before logging in,
+then push `docker.io/ejo2001/route-me-there` **by digest, untagged**, with provenance `mode=max` and an SBOM, and no
+BuildKit cache. `merge` needs both: `docker buildx imagetools create` (a `--dry-run` first checks both platforms and
+their attestations) writes the `release_tags.py` tags on the multi-arch index and outputs its digest. Only these three
+jobs get `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`. `release` (`contents: write`, no checkout) runs
+`gh release create`. `tests/test_release_workflow.py` guards this shape. `deploy/docker-compose.yml` pulls
+`ejo2001/route-me-there:1`, the one tag-only image `check_pins.ALLOWED_UNPINNED_IMAGES` allows for that file;
+`deploy/DOCKERHUB.md` is the Docker Hub overview, updated by hand.
 
 ### Upstream transport
 `proxy_stream.start_upstream` picks: Anthropic/Gemini → `start_translated_upstream` with the matching `Translator`
@@ -775,8 +778,8 @@ every change, frontend and backend.
      an image without a digest (syntax, `FROM`, `COPY --from`, `RUN --mount from=`; build stages excepted) and on a
      remote `ADD` without `--checksum`.
    - Architectures: the image supports `linux/amd64` and `linux/arm64` (Raspberry Pi 4 / 5, 64-bit OS);
-     `docker-build.yml` builds and boots both (arm64 under QEMU, `tonistiigi/binfmt` pinned by digest). Keep it so: a
-     refreshed digest must be the multi-arch index with an arm64 variant, every runtime Python package in `uv.lock`
+     `docker-build.yml` builds and boots both, each on a native runner (`ubuntu-24.04`, `ubuntu-24.04-arm`). Keep it
+     so: a refreshed digest must be the multi-arch index with an arm64 variant, every runtime Python package in `uv.lock`
      needs a `manylinux` aarch64 wheel (the slim image has no compiler, so an sdist-only package fails the build),
      and `package-lock.json` must keep the `linux-arm64` / `linux-arm64-musl` optional binaries of esbuild and Rollup.
    - Frontend: exact versions in `package.json` (no `^` / `~`), `package-lock.json` committed, the image installs with
