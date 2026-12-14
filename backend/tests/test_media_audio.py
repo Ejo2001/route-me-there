@@ -482,6 +482,34 @@ async def test_a_smuggled_second_model_never_reaches_the_server(client, make_bac
     assert [name for name, _ in form] == ["model", "x", "file"] and b"whisper-large-FORBIDDEN" in sent["raw"]
 
 
+# A part whose content starts with the client's dash-boundary right after its blank line, the review's second payload.
+CARRIED = 'Content-Disposition: form-data; name="model"\r\n\r\nwhisper-large-FORBIDDEN'
+DASH_BOUNDARY_PAYLOAD = (
+    b'--XyZ\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-small\r\n'
+    b'--XyZ\r\nContent-Disposition: form-data; name="carrier"\r\n\r\n--XyZ\r\n' + CARRIED.encode() + b"\r\n"
+    b'--XyZ\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n'
+    b"--XyZ--\r\n"
+)
+
+
+async def test_a_dash_boundary_inside_a_part_reaches_the_server_as_plain_content(client, make_backend, make_route, make_api_key, fake_transport, auth_header):
+    """RMT reads that part as content (a delimiter needs the CRLF in front of it), so it checked one model. The server
+    gets the part under a boundary of RMT's own: the "--XyZ" line is text to it too, whatever delimiters its parser
+    accepts, and it reads exactly one model, the routed one."""
+    srv, fake = await _media(make_backend, fake_transport, "speaches", media_models=["whisper-small", "whisper-large-FORBIDDEN"])
+    await make_route(public_model_name="whisper-small", primary_backend_id=srv["id"], primary_upstream_model="Systran/faster-whisper-small")
+    key = await make_api_key("narrow", allowed_models=["whisper-small"])
+    headers = {**auth_header(key["raw_key"]), "Content-Type": "multipart/form-data; boundary=XyZ"}
+    resp = await client.post("/v1/audio/transcriptions", content=DASH_BOUNDARY_PAYLOAD, headers=headers)
+    assert resp.status_code == 200, resp.text
+    sent = _upstream(fake)
+    boundary = sent["headers"]["content-type"].partition("boundary=")[2]
+    assert boundary.startswith("rmt-") and sent["raw"].count(boundary.encode()) == 4  # three parts and the end
+    assert sent["raw"].count(b"--XyZ") == 1 and "--XyZ\r\n" + CARRIED in sent["body"]["fields"]["carrier"]
+    form = starlette_form(sent["headers"]["content-type"], sent["raw"])
+    assert form == [("model", "Systran/faster-whisper-small"), ("carrier", "--XyZ\r\n" + CARRIED), ("file", "RIFF")]
+
+
 # ------------------------------------------------------------------ JSON media bodies
 JSON_ENDPOINTS = ["/v1/audio/speech", "/v1/images/generations", "/v1/videos"]
 
@@ -530,21 +558,26 @@ async def test_unparsable_json_bodies_are_a_400_never_a_500(client, make_backend
 
 
 # ------------------------------------------------------------------ an upload that cannot be re-sent
-async def test_an_upload_that_cannot_be_re_sent_is_a_400_with_its_event_and_log_row(app, client, make_backend, make_route, make_api_key, fake_transport, auth_header, events):
-    """A `*` rule passes the client's model upstream as is; one carrying the multipart boundary cannot be re-encoded.
-    That (any UploadError while routing) is the client's 400, finished like every routing error: REQUEST_FAILED,
-    a request log row (the rpd quota counts it), nothing held."""
+def _upload_with_model(model: bytes) -> bytes:
+    return (
+        b'--XyZ\r\nContent-Disposition: form-data; name="model"\r\n\r\n' + model + b"\r\n"
+        b'--XyZ\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n'
+        b"--XyZ--\r\n"
+    )
+
+
+async def test_an_upload_that_cannot_be_re_sent_is_a_400_with_its_event_and_log_row(app, client, make_backend, make_route, make_api_key, fake_transport, auth_header, events, monkeypatch):
+    """A `*` rule passes the client's model upstream as is. Should every boundary RMT draws occur in the upload (here
+    the model name), it cannot be re-sent: that (any UploadError while routing) is the client's 400, finished like
+    every routing error: REQUEST_FAILED, a request log row (the rpd quota counts it), nothing held."""
     srv, fake = await _media(make_backend, fake_transport, "speaches")
     await make_route(public_model_name="*", primary_backend_id=srv["id"])
     key = await make_api_key()
     events()
-    body = (
-        b'--XyZ\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper--XyZ\r\n'
-        b'--XyZ\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n'
-        b"--XyZ--\r\n"
-    )
     headers = {**auth_header(key["raw_key"]), "Content-Type": "multipart/form-data; boundary=XyZ"}
-    resp = await client.post("/v1/audio/transcriptions", content=body, headers=headers)
+    with monkeypatch.context() as patched:
+        patched.setattr(multipart, "new_boundary", lambda: "rmt-taken")
+        resp = await client.post("/v1/audio/transcriptions", content=_upload_with_model(b"whisper-rmt-taken"), headers=headers)
     assert resp.status_code == 400, resp.text
     error = resp.json()["error"]
     assert error["code"] == "invalid_upload" and error["type"] == "invalid_request_error" and "boundary" in error["message"]
@@ -553,8 +586,12 @@ async def test_an_upload_that_cannot_be_re_sent_is_a_400_with_its_event_and_log_
     failed = [e for e in events() if e["type"] == "REQUEST_FAILED"]
     assert len(failed) == 1 and failed[0]["status_code"] == 400 and failed[0]["endpoint"] == "audio.transcriptions"
     [log] = await _logs(app)
-    assert (log.endpoint, log.status_code, log.public_model_name) == ("audio.transcriptions", 400, "whisper--XyZ")
+    assert (log.endpoint, log.status_code, log.public_model_name) == ("audio.transcriptions", 400, "whisper-rmt-taken")
     assert app.state.router_engine.load.active(srv["id"]) == 0 and not len(app.state.router_engine.in_flight)
+    # The client's own boundary in the model name is just text: RMT never sends that boundary.
+    resp = await client.post("/v1/audio/transcriptions", content=_upload_with_model(b"whisper--XyZ"), headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert _upstream(fake)["body"]["fields"]["model"] == "whisper--XyZ"
 
 
 async def test_a_refused_model_closes_the_spooled_upload(client, make_backend, make_api_key, fake_transport, auth_header, monkeypatch):

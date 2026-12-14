@@ -12,7 +12,7 @@ import pytest
 
 from app.services import multipart
 from app.services.multipart import MultipartUpload, UploadError, read_capped, spool_upload
-from tests.fakes import parse_multipart
+from tests.fakes import parse_multipart, starlette_form
 
 AUDIO = bytes(range(256)) * 40 + b"\r\n--not-the-boundary\r\n" + os.urandom(3000)
 
@@ -45,8 +45,13 @@ async def _spool(body: bytes, content_type: str, cap: int = 10 * 1024 * 1024, **
 
 async def _bytes(upload: MultipartUpload, fields=None) -> tuple[bytes, str, int]:
     encoded = upload.encode(fields)
+    await encoded.verify()
     out = b"".join([chunk async for chunk in encoded.stream()])
     return out, encoded.content_type, encoded.length
+
+
+def _boundary_of(content_type: str) -> bytes:
+    return content_type.partition("boundary=")[2].encode("ascii")
 
 
 @pytest.mark.parametrize("chunk", [1, 3, 17, 4096, 1 << 20])
@@ -59,7 +64,10 @@ async def test_fields_and_files_survive_any_chunking(chunk):
         [file_part] = [p for p in upload.parts if p.filename is not None]
         assert file_part.filename == "röst 1.wav" and file_part.size == len(AUDIO)
         sent, sent_type, length = await _bytes(upload)
-        assert sent == body and length == len(body) and sent_type == content_type  # nothing changed: byte for byte
+        ours = _boundary_of(sent_type)
+        assert ours.startswith(b"rmt-") and len(ours) == 36 and ours != upload.boundary.encode()
+        # Nothing changed but the boundary, byte for byte.
+        assert sent == body.replace(upload.boundary.encode(), ours) and length == len(sent)
     finally:
         upload.close()
 
@@ -159,6 +167,8 @@ async def test_large_uploads_spill_to_disk_and_stream_back_in_small_reads(monkey
     monkeypatch.setattr(upload, "read_at", lambda position, size: (reads.append(size), original(position, size))[1])
     first = upload.encode({"model": "x"})
     second = upload.encode({"model": "x"})
+    await first.verify()
+    await second.verify()
     one, two = [], []
 
     async def drain(encoded, out):
@@ -167,19 +177,109 @@ async def test_large_uploads_spill_to_disk_and_stream_back_in_small_reads(monkey
             await asyncio.sleep(0)  # interleave the two readers
 
     await asyncio.gather(drain(first, one), drain(second, two))
-    assert b"".join(one) == b"".join(two) and len(b"".join(one)) == first.length
+    assert first.boundary != second.boundary  # a boundary per encoded body
+    assert b"".join(one).replace(first.boundary.encode(), second.boundary.encode()) == b"".join(two) and len(b"".join(one)) == first.length
     assert max(reads) <= multipart.READ_CHUNK
     parsed = parse_multipart(first.content_type, b"".join(one))
     assert hashlib.sha256(parsed["files"]["file"]["data"]).digest() == hashlib.sha256(big).digest()
     upload.close()
 
 
-async def test_a_value_carrying_the_boundary_is_refused():
+async def test_a_value_carrying_the_clients_boundary_is_plain_data():
+    """The client's boundary is never sent, so a value carrying it (a `*` rule passing a model name on) is just text."""
     body, content_type = _form({"model": "m"}, {"file": ("a.wav", b"RIFF", "audio/wav")})
     upload = await _spool(body, content_type)
-    with pytest.raises(UploadError):
-        upload.encode({"model": "--" + upload.boundary})
+    sent, sent_type, _ = await _bytes(upload, {"model": "--" + upload.boundary})
     upload.close()
+    assert parse_multipart(sent_type, sent)["fields"] == {"model": "--" + upload.boundary}
+
+
+async def test_every_encoded_body_has_a_boundary_of_its_own_checked_before_it_is_sent():
+    body, content_type = _form({"model": "m"}, {"file": ("a.wav", b"RIFF", "audio/wav")})
+    upload = await _spool(body, content_type)
+    one, two = upload.encode(), upload.encode()
+    assert one.boundary != two.boundary and upload.boundary not in (one.boundary, two.boundary)
+    with pytest.raises(UploadError):  # never sent unchecked
+        await anext(one.stream())
+    upload.close()
+
+
+async def test_a_boundary_found_in_a_part_is_replaced_and_after_three_a_400(monkeypatch):
+    """A drawn boundary that occurs anywhere in the parts (a file, a value RMT sets, a header) is replaced before the
+    request is built; if every draw collides, the upload is a 400 rather than a body the server could split wrongly."""
+    taken = ["rmt-in-the-file", "rmt-in-the-value", "rmt-in-the-name"]
+    body = (
+        b'--zz\r\nContent-Disposition: form-data; name="rmt-in-the-name"\r\n\r\nx\r\n'
+        b'--zz\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\n'
+        + os.urandom(200_000) + b"...rmt-in-the-file..." + os.urandom(200_000) + b"\r\n--zz--\r\n"
+    )
+    upload = await _spool(body, "multipart/form-data; boundary=zz")
+    draws = iter([*taken[:2], "rmt-free"])
+    monkeypatch.setattr(multipart, "new_boundary", lambda: next(draws))
+    encoded = upload.encode({"model": "rmt-in-the-value"})
+    await encoded.verify()
+    assert encoded.boundary == "rmt-free" and encoded.content_type == "multipart/form-data; boundary=rmt-free"
+    sent = b"".join([chunk async for chunk in encoded.stream()])
+    assert len(sent) == encoded.length and sent.count(b"rmt-free") == 4  # three parts and the closing delimiter
+    draws = iter(taken)  # each one collides with a different place: none of the three checks may be missing
+    encoded = upload.encode({"model": "rmt-in-the-value"})
+    with pytest.raises(UploadError) as caught:
+        await encoded.verify()
+    assert caught.value.status_code == 400 and caught.value.code == "invalid_upload" and multipart.BOUNDARY_TRIES == 3
+    upload.close()
+
+
+# The review's payload: a part whose body starts with the client's dash-boundary, right after its blank line. RMT reads
+# it as that part's content (a delimiter needs the CRLF in front), and so does python-multipart; parsers that also take
+# a dash-boundary at the very start of a body (Go's mime/multipart) would split there and find a second `model`.
+DASH_BOUNDARY_PAYLOAD = (
+    b'--zz\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-small\r\n'
+    b'--zz\r\nContent-Disposition: form-data; name="carrier"\r\n\r\n'
+    b'--zz\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-large-FORBIDDEN\r\n'
+    b'--zz\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n'
+    b"--zz--\r\n"
+)
+CARRIED = b'--zz\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-large-FORBIDDEN'
+
+
+def _split_leniently(raw: bytes, boundary: bytes) -> list[tuple[str, bytes]]:
+    """The most lenient reading a parser could make: a part starts at every "--<boundary>", CRLF in front or not."""
+    parts = []
+    for chunk in raw.split(b"--" + boundary)[1:]:
+        if chunk.startswith(b"--"):
+            break
+        head, _, value = chunk[2:].partition(b"\r\n\r\n")
+        parts.append((head.split(b'name="')[1].split(b'"')[0].decode(), value[:-2]))
+    return parts
+
+
+async def test_a_dash_boundary_inside_a_part_reaches_the_server_as_that_parts_content():
+    upload = await _spool(DASH_BOUNDARY_PAYLOAD, "multipart/form-data; boundary=zz")
+    assert [p.name for p in upload.parts] == ["model", "carrier", "file"] and upload.fields["carrier"].encode() == CARRIED
+    sent, sent_type, _ = await _bytes(upload, {"model": "Systran/faster-whisper-small"})
+    upload.close()
+    ours = _boundary_of(sent_type)
+    assert b"--zz\r\n" in sent and sent.count(b"--zz") == 1  # the client's boundary is only the carried text now
+    # However a parser finds delimiters, it finds exactly ours: one part with the carried text, one model field.
+    assert _split_leniently(sent, ours) == [("model", b"Systran/faster-whisper-small"), ("carrier", CARRIED), ("file", b"RIFF")]
+    assert [value for name, value in starlette_form(sent_type, sent) if name == "model"] == ["Systran/faster-whisper-small"]
+    assert parse_multipart(sent_type, sent)["fields"] == {"model": "Systran/faster-whisper-small", "carrier": CARRIED.decode()}
+
+
+async def test_the_boundary_check_runs_off_the_event_loop(monkeypatch):
+    threads: list[int] = []
+    original = multipart.EncodedBody._carries
+
+    def spy(self, needle):
+        threads.append(threading.get_ident())
+        return original(self, needle)
+
+    monkeypatch.setattr(multipart.EncodedBody, "_carries", spy)
+    body, content_type = _form({"model": "m"}, {"file": ("a.wav", AUDIO, "audio/wav")})
+    upload = await _spool(body, content_type)
+    await upload.encode().verify()
+    upload.close()
+    assert len(threads) == 1 and threads[0] != threading.get_ident()
 
 
 def _one_part(part_headers: bytes, value: bytes = b"v") -> bytes:
@@ -241,7 +341,7 @@ async def test_encode_rebuilds_every_parts_headers_from_what_was_parsed():
         b'--zz\r\nContent-Disposition: form-data; name="file"; filename="a\\"b\\\\c.wav"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n'
         b'--zz\r\nContent-Disposition: form-data; name="prompt"\r\n\r\nHej\r\n'
         b"--zz--\r\n"
-    ) and length == len(sent)
+    ).replace(b"--zz", b"--" + _boundary_of(sent_type)) and length == len(sent)
     parsed = parse_multipart(sent_type, sent)
     assert parsed["fields"] == {"model": "large-v3", "language": "sv", "prompt": "Hej"} and parsed["files"]["file"]["filename"] == 'a"b\\c.wav'
 

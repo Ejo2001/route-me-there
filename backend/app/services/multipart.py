@@ -6,6 +6,11 @@ text fields are read (`model`, `language`, ...), in a worker thread. `MultipartU
 attempt, part by part from the spool, with some text fields replaced, dropped or added: file contents go upstream
 exactly as the client sent them, and every attempt (fallback, next group member) gets a fresh body.
 
+The client's boundary is never reused: every encoded body gets a random boundary of RMT's own (`new_boundary`), and
+`EncodedBody.verify` checks, before the request is built, that no part contains it (another one is drawn if one does;
+400 after `BOUNDARY_TRIES`). Whatever a part carries, a "--<client boundary>" included, is then plain data to the
+server, whatever its parser accepts as a delimiter.
+
 A part's headers are never forwarded as received: `encode` writes a Content-Disposition built from the name and
 filename RMT parsed, plus the part's Content-Type, so the server reads every part exactly as RMT did (the model ACL and
 the rules decide on what RMT read). Headers another parser could read differently are refused with 400 before
@@ -18,7 +23,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+import secrets
 import tempfile
+import threading
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from typing import IO, Any
@@ -29,7 +36,7 @@ MAX_PARTS = 64
 MAX_HEADER_BYTES = 16 * 1024  # one part's header block
 MAX_FIELD_BYTES = 64 * 1024  # one text field's value (a prompt, a language, ...)
 _BOUNDARY = re.compile(r"^[0-9A-Za-z'()+_,\-./:=? ]{1,70}$")  # RFC 2046 bchars
-_PLAIN_BOUNDARY = re.compile(r"^[0-9A-Za-z_.\-]+$")
+BOUNDARY_TRIES = 3  # fresh boundaries drawn for one body before giving up (a collision is a 1 in 2^128 event)
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")  # control characters but HT: a bare CR / LF above all
 
 
@@ -103,34 +110,78 @@ class Part:
         return self.end - self.start
 
 
+def new_boundary() -> str:
+    """A boundary of RMT's own for one encoded body: random, so no client can have put it in a part."""
+    return "rmt-" + secrets.token_hex(16)
+
+
 @dataclass
 class EncodedBody:
-    """One attempt's multipart body: exact length, read from the spool as it is sent."""
+    """One attempt's multipart body under a boundary of RMT's own: exact length, read from the spool as it is sent.
+    `verify` must run before the request is built (it may change the boundary, hence the Content-Type)."""
 
-    content_type: str
-    length: int
-    segments: list[bytes | tuple[int, int]]
+    parts: list[tuple[bytes, bytes | tuple[int, int]]]  # each part's header block (blank line included) and its body
     upload: "MultipartUpload" = field(repr=False)
+    boundary: str = field(default_factory=lambda: new_boundary())
+    verified: bool = False
+
+    @property
+    def content_type(self) -> str:
+        return f"multipart/form-data; boundary={self.boundary}"
+
+    @property
+    def length(self) -> int:
+        delimiter = len(self.boundary) + 4  # "--" boundary CRLF
+        return sum(delimiter + len(head) + _size(body) + 2 for head, body in self.parts) + len(self.boundary) + 6
+
+    async def verify(self) -> None:
+        """Keep the boundary only if no part contains it, else draw another; 400 after BOUNDARY_TRIES. The spool is
+        read in a worker thread (a large upload is on disk). A boundary cannot straddle a header block and a body, nor
+        a body and the CRLF after it: it has no CR or LF."""
+        for attempt in range(BOUNDARY_TRIES):
+            if attempt:
+                self.boundary = new_boundary()
+            if not await asyncio.to_thread(self._carries, self.boundary.encode("ascii")):
+                self.verified = True
+                return
+        raise UploadError(400, "RMT could not find a multipart boundary that none of the upload's parts contains.")
+
+    def _carries(self, needle: bytes) -> bool:
+        for head, body in self.parts:
+            if needle in head or (needle in body if isinstance(body, bytes) else self.upload.contains(needle, *body)):
+                return True
+        return False
 
     async def stream(self) -> AsyncIterator[bytes]:
-        for segment in self.segments:
-            if isinstance(segment, bytes):
-                yield segment
-                continue
-            position, end = segment
-            while position < end:
-                chunk = self.upload.read_at(position, min(READ_CHUNK, end - position))
-                if not chunk:
-                    raise UploadError(500, "the spooled upload ended early", "upload_failed")
-                position += len(chunk)
-                yield chunk
+        if not self.verified:
+            raise UploadError(500, "the multipart body was sent before its boundary was verified", "upload_failed")
+        delimiter = b"--" + self.boundary.encode("ascii")
+        for head, body in self.parts:
+            yield delimiter + b"\r\n" + head
+            if isinstance(body, bytes):
+                yield body
+            else:
+                position, end = body
+                while position < end:
+                    chunk = self.upload.read_at(position, min(READ_CHUNK, end - position))
+                    if not chunk:
+                        raise UploadError(500, "the spooled upload ended early", "upload_failed")
+                    position += len(chunk)
+                    yield chunk
+            yield b"\r\n"
+        yield delimiter + b"--\r\n"
+
+
+def _size(body: bytes | tuple[int, int]) -> int:
+    return len(body) if isinstance(body, bytes) else body[1] - body[0]
 
 
 class MultipartUpload:
     def __init__(self, spool: IO[bytes], size: int, boundary: str, parts: list[Part], fields: dict[str, str]):
         self._spool = spool
+        self._lock = threading.Lock()  # one seek + read at a time: bodies streaming on the loop, `verify` in a thread
         self.size = size
-        self.boundary = boundary
+        self.boundary = boundary  # the client's: only for reading the upload, never sent
         self.parts = parts
         self.fields = fields  # text fields (no filename): the first value of each name
 
@@ -145,47 +196,51 @@ class MultipartUpload:
         return bool(getattr(self._spool, "_rolled", False))
 
     def read_at(self, position: int, size: int) -> bytes:
-        # seek + read with no await in between: concurrent bodies of the same upload never disturb each other.
-        self._spool.seek(position)
-        return self._spool.read(size)
+        with self._lock:  # concurrent bodies of the same upload, and `verify`'s scan, never move each other's position
+            self._spool.seek(position)
+            return self._spool.read(size)
+
+    def contains(self, needle: bytes, start: int, end: int) -> bool:
+        """Whether `needle` occurs in the spool between `start` and `end` (read in READ_CHUNK windows)."""
+        overlap = len(needle) - 1
+        position = start
+        while end - position >= len(needle):
+            window = self.read_at(position, min(READ_CHUNK, end - position))
+            if needle in window:
+                return True
+            if len(window) < len(needle):
+                return False
+            position += len(window) - overlap
+        return False
 
     def encode(self, fields: Mapping[str, str | None] | None = None) -> EncodedBody:
-        """The upload as sent upstream. `fields`: a text field to set (its first part gets the value, repeats are
-        dropped, a missing one is appended) or to drop (None). Every other part's content, files above all, is
-        re-emitted as is, under headers rebuilt from what was parsed (`_part_headers`)."""
+        """The upload as sent upstream, under a fresh boundary of RMT's own (`EncodedBody.verify` before sending).
+        `fields`: a text field to set (its first part gets the value, repeats are dropped, a missing one is appended)
+        or to drop (None). Every other part's content, files above all, is re-emitted as is, under headers rebuilt
+        from what was parsed (`_part_headers`)."""
         fields = dict(fields or {})
-        delimiter = b"--" + self.boundary.encode("ascii")
-        for name, value in fields.items():
-            if value is not None and delimiter in value.encode("utf-8"):
-                raise UploadError(400, f"The value RMT sends for the form field '{name}' contains the multipart boundary: use another boundary.")
-        segments: list[bytes | tuple[int, int]] = []
+        parts: list[tuple[bytes, bytes | tuple[int, int]]] = []
         written: set[str] = set()
         for part in self.parts:
-            head = delimiter + b"\r\n" + _part_headers(part.name, part.filename, part.content_type) + b"\r\n\r\n"
+            head = _part_headers(part.name, part.filename, part.content_type) + b"\r\n\r\n"
             if part.name in fields:
                 value = fields[part.name]
                 if value is None or part.name in written:
                     continue
                 written.add(part.name)
-                segments.append(head + value.encode("utf-8") + b"\r\n")
+                parts.append((head, value.encode("utf-8")))
                 continue
-            segments.extend([head, (part.start, part.end), b"\r\n"])
+            parts.append((head, (part.start, part.end)))
         for name, value in fields.items():
             if value is None or name in written or any(p.name == name for p in self.parts):
                 continue
-            segments.append(delimiter + b"\r\n" + _part_headers(name) + b"\r\n\r\n" + value.encode("utf-8") + b"\r\n")
-        segments.append(delimiter + b"--\r\n")
-        length = sum(len(s) if isinstance(s, bytes) else s[1] - s[0] for s in segments)
-        return EncodedBody(f"multipart/form-data; boundary={self.content_type_boundary}", length, segments, self)
-
-    @property
-    def content_type_boundary(self) -> str:
-        """The boundary as a Content-Type parameter: bare when it is a plain token (what clients send), else quoted."""
-        return self.boundary if _PLAIN_BOUNDARY.match(self.boundary) else f'"{self.boundary}"'
+            parts.append((_part_headers(name) + b"\r\n\r\n", value.encode("utf-8")))
+        return EncodedBody(parts, self)
 
     def close(self) -> None:
         try:
-            self._spool.close()
+            with self._lock:
+                self._spool.close()
         except Exception:  # pragma: no cover - best effort
             pass
 

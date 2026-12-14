@@ -101,6 +101,8 @@ async def _start(
         patch = {k: v for k, v in overrides.extra_body.items() if k not in PROTECTED_BODY_KEYS}
         if patch:
             body = merge_patch(body, patch)  # after the adapter's mapping: the server's own field names
+    if call.multipart is not None:
+        await call.multipart.verify()  # settles the boundary (and so the Content-Type) before the headers are built
     request = client.build_request(
         call.method, join_url(base_url_of(backend), call.path), json=body,
         content=call.multipart.stream() if call.multipart is not None else None,

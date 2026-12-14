@@ -319,8 +319,8 @@ class RouterEngine:
             await self._publish(self._event(ctx, "REQUEST_FAILED", model=ctx.model, status_code=exc.status_code, message=exc.message))
             raise
         except UploadError as exc:
-            # The upload cannot be sent as this attempt needs it (a field value carrying the boundary, ...): the
-            # client's error, finished like a routing error instead of escaping as a 500.
+            # The upload cannot be sent as this attempt needs it (no boundary of RMT's own that its parts leave free,
+            # ...): the client's error, finished like a routing error instead of escaping as a 500.
             error = RoutingError(exc.status_code, exc.message, exc.code, "invalid_request_error" if exc.status_code < 500 else "server_error")
             await self._record(ctx, None, error.status_code, None, None)
             await self._publish(self._event(ctx, "REQUEST_FAILED", model=ctx.model, status_code=error.status_code, message=error.message))

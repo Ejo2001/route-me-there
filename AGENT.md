@@ -232,12 +232,15 @@ only by incapable servers → the 400). With NULL capabilities every filter is a
 declared Content-Length first; JSON media bodies: `read_capped` at `Settings.max_json_body_kb` (`MAX_JSON_BODY_KB`, 1024,
 `413 body_too_large`), any parse error incl. `RecursionError` → `400 invalid_json`), finds the parts by boundary in `asyncio.to_thread` (≤ 64 parts, 16 KB headers, 64 KB text fields), and
 `MultipartUpload.encode(fields)` re-emits it per attempt (replace / drop / add text fields, file contents byte for
-byte, positional reads, exact Content-Length; the boundary is quoted only when it is not a plain token). Part headers
+byte, positional reads, exact Content-Length). Each encoded body has its own boundary, `"rmt-"` + 32 random hex
+(`multipart.new_boundary`), never the client's: `EncodedBody.verify` (called by `media_transport._start` before the
+request is built, spool scan in `asyncio.to_thread`, `MultipartUpload._lock` around every seek + read) redraws it
+if any part (header, value, file) contains it, `400` after `BOUNDARY_TRIES` (3), and `stream()` refuses an unverified
+body; a client's "--boundary" inside a part is plain data to every parser. Part headers
 are never forwarded: `_part_headers` rebuilds each from the parsed name / filename plus the part's Content-Type, and
 `_refuse_ambiguous` 400s what parsers read differently (repeated Content-Disposition header or parameter, `name*=` /
 `filename*=`, control characters), as does a second `model` field (`tests.fakes.starlette_form` reads an upload by
-python-multipart's last-wins rules); an `UploadError` while routing (`encode` refusing a value that carries the
-boundary) is finished in `handle` like a `RoutingError` (400, `REQUEST_FAILED`, log row); `route_media` closes
+python-multipart's last-wins rules); an `UploadError` while routing (`verify` finding no free boundary) is finished in `handle` like a `RoutingError` (400, `REQUEST_FAILED`, log row); `route_media` closes
 the spool once routing ends. `_attempt` sends media to `media_transport.start_media_upstream` (chat still calls
 `start_upstream`, untouched): the provider's `MediaAdapter` (`media_adapters.MEDIA_ADAPTERS`, default OpenAI
 passthrough with `model` rewritten) builds an `UpstreamCall`; extra body is merged after the mapping minus
