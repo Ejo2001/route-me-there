@@ -219,24 +219,28 @@ async def spool_upload(request: Any, max_bytes: int) -> MultipartUpload:
 
 
 async def read_capped(request: Any, max_bytes: int) -> bytes:
-    """A small (JSON) body, refused with 413 above `max_bytes` while it is read."""
-    _check_declared_length(request, max_bytes)
+    """A small JSON body (MAX_JSON_BODY_KB), refused with 413 above `max_bytes` while it is read."""
+    _check_declared_length(request, max_bytes, _json_too_large)
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
         if len(body) > max_bytes:
-            raise _too_large(max_bytes)
+            raise _json_too_large(max_bytes)
     return bytes(body)
 
 
-def _check_declared_length(request: Any, max_bytes: int) -> None:
+def _check_declared_length(request: Any, max_bytes: int, too_large=None) -> None:
     declared = request.headers.get("content-length")
     if declared is not None and declared.strip().isdigit() and int(declared) > max_bytes:
-        raise _too_large(max_bytes)
+        raise (too_large or _too_large)(max_bytes)
 
 
 def _too_large(max_bytes: int) -> UploadError:
     return UploadError(413, f"The upload is larger than the {max_bytes // (1024 * 1024)} MB this gateway accepts (MAX_UPLOAD_MB).", "upload_too_large")
+
+
+def _json_too_large(max_bytes: int) -> UploadError:
+    return UploadError(413, f"The JSON body is larger than the {max_bytes // 1024} KB this gateway accepts (MAX_JSON_BODY_KB).", "body_too_large")
 
 
 # ---------------------------------------------------------------------------

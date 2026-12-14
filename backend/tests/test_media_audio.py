@@ -478,3 +478,50 @@ async def test_a_smuggled_second_model_never_reaches_the_server(client, make_bac
     form = starlette_form(sent["headers"]["content-type"], sent["raw"])
     assert [value for name, value in form if name == "model"] == ["Systran/faster-whisper-small"]
     assert [name for name, _ in form] == ["model", "x", "file"] and b"whisper-large-FORBIDDEN" in sent["raw"]
+
+
+# ------------------------------------------------------------------ JSON media bodies
+JSON_ENDPOINTS = ["/v1/audio/speech", "/v1/images/generations", "/v1/videos"]
+
+
+@pytest.mark.parametrize("path", JSON_ENDPOINTS)
+async def test_json_media_bodies_have_their_own_small_cap(app, client, make_backend, make_api_key, fake_transport, auth_header, path):
+    """A JSON body is parsed in memory, so it gets MAX_JSON_BODY_KB (1024 by default), never the upload cap."""
+    srv, fake = await _media(make_backend, fake_transport, "kokoro", capabilities=["stt", "tts", "image", "video"])
+    key = await make_api_key()
+    assert app.state.settings.max_json_body_bytes == 1024 * 1024 < app.state.settings.max_upload_bytes
+    body = json.dumps({"model": "tts-1", "input": "x" * (1024 * 1024), "prompt": "a lake"}).encode()
+    async def chunked():
+        for i in range(0, len(body), 65536):
+            yield body[i : i + 65536]
+
+    for content in (body, chunked()):  # a declared length, then an undeclared stream
+        resp = await client.post(path, content=content, headers={**auth_header(key["raw_key"]), "Content-Type": "application/json"})
+        assert resp.status_code == 413, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "body_too_large" and "1024 KB" in error["message"] and "MAX_JSON_BODY_KB" in error["message"]
+    assert fake.requests == []
+    # Uploads keep MAX_UPLOAD_MB: a 2 MiB file goes through.
+    resp = await client.post("/v1/audio/transcriptions", data={"model": "whisper-1"}, files={"file": ("big.wav", b"R" * (2 * 1024 * 1024), "audio/wav")}, headers=auth_header(key["raw_key"]))
+    assert resp.status_code == 200, resp.text
+
+
+def test_max_json_body_kb_is_a_setting(settings, monkeypatch):
+    from app.core.config import Settings
+
+    monkeypatch.setenv("MAX_JSON_BODY_KB", "4")
+    assert Settings().max_json_body_bytes == 4096 and Settings().max_upload_bytes == 25 * 1024 * 1024
+
+
+@pytest.mark.parametrize("path", JSON_ENDPOINTS)
+@pytest.mark.parametrize(
+    "body",
+    [b"[" * 100_000, b'{"model": "tts-1", "input": ' + b"[" * 60_000 + b"]" * 60_000 + b"}", b"\xff\xfe{", b"1" * 5000, b'{"model": "tts-1",'],
+    ids=["deeply-nested", "nested-field", "bad-encoding", "huge-integer", "truncated"],
+)
+async def test_unparsable_json_bodies_are_a_400_never_a_500(client, make_backend, make_api_key, fake_transport, auth_header, path, body):
+    srv, fake = await _media(make_backend, fake_transport, "kokoro", capabilities=["stt", "tts", "image", "video"])
+    key = await make_api_key()
+    resp = await client.post(path, content=body, headers={**auth_header(key["raw_key"]), "Content-Type": "application/json"})
+    assert resp.status_code == 400 and resp.json()["error"]["code"] == "invalid_json", resp.text
+    assert fake.requests == []

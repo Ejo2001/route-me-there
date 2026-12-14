@@ -4,8 +4,9 @@
 They share everything with chat: `authenticate_api_key` (keys, expiry, max uses, rpm / rpd and the user's quotas),
 the model ACL, `RouterEngine.handle` (rules, fallbacks, groups, WoL, the gateway queue, capabilities) and the client
 disconnect handling. Uploads are spooled (`services/multipart.py`, at most MAX_UPLOAD_MB) and re-sent from the
-spool; answers stream through with the upstream Content-Type. Media requests count as requests (rpm / rpd) but carry
-no tokens, so token quotas never limit them, and nothing of their content is ever logged.
+spool; JSON bodies are read whole, at most MAX_JSON_BODY_KB. Answers stream through with the upstream Content-Type.
+Media requests count as requests (rpm / rpd) but carry no tokens, so token quotas never limit them, and nothing of
+their content is ever logged.
 """
 from __future__ import annotations
 
@@ -43,10 +44,10 @@ def _invalid(message: str, code: str = "invalid_request", status: int = 400) -> 
 
 
 async def _json_body(request: Request) -> dict[str, Any]:
-    raw = await read_capped(request, request.app.state.settings.max_upload_bytes)
+    raw = await read_capped(request, request.app.state.settings.max_json_body_bytes)
     try:
         payload = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):  # malformed, not UTF-8 / 16 / 32, an oversized integer, or nested too deep
         raise _invalid("Request body must be valid JSON.", "invalid_json") from None
     if not isinstance(payload, dict):
         raise _invalid("Request body must be a JSON object.", "invalid_json")

@@ -119,5 +119,6 @@ on the LAN (or a smart plug / IPMI endpoint) that performs the actual wake.
 | `HEALTH_CHECK_INTERVAL_SECONDS` | `15` | Backend polling interval |
 | `UPSTREAM_READ_TIMEOUT` | `300` | Seconds to wait for the first token from slow local LLMs |
 | `MAX_UPLOAD_MB` | `25` | Largest media upload (audio, image, video reference) in MB; `413` above it. The k8s ingresses allow 32 MB bodies |
+| `MAX_JSON_BODY_KB` | `1024` | Largest JSON media body (speech, image generation, video job) in KB; `413` above it. Parsed in memory, so it is capped separately from uploads |
 | `STATUS_SUMMARY_PUBLIC` | `false` | Allow unauthenticated Zabbix polling of `/api/v1/status/summary` |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1` (`*` in the k8s ConfigMap) | Reverse proxies (IPs / CIDRs) whose `X-Forwarded-For` is believed; every other peer is identified by its socket address, so clients cannot forge their IP to dodge the login / kiosk rate limits |

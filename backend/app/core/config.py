@@ -78,8 +78,11 @@ class Settings(BaseSettings):
     upstream_write_timeout: float = Field(default=30.0, alias="UPSTREAM_WRITE_TIMEOUT")
     upstream_pool_timeout: float = Field(default=10.0, alias="UPSTREAM_POOL_TIMEOUT")
 
-    # Media endpoints: the largest upload (audio file, image, video reference) or JSON body accepted, in MB (413 above).
+    # Media endpoints: the largest upload (audio file, image, video reference) accepted, in MB (413 above).
     max_upload_mb: int = Field(default=25, ge=1, le=4096, alias="MAX_UPLOAD_MB")
+    # Media endpoints: the largest JSON body (speech, image generation, video job) accepted, in KB (413 above). It is
+    # parsed in memory, so it has its own small cap.
+    max_json_body_kb: int = Field(default=1024, ge=1, le=65536, alias="MAX_JSON_BODY_KB")
 
     # Database URL chosen in the first-run wizard and persisted (encrypted) to {data_dir}/db_config.json.
     # Only consulted when DATABASE_URL is not forced through the environment.
@@ -130,6 +133,10 @@ class Settings(BaseSettings):
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024
+
+    @property
+    def max_json_body_bytes(self) -> int:
+        return self.max_json_body_kb * 1024
 
     @property
     def data_dir(self) -> Path:

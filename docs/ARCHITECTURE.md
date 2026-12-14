@@ -463,8 +463,10 @@ switch measures time to the first byte of the answer.
   `Content-Disposition` made from the name and filename RMT parsed, plus its own `Content-Type`, so the server reads
   the same fields RMT checked the model ACL and routed on. Headers that parsers read differently (a repeated
   `Content-Disposition` header or parameter, an RFC 2231 `name*=` / `filename*=`, a control character) and a second
-  `model` field are a `400 invalid_upload` before anything is routed. The spool is closed when routing ends. JSON media bodies are capped the
-  same way.
+  `model` field are a `400 invalid_upload` before anything is routed. The spool is closed when routing ends.
+- JSON media bodies (speech, image generation, a JSON video job) are parsed in memory, so they have their own cap,
+  `MAX_JSON_BODY_KB` (default 1024), checked like the upload cap (`413 body_too_large`). A body that does not parse,
+  nested too deep included, is a `400 invalid_json`.
 - The answer streams back with the upstream status and `Content-Type`; nothing is buffered, parsed or rewritten (no
   model emulation for media). `X-RMT-*` headers are sent as for chat. Video job objects are the exception: they are
   read whole so RMT can hand out its own job id.
@@ -1501,7 +1503,7 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `HEALTH_CHECK_INTERVAL_SECONDS`, `HEALTH_PROBE_TIMEOUT_SECONDS`, `HEALTH_DEGRADED_LATENCY_MS` | `15`, `5`, `2000` | [1.8](#18-health-checks-model-discovery-and-wake-on-lan) |
 | `WOL_POLL_INTERVAL_SECONDS` | `2` | [1.8](#18-health-checks-model-discovery-and-wake-on-lan) |
 | `UPSTREAM_CONNECT_TIMEOUT`, `UPSTREAM_READ_TIMEOUT`, `UPSTREAM_WRITE_TIMEOUT`, `UPSTREAM_POOL_TIMEOUT` | `10`, `300`, `30`, `10` | [1.7](#17-upstream-transport) |
-| `MAX_UPLOAD_MB` | `25` | [1.12](#112-media-endpoints-speech-images-and-video-jobs) |
+| `MAX_UPLOAD_MB`, `MAX_JSON_BODY_KB` | `25`, `1024` | [1.12](#112-media-endpoints-speech-images-and-video-jobs) |
 | `CORS_ORIGINS` | none | [1.3](#13-the-asgi-stack) |
 | `FRONTEND_DIST` | auto (`/app/static` or `frontend/dist`) | [1.9](#19-frontend-architecture) |
 

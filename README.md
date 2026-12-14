@@ -314,7 +314,7 @@ print(reply.choices[0].message.content)
 
 No configuration file is required. [`.env.example`](.env.example) lists every environment variable with its default:
 data directory, `DATABASE_URL`, `REDIS_URL`, `RMT_SECRET_KEY`, admin bootstrap, ports, TLS, trusted reverse proxies
-(`FORWARDED_ALLOW_IPS`), health-check intervals, upstream timeouts and the media upload cap (`MAX_UPLOAD_MB`, 25).
+(`FORWARDED_ALLOW_IPS`), health-check intervals, upstream timeouts and the media caps (`MAX_UPLOAD_MB`, 25; `MAX_JSON_BODY_KB`, 1024).
 
 ### 🔌 Ports
 
@@ -469,7 +469,8 @@ on the same rules, keys, quotas, queue and topology, the **media** endpoints:
 - **Routing.** Primary / fallback, groups and load balancers work as for chat. A race rule *balances* media requests
   (one upload, one rendering) instead of racing them. The timeout switch measures time to the first byte. Wake-on-LAN
   and the gateway queue apply unchanged.
-- **Uploads** stream to a temporary file and are refused above `MAX_UPLOAD_MB` (25 MB). Each part is re-sent under
+- **Uploads** stream to a temporary file and are refused above `MAX_UPLOAD_MB` (25 MB); JSON media bodies above
+  `MAX_JSON_BODY_KB` (1024 KB). Each part is re-sent under
   headers RMT rebuilds from what it parsed, and ambiguous part headers are refused, so a server always reads the
   `model` the key was checked against. Answers stream back untouched with the server's content type.
 - **Quotas and privacy.** Media requests count toward requests-per-minute / per-day quotas but carry no tokens, so
