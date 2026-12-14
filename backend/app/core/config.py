@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     upstream_write_timeout: float = Field(default=30.0, alias="UPSTREAM_WRITE_TIMEOUT")
     upstream_pool_timeout: float = Field(default=10.0, alias="UPSTREAM_POOL_TIMEOUT")
 
+    # Media endpoints: the largest upload (audio file, image, video reference) or JSON body accepted, in MB (413 above).
+    max_upload_mb: int = Field(default=25, ge=1, le=4096, alias="MAX_UPLOAD_MB")
+
     # Database URL chosen in the first-run wizard and persisted (encrypted) to {data_dir}/db_config.json.
     # Only consulted when DATABASE_URL is not forced through the environment.
     _persisted_database_url: str | None = PrivateAttr(default=None)
@@ -124,6 +127,10 @@ class Settings(BaseSettings):
         return value
 
     # Derived values -----------------------------------------------------
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.max_upload_mb * 1024 * 1024
+
     @property
     def data_dir(self) -> Path:
         return self.rmt_data_dir

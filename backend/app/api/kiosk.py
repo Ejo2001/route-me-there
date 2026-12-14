@@ -31,6 +31,7 @@ from app.api.ws import Heartbeat, hardware_event, hardware_sample, in_flight_ids
 from app.core.security import create_kiosk_token, decode_kiosk_token, verify_password_async
 from app.db.models import ApiKey, BackendServer, GatewaySettings, ModelRoute, User
 from app.services.avatars import avatar_url
+from app.services.endpoints import is_media
 from app.services.event_bus import make_event
 
 log = logging.getLogger("rmt.kiosk")
@@ -187,6 +188,9 @@ class KioskPrivacy:
             # Advanced Settings applied to a leg (names, a header count): hidden together with the models.
             out.pop("applied_params", None)
             out.pop("applied_headers", None)
+            # So is what a media leg carries (speech, a transcription, an image): its endpoint names it.
+            if is_media(str(out.get("endpoint", ""))):
+                out.pop("endpoint", None)
         return out
 
 

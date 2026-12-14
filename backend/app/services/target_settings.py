@@ -9,8 +9,10 @@ migration 0016) in a versioned shape, header values encrypted with the applicati
      "headers": [{"name", "value_encrypted"}]}
 
 `resolve` applies them for one upstream attempt only, to a copy of the client's payload, so a fallback, race or
-balancer attempt to another target never sees them. Chat and completions only: embeddings pass untouched. The thinking
-level is mapped per provider by `proxy_stream` / `translators`; nothing is ever written into the messages.
+balancer attempt to another target never sees them. Parameters and thinking apply to chat and completions only. Media
+requests (speech, transcription, images, video) get the custom headers and, when their body is JSON, the extra body;
+embeddings pass untouched. The thinking level is mapped per provider by `proxy_stream` / `translators`; nothing is
+ever written into the messages.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.core.security import SecretBox
+from app.services.endpoints import MEDIA_ENDPOINTS
 from app.services.proxy_stream import HOP_BY_HOP, UpstreamOverrides
 
 log = logging.getLogger("rmt.settings")
@@ -270,15 +273,18 @@ class Tuned:
         return fields
 
 
-def resolve(endpoint: str, payload: dict[str, Any], stored: Any, provider: str, box: SecretBox) -> Tuned | None:
+def resolve(endpoint: str, payload: dict[str, Any], stored: Any, provider: str, box: SecretBox, multipart: bool = False) -> Tuned | None:
     """Apply a target's stored settings to a deep copy of `payload` for one attempt to a `provider` server. None (the
-    request goes exactly as the client sent it) without settings, for an unknown settings version and for every
-    endpoint but chat and completions. The client's payload is never changed."""
-    if not isinstance(stored, dict) or not stored or endpoint not in ENDPOINTS:
+    request goes exactly as the client sent it) without settings, for an unknown settings version and for embeddings.
+    Media endpoints get only the custom headers and, unless the body is a `multipart` upload, the extra body. The
+    client's payload is never changed."""
+    if not isinstance(stored, dict) or not stored or (endpoint not in ENDPOINTS and endpoint not in MEDIA_ENDPOINTS):
         return None
     if stored.get("v") != SETTINGS_VERSION:
         log.warning("advanced settings of version %r are not understood by this RMT; the target gets the request unchanged", stored.get("v"))
         return None
+    if endpoint in MEDIA_ENDPOINTS:
+        return _resolve_media(payload, stored, provider, box, multipart)
     body = copy.deepcopy(payload)
     applied: list[str] = []
     skipped = UNSUPPORTED_PARAMS.get(provider, frozenset())
@@ -307,11 +313,30 @@ def resolve(endpoint: str, payload: dict[str, Any], stored: Any, provider: str, 
             level = thinking["level"]
             applied.append("thinking")
 
-    extra = stored.get("extra_body")
-    extra_body = extra if isinstance(extra, dict) and extra and extra_body_problem(extra) is None else None
+    extra_body = _extra_body(stored)
     if extra_body:
         applied.append("extra_body")
+    headers = _custom_headers(stored, provider, box)
+    return Tuned(body, UpstreamOverrides(thinking=level, extra_body=extra_body, headers=headers), tuple(applied), len(headers))
 
+
+def _resolve_media(payload: dict[str, Any], stored: dict[str, Any], provider: str, box: SecretBox, multipart: bool) -> Tuned:
+    """A media request: custom headers always, the extra body only for a JSON body (an upload's fields are the
+    client's); parameters and thinking never."""
+    extra_body = None if multipart else _extra_body(stored)
+    headers = _custom_headers(stored, provider, box)
+    return Tuned(
+        copy.deepcopy(payload), UpstreamOverrides(extra_body=extra_body, headers=headers), ("extra_body",) if extra_body else (), len(headers),
+    )
+
+
+def _extra_body(stored: dict[str, Any]) -> dict[str, Any] | None:
+    extra = stored.get("extra_body")
+    return extra if isinstance(extra, dict) and extra and extra_body_problem(extra) is None else None
+
+
+def _custom_headers(stored: dict[str, Any], provider: str, box: SecretBox) -> dict[str, str]:
+    """The target's custom headers, decrypted; invalid ones are left out (logged without name or value)."""
     headers: dict[str, str] = {}
     for index, header in enumerate(stored.get("headers") or [], start=1):
         # Log lines name neither the header nor its value.
@@ -331,7 +356,7 @@ def resolve(endpoint: str, payload: dict[str, Any], stored: Any, provider: str, 
         for existing in [k for k in headers if k.lower() == name.lower()]:
             del headers[existing]
         headers[name] = value
-    return Tuned(body, UpstreamOverrides(thinking=level, extra_body=extra_body, headers=headers), tuple(applied), len(headers))
+    return headers
 
 
 def _set_max_tokens(body: dict[str, Any], value: int, provider: str, endpoint: str, override: bool) -> bool:

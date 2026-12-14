@@ -12,7 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import observability, v1_proxy, ws
+from app.api import observability, v1_media, v1_proxy, ws
 from app.api.v1_proxy import ApiKeyRateLimiter, ApiKeyRejected
 from app.core.config import Settings
 from app.services.event_bus import create_event_bus
@@ -105,6 +105,7 @@ async def stop_services(app: FastAPI) -> None:
 
 def include_routers(app: FastAPI) -> None:
     app.include_router(v1_proxy.router)
+    app.include_router(v1_media.router)
     app.include_router(observability.router)
     app.include_router(ws.router)
 

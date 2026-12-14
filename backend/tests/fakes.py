@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from email import policy
+from email.parser import BytesParser
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -69,6 +71,28 @@ def ollama_ndjson(text_parts: tuple[str, ...] = ("Hel", "lo")) -> list[bytes]:
     return out
 
 
+AUDIO_CHUNKS = [b"ID3\x04\x00", b"\xff\xfb" * 512, b"\x00\x01" * 512, b"TAIL"]
+
+
+def parse_multipart(content_type: str, raw: bytes) -> dict[str, Any]:
+    """A multipart/form-data body as the stdlib's email parser reads it (independent of RMT's own parser): text
+    fields (first value of each name), files (name -> filename, content type, bytes) and the order of the parts."""
+    message = BytesParser(policy=policy.HTTP).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + raw)
+    fields: dict[str, str] = {}
+    files: dict[str, dict[str, Any]] = {}
+    names: list[str] = []
+    for part in message.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        names.append(name)
+        data = part.get_payload(decode=True) or b""
+        filename = part.get_filename()
+        if filename is None:
+            fields.setdefault(name, data.decode("utf-8"))
+        else:
+            files[name] = {"filename": filename, "content_type": part.get_content_type(), "data": data}
+    return {"fields": fields, "files": files, "names": names}
+
+
 @dataclass
 class FakeBackend:
     host: str
@@ -87,6 +111,9 @@ class FakeBackend:
     error_body: dict[str, Any] | None = None
     strict_fields: bool = False  # answer 400 to a body carrying `stream_options`, like a strict old server
     ignore_stream: bool = False  # answer a streamed request with one JSON completion, like servers that ignore `stream`
+    # kind="media": the models / voices it lists and the paths it does not have (404), e.g. an older build
+    media_models: list[str] = field(default_factory=lambda: ["whisper-1", "tts-1"])
+    missing_paths: set[str] = field(default_factory=set)
 
     requests: list[dict[str, Any]] = field(default_factory=list)
     health_probes: int = 0
@@ -162,6 +189,8 @@ class FakeTransport(httpx.AsyncBaseTransport):
         if fb is None or fb.fail_connect:
             raise httpx.ConnectError("connection refused", request=request)
         path = request.url.path
+        if fb.kind == "media":
+            return await self._handle_media(fb, request, path)
         if request.method == "GET":
             if fb.health_delay:
                 await asyncio.sleep(fb.health_delay)
@@ -262,6 +291,48 @@ class FakeTransport(httpx.AsyncBaseTransport):
                 return httpx.Response(200, json={"model": payload.get("model"), "response": f"ollama generate from {fb.host}", "done": True, "done_reason": "stop", "prompt_eval_count": 4, "eval_count": 3}, request=request)
             return httpx.Response(200, json={"model": payload.get("model"), "message": {"role": "assistant", "content": f"ollama says hi from {fb.host}"}, "done": True, "done_reason": "stop", "prompt_eval_count": 5, "eval_count": 2}, request=request)
         return httpx.Response(500, json={"error": f"unknown fake kind {fb.kind}"}, request=request)
+
+
+    async def _handle_media(self, fb: FakeBackend, request: httpx.Request, path: str) -> httpx.Response:
+        """An OpenAI-shaped media server (Speaches, Kokoro-FastAPI, OpenAI): audio, images and video jobs."""
+        if request.method == "GET":
+            if fb.health_delay:
+                await asyncio.sleep(fb.health_delay)
+            if path.endswith("/v1/models") or path.endswith("/health"):
+                status = fb.next_health_status()
+                body = {"object": "list", "data": [{"id": m, "owned_by": "fake"} for m in fb.media_models]} if path.endswith("/models") else {"status": "ok"}
+                return httpx.Response(status, json=body if status < 400 else {"error": "unhealthy"}, request=request)
+            return await self._media_get(fb, request, path)
+        raw = await request.aread()
+        content_type = request.headers.get("content-type", "")
+        body = parse_multipart(content_type, raw) if content_type.startswith("multipart/") else json.loads(raw or b"{}")
+        fb.requests.append({"path": path, "body": body, "auth": request.headers.get("authorization"), "headers": dict(request.headers), "size": len(raw)})
+        try:
+            if fb.ttfb:
+                await asyncio.sleep(fb.ttfb)
+        except asyncio.CancelledError:
+            fb.cancelled = True
+            raise
+        fb.started = True
+        if fb.status >= 400:
+            return httpx.Response(fb.status, json=fb.error_body or {"error": {"message": "upstream failure"}}, request=request)
+        if path in fb.missing_paths:
+            return httpx.Response(404, json={"detail": "Not Found"}, request=request)
+        fields = body.get("fields", body) if isinstance(body, dict) else {}
+        if fb.json_body is not None:
+            return httpx.Response(200, json=fb.json_body, request=request)
+        if path.endswith(("/audio/transcriptions", "/audio/translations")):
+            if fields.get("response_format") == "text":
+                return httpx.Response(200, text=f"heard by {fb.host}", headers={"content-type": "text/plain; charset=utf-8"}, request=request)
+            return httpx.Response(200, json={"text": f"heard by {fb.host}", "model": fields.get("model")}, request=request)
+        if path.endswith("/audio/speech"):
+            kind = {"wav": "audio/wav", "flac": "audio/flac", "pcm": "audio/pcm", "opus": "audio/ogg"}.get(fields.get("response_format"), "audio/mpeg")
+            fb.chunks = fb.chunks if fb.chunks is not None else list(AUDIO_CHUNKS)
+            return httpx.Response(200, headers={"content-type": kind}, stream=FakeStream(fb), request=request)
+        return httpx.Response(404, json={"detail": "Not Found"}, request=request)
+
+    async def _media_get(self, fb: FakeBackend, request: httpx.Request, path: str) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "Not Found"}, request=request)
 
 
 class WSClient:

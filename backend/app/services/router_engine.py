@@ -51,11 +51,12 @@ from app.db.models import (
     RoutingMode,
 )
 from app.services.backend_load import BackendLoad
-from app.services.endpoints import capability_of, path_of
+from app.services.endpoints import TEXT_ENDPOINTS, capability_of, is_media, path_of
 from app.services.event_bus import InMemoryEventBus, make_event
 from app.services.in_flight import InFlightRequests
 from app.services.gateway_state import GatewayRuntime
 from app.services.health_worker import HealthWorker
+from app.services.media_transport import start_media_upstream
 from app.services.metrics import Metrics
 from app.services.proxy_stream import SSE_DONE, UpstreamError, UpstreamStart, read_until, start_upstream
 from app.services.target_settings import resolve as resolve_settings
@@ -71,6 +72,10 @@ CATCH_ALL = "*"
 RECHECK_AFTER_SECONDS = 5.0
 # Upper bound for stored prompt / completion text when chat logging is enabled.
 MAX_CONTENT_CHARS = 200_000
+# The endpoints whose text "Log chat prompts & responses" may store.
+CONTENT_ENDPOINTS = ("chat", "completions")
+# A client that left before its answer was read ("client closed request").
+CLIENT_GONE = 499
 # A requested model name must fit the request log: on PostgreSQL / MySQL a longer one makes the log row fail, and a
 # request without a log row counts against no rpd or token quota.
 MAX_MODEL_NAME_LENGTH = RequestLog.__table__.c.public_model_name.type.length
@@ -92,7 +97,8 @@ class RoutingError(Exception):
 
 @dataclass
 class ProxyRequest:
-    endpoint: str  # chat | completions | embeddings
+    endpoint: str  # an `endpoints.ENDPOINTS` name: chat | completions | embeddings | audio.speech | ...
+    # The JSON body, or for a multipart upload its text fields (`model`, `language`, ...).
     payload: dict[str, Any]
     stream: bool
     api_key_id: int | None = None
@@ -105,6 +111,8 @@ class ProxyRequest:
     client_ip: str | None = None
     # Visual builder test of an unsaved draft: follow this (detached) rule instead of looking one up.
     route_override: ModelRoute | None = None
+    # A media upload (multipart/form-data), spooled by the handler and re-sent from the spool on every attempt.
+    upload: Any = None
 
     @property
     def tags(self) -> dict[str, Any]:
@@ -214,7 +222,8 @@ class RouterEngine:
         self.in_flight = InFlightRequests()
 
     def _event(self, ctx: "RequestContext", event_type: str, **payload: Any) -> dict[str, Any]:
-        return make_event(event_type, **payload, **ctx.request.tags)
+        # Every request event names its endpoint (chat, audio.speech, ...) next to who sent it.
+        return make_event(event_type, **{"endpoint": ctx.request.endpoint, **payload}, **ctx.request.tags)
 
     async def _publish(self, event: dict[str, Any]) -> None:
         """Every engine event goes through here: `in_flight` follows each request for late-joining topologies."""
@@ -282,6 +291,10 @@ class RouterEngine:
         try:
             if route is None:
                 start = await self._route_auto_pool(ctx, candidates)
+            elif route.routing_mode == RoutingMode.RACE_FASTEST and is_media(request.endpoint):
+                # A race would upload the file to every server and render it several times: for media a race rule
+                # balances its members instead (ranked, one attempt at a time, nothing buffered).
+                start = await self._route_group(ctx, balancer=True, race=True)
             elif route.routing_mode == RoutingMode.RACE_FASTEST:
                 start = await self._route_race(ctx)
             elif route.routing_mode in (RoutingMode.LOAD_BALANCE, RoutingMode.BALANCER):
@@ -387,7 +400,10 @@ class RouterEngine:
             upstream_model = ctx.model  # catch-all rules and "same as requested" steps pass the client's name through
         # Translated providers build their OpenAI payloads themselves: hand them the name the client should see.
         response_model = ctx.model if self._gateway.emulate_requested_model else upstream_model
-        tuned = resolve_settings(ctx.request.endpoint, ctx.request.payload, settings, backend.provider_type.value, self._box) if settings else None
+        tuned = (
+            resolve_settings(ctx.request.endpoint, ctx.request.payload, settings, backend.provider_type.value, self._box, multipart=ctx.request.upload is not None)
+            if settings else None
+        )
         # Concurrency limit: with every slot of the server taken the request waits here, at the gateway, until one
         # frees. The server counts as loaded from then until the request ends (or this attempt is dropped).
         await self.load.acquire_slot(backend, on_queued=lambda position: self._queued_event(ctx, backend, upstream_model, position))
@@ -401,10 +417,16 @@ class RouterEngine:
                     fallback_used=ctx.fallback_used, **_models(ctx.model, upstream_model), **(tuned.event_fields if tuned else {}),
                 )
             )
-            start = await start_upstream(
-                self._http, self._box, backend, ctx.request.endpoint, tuned.payload if tuned else ctx.request.payload,
-                upstream_model, ctx.request.stream, response_model, on_connect, tuned.overrides if tuned else None,
-            )
+            if is_media(ctx.request.endpoint):
+                start = await start_media_upstream(
+                    self._http, self._box, backend, ctx.request.endpoint, tuned.payload if tuned else ctx.request.payload,
+                    ctx.request.upload, upstream_model, on_connect, tuned.overrides if tuned else None,
+                )
+            else:
+                start = await start_upstream(
+                    self._http, self._box, backend, ctx.request.endpoint, tuned.payload if tuned else ctx.request.payload,
+                    upstream_model, ctx.request.stream, response_model, on_connect, tuned.overrides if tuned else None,
+                )
         except BaseException:
             self.load.release(backend.id)
             raise
@@ -672,10 +694,11 @@ class RouterEngine:
         hosting = [t for t in members if hosts(t)] or members
         return sorted(hosting, key=lambda t: self.load.rank_key(t.backend))
 
-    async def _route_group(self, ctx: RequestContext, balancer: bool = False) -> UpstreamStart:
+    async def _route_group(self, ctx: RequestContext, balancer: bool = False, race: bool = False) -> UpstreamStart:
         """Group / Load Balancer block: send the request to the member with the lowest current load and the best
         recent responsiveness; if it fails, the next best member answers; then the rule's fallback, then a wake-up.
-        `balancer` (BALANCER rule): the members are the servers wired to the block's BACKENDS port."""
+        `balancer` (BALANCER rule): the members are the servers wired to the block's BACKENDS port. `race`: a race
+        rule serving a media request, balanced over its candidates."""
         route = ctx.route
         assert route is not None
         members = [t for t in route.race_targets if t.backend is not None]
@@ -690,7 +713,7 @@ class RouterEngine:
             await self._publish(
                 self._event(
                     ctx, "GROUP_SELECTED", model=ctx.model, backend_id=ordered[0].backend.id, backend=ordered[0].backend.name,
-                    **({"balancer": True} if balancer else {}),
+                    **({"balancer": True} if balancer else {}), **({"race_as_balance": True} if race else {}),
                     candidates=[
                         {"backend_id": t.backend.id, "backend": t.backend.name, "active": self.load.active(t.backend.id), "busy": self.load.is_busy(t.backend), "ttft_ms": self.load.ttft_ms(t.backend.id)}
                         for t in ordered
@@ -944,6 +967,9 @@ class RouterEngine:
         if ctx.routing_label == "race":
             headers["X-RMT-Race-TTFT-Ms"] = f"{start.ttft_ms:.1f}"
         self._metrics.time_to_first_token_seconds.labels(model=ctx.metric_model, backend=backend.name).observe(start.ttft_ms / 1000.0)
+        if is_media(ctx.request.endpoint):
+            # Time to the first byte of an image or a sound is not a first token: it stays out of the ranking.
+            return self._media_response(ctx, start, headers)
         self.load.record_ttft(backend.id, start.ttft_ms)
         if start.is_stream:
 
@@ -964,6 +990,53 @@ class RouterEngine:
         text = extract_response_text(ctx.request.endpoint, body) if self._gateway.log_chat_content else None
         asyncio.get_running_loop().create_task(self._record(ctx, start, 200, usage, start.ttft_ms, response_text=text))
         return RoutedResponse(status_code=200, headers=headers, media_type="application/json", json_body=body)
+
+    def _media_response(self, ctx: RequestContext, start: UpstreamStart, headers: dict[str, str]) -> RoutedResponse:
+        """A media answer: the upstream status, Content-Type and bytes, as they arrive. No model rewriting, no tokens,
+        nothing of the content logged."""
+        if start.json_body is not None:  # a job object (video): the handler gives it RMT's own id
+            asyncio.get_running_loop().create_task(self._record(ctx, start, start.status_code, None, start.ttft_ms))
+            return RoutedResponse(status_code=start.status_code, headers=headers, media_type="application/json", json_body=dict(start.json_body))
+        upstream = {k.lower(): v for k, v in start.headers.items()}
+        if "content-disposition" in upstream:
+            headers["Content-Disposition"] = upstream["content-disposition"]
+
+        async def abandoned() -> None:
+            await start.close()
+            await self._record(ctx, start, CLIENT_GONE, None, start.ttft_ms)
+
+        return RoutedResponse(
+            status_code=start.status_code, headers=headers, media_type=upstream.get("content-type") or "application/octet-stream",
+            body_iter=TrackedBody(self._media_stream(ctx, start), abandoned),
+        )
+
+    async def _media_stream(self, ctx: RequestContext, start: UpstreamStart) -> AsyncIterator[bytes]:
+        backend = start.backend
+        self._metrics.connection_opened(ctx.metric_model, backend.name)
+        status_code = start.status_code
+        models = _models(ctx.model, start.upstream_model)
+        await self._publish(
+            self._event(ctx, "STREAM_STARTED", backend_id=backend.id, backend=backend.name, routing_mode=ctx.routing_label, fallback_used=ctx.fallback_used, **models)
+        )
+        try:
+            async for chunk in start.iter_bytes():
+                yield chunk
+        except (httpx.HTTPError, UpstreamError) as exc:
+            # Headers and part of the body are out: ending the response with an error is the only honest signal
+            # left (a truncated file must not look complete).
+            status_code = 502
+            log.warning("media response from %s aborted: %s", backend.name, exc)
+            raise
+        except asyncio.CancelledError:
+            status_code = CLIENT_GONE
+            raise
+        finally:
+            await self._publish(
+                self._event(ctx, "STREAM_FINISHED", backend_id=backend.id, backend=backend.name, status_code=status_code, **models)
+            )
+            await start.close()
+            self._metrics.connection_closed(ctx.metric_model, backend.name)
+            await self._record(ctx, start, status_code, None, start.ttft_ms)
 
     async def _tracked_stream(self, ctx: RequestContext, start: UpstreamStart) -> AsyncIterator[bytes]:
         backend = start.backend
@@ -1084,7 +1157,7 @@ class RouterEngine:
         prompt_tokens = _token_count((usage or {}).get("prompt_tokens"))
         completion_tokens = _token_count((usage or {}).get("completion_tokens"))
         estimated = bool((usage or {}).get("approximate"))
-        if start is not None and status_code < 400:
+        if start is not None and status_code < 400 and ctx.request.endpoint in TEXT_ENDPOINTS:
             # Upstreams that report no usage (or only part of it): estimate so quotas still apply.
             if not prompt_tokens:
                 prompt_tokens = estimate_prompt_tokens(ctx.request.endpoint, ctx.request.payload)
@@ -1094,7 +1167,8 @@ class RouterEngine:
                 estimated = True
         total_tokens = prompt_tokens + completion_tokens
         request_content = response_content = None
-        if self._gateway.log_chat_content and ctx.request.endpoint != "embeddings":
+        # Prompts and answers of chat and completions only: never embeddings, audio, transcripts, images or video.
+        if self._gateway.log_chat_content and ctx.request.endpoint in CONTENT_ENDPOINTS:
             request_content = request_content_summary(ctx.request.endpoint, ctx.request.payload)[:MAX_CONTENT_CHARS]
             response_content = (response_text or "")[:MAX_CONTENT_CHARS] if response_text is not None else None
         self._metrics.requests_total.labels(
