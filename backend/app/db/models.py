@@ -468,7 +468,8 @@ class RequestLog(Base):
 class MediaJob(Base):
     """An asynchronous media job started through RMT (a video render, migration 0018). Clients only ever see
     `public_id`, RMT's own id: every later read of the job goes to the server that started it (`backend_id`,
-    `upstream_id`), and only for the key that started it (or an admin). Expired rows are purged periodically."""
+    `upstream_id`), with the current custom headers of the rule target that started it (`route_id`, `target_slot`),
+    and only for the key that started it (or an admin). Expired rows are purged periodically."""
 
     __tablename__ = "media_jobs"
 
@@ -484,7 +485,10 @@ class MediaJob(Base):
     api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True, index=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     anonymous: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    # The answering target's custom headers ({"v": 1, "headers": [{name, value_encrypted}]}), sent with every read.
-    upstream_headers: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # The rule target that started the job: its slot ("primary", "fallback", "b<backend id>", like header refs) on
+    # `route_id`. Every read sends that target's custom headers as they are then, never a stored copy; none once the
+    # rule is deleted (SET NULL) or the slot sends to another server. NULL for auto-routed jobs.
+    route_id: Mapped[int | None] = mapped_column(ForeignKey("model_routes.id", ondelete="SET NULL"), nullable=True)
+    target_slot: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)

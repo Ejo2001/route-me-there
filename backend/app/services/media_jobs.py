@@ -3,9 +3,10 @@
 OpenAI shut its own Videos API down in September 2026, so there is no standard to follow: RMT keeps that API's job
 shape (`POST /v1/videos` answers a job object with an `id`, `GET /v1/videos/{id}` polls it, `GET .../content`
 downloads the result) without assuming more. A job lives on the server that started it, so RMT hands out its own id
-(`MediaJob.public_id`) and sends every read of it to that server, with that server's id. Only the key that started a
-job (or an admin's key) can read it; everyone else gets 404, as for a job that does not exist. Jobs expire after
-`JOB_TTL` and are purged every `PURGE_EVERY_SECONDS`.
+(`MediaJob.public_id`) and sends every read of it to that server, with that server's id and the custom headers the
+rule target that started it has at the time of the read (the job stores a reference, rule id + slot, never a copy).
+Only the key that started a job (or an admin's key) can read it; everyone else gets 404, as for a job that does not
+exist. Jobs expire after `JOB_TTL` and are purged every `PURGE_EVERY_SECONDS`.
 """
 from __future__ import annotations
 
@@ -18,7 +19,8 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db.models import MediaJob
+from app.db.models import MediaJob, ModelRoute
+from app.services.target_settings import slot_settings
 
 log = logging.getLogger("rmt.jobs")
 
@@ -44,23 +46,17 @@ def may_read(job: MediaJob, api_key_id: int | None, user_id: int | None, is_admi
     return job.api_key_id is not None and job.api_key_id == api_key_id
 
 
-def headers_only(settings: Any) -> dict[str, Any] | None:
-    """What of a target's stored Advanced Settings a job's reads need: its custom headers (still encrypted)."""
-    if not isinstance(settings, dict) or not settings.get("headers"):
-        return None
-    return {"v": settings.get("v", 1), "headers": settings["headers"]}
-
-
 async def create_job(
     sessions: async_sessionmaker[AsyncSession], *, endpoint: str, backend_id: int, upstream_id: str, requested_model: str,
-    upstream_model: str | None, api_key_id: int | None, user_id: int | None, target_settings: Any = None,
+    upstream_model: str | None, api_key_id: int | None, user_id: int | None, route_id: int | None = None, target_slot: str | None = None,
 ) -> MediaJob:
     now = datetime.now(timezone.utc)
     job = MediaJob(
         public_id=new_public_id(), endpoint=endpoint, backend_id=backend_id, upstream_id=upstream_id[:255],
         requested_model=requested_model[:255], upstream_model=(upstream_model or None) and upstream_model[:255],
         api_key_id=api_key_id, user_id=user_id, anonymous=api_key_id is None and user_id is None,
-        upstream_headers=headers_only(target_settings), created_at=now, expires_at=now + JOB_TTL,
+        route_id=route_id if target_slot else None, target_slot=target_slot if route_id is not None else None,
+        created_at=now, expires_at=now + JOB_TTL,
     )
     async with sessions() as session:
         session.add(job)
@@ -81,6 +77,16 @@ async def find_job(sessions: async_sessionmaker[AsyncSession], public_id: str) -
     if job is None or _aware(job.expires_at) <= datetime.now(timezone.utc):
         return None
     return job
+
+
+async def current_target_settings(sessions: async_sessionmaker[AsyncSession], job: MediaJob) -> dict[str, Any] | None:
+    """The Advanced Settings the target that started `job` has now (a read sends its custom headers), or None: an
+    auto-routed job, a deleted rule, or a slot that now sends to another server."""
+    if job.route_id is None or not job.target_slot:
+        return None
+    async with sessions() as session:
+        route = await session.get(ModelRoute, job.route_id)  # race targets are loaded with it (selectin)
+        return slot_settings(route, job.target_slot, job.backend_id) if route is not None else None
 
 
 async def purge_expired(sessions: async_sessionmaker[AsyncSession], now: datetime | None = None) -> int:

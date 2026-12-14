@@ -495,8 +495,11 @@ point at an internal server.
 without assuming a standard exists:
 
 - `POST /v1/videos` is routed like any media request. The job object comes back with RMT's own id (`video_` + 128
-  random bits), stored in `media_jobs` (migration 0018) with the server, the server's job id, the key, the answering
-  target's custom headers (still encrypted) and an expiry (24 h).
+  random bits), stored in `media_jobs` (migration 0018) with the server, the server's job id, the key, a reference
+  to the rule target that answered (rule id and slot: primary, fallback or a member) and an expiry (24 h). No copy of
+  the target's custom headers is kept: every read sends the headers that target has at that moment, so a rotated or
+  removed value applies at once, and once the target is gone (the rule deleted, or the slot now sending to another
+  server) a read carries no custom headers.
 - `GET /v1/videos/{id}` and `GET /v1/videos/{id}/content` (only `variant` is passed on) always go to that server with
   that id. A read checks the key like `/v1/models` does (`identify_client`: active, not expired) but is never a use
   of it: polling does not spend `max_uses` or the rpm / rpd quotas.

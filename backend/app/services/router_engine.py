@@ -60,7 +60,7 @@ from app.services.media_transport import start_media_upstream
 from app.services.metrics import Metrics
 from app.services.multipart import UploadError
 from app.services.proxy_stream import SSE_DONE, UpstreamError, UpstreamStart, read_until, start_upstream
-from app.services.target_settings import resolve as resolve_settings
+from app.services.target_settings import FALLBACK_SLOT, PRIMARY_SLOT, member_slot, resolve as resolve_settings
 from app.services.translators import delta_chars, estimate_prompt_tokens, estimate_tokens, extract_delta_text, extract_response_text, request_content_summary, stream_usage
 from app.services.wol_service import WolService
 
@@ -194,11 +194,12 @@ class RoutedResponse:
     media_type: str
     body_iter: AsyncIterator[bytes] | None = None
     json_body: dict[str, Any] | None = None
-    # A media job (video): the server that answered, the model it ran and its target's settings, so the handler can
-    # send every later read of the job there.
+    # A media job (video): the server that answered, the model it ran and the rule target that sent it there (rule
+    # id + slot), so the handler can send every later read of the job there with that target's current headers.
     backend_id: int | None = None
     upstream_model: str | None = None
-    target_settings: Any = None
+    route_id: int | None = None
+    target_slot: str | None = None
 
 
 class RouterEngine:
@@ -405,10 +406,11 @@ class RouterEngine:
     # ------------------------------------------------------------------ helpers
     async def _attempt(
         self, ctx: RequestContext, backend: BackendServer, upstream_model: str, on_connect: Callable[[], None] | None = None,
-        settings: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None, slot: str | None = None,
     ) -> UpstreamStart:
         """One upstream attempt. `settings`: the Advanced Settings of the target being tried (the rule's primary /
-        fallback params or the member's), applied to this attempt's own copy of the payload only."""
+        fallback params or the member's), applied to this attempt's own copy of the payload only. `slot`: which target
+        of the rule that is (None for smart auto-routing)."""
         if upstream_model in ("", CATCH_ALL):
             upstream_model = ctx.model  # catch-all rules and "same as requested" steps pass the client's name through
         # Translated providers build their OpenAI payloads themselves: hand them the name the client should see.
@@ -444,7 +446,7 @@ class RouterEngine:
             self.load.release(backend.id)
             raise
         ctx.held.append(backend.id)
-        start.target_settings = settings
+        start.target_slot = slot
         return start
 
     def _release_one(self, ctx: RequestContext, backend_id: int) -> None:
@@ -552,7 +554,7 @@ class RouterEngine:
             self._event(ctx, "FALLBACK", backend_id=fb.id, backend=fb.name, reason=reason, **_models(ctx.model, upstream))
         )
         try:
-            return await self._attempt(ctx, fb, upstream, settings=route.fallback_params)
+            return await self._attempt(ctx, fb, upstream, settings=route.fallback_params, slot=FALLBACK_SLOT)
         except UpstreamError as exc:
             ctx.errors.append(str(exc))
             status = exc.status_code if not exc.retriable and 400 <= exc.status_code < 500 else 502
@@ -610,10 +612,10 @@ class RouterEngine:
         try:
             ctx.routing_label = "primary"
             if not route.timeout_seconds:
-                return await self._attempt(ctx, primary, upstream, settings=route.primary_params)
+                return await self._attempt(ctx, primary, upstream, settings=route.primary_params, slot=PRIMARY_SLOT)
             # Timeout switch: wait_for cancels the attempt, which closes the upstream connection.
             return await asyncio.wait_for(
-                self._attempt(ctx, primary, upstream, settings=route.primary_params), timeout=float(route.timeout_seconds)
+                self._attempt(ctx, primary, upstream, settings=route.primary_params, slot=PRIMARY_SLOT), timeout=float(route.timeout_seconds)
             )
         except asyncio.TimeoutError:
             reason = f"{primary.name}: no response within {route.timeout_seconds:g}s"
@@ -738,7 +740,7 @@ class RouterEngine:
             if index > 0:
                 ctx.fallback_used = True
             try:
-                return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
+                return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params, slot=member_slot(target.backend.id))
             except UpstreamError as exc:
                 ctx.errors.append(str(exc))
                 if not exc.retriable and exc.status_code != 404:
@@ -762,7 +764,7 @@ class RouterEngine:
             await self._wake(ctx, target.backend, hold=True)
             if await self._hold_until_online(target.backend):
                 try:
-                    return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
+                    return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params, slot=member_slot(target.backend.id))
                 except UpstreamError as exc:
                     ctx.errors.append(str(exc))
                     raise RoutingError(502, f"'{ctx.model}' failed on {target.backend.name} after wake-up: {exc}", "upstream_failed")
@@ -799,7 +801,7 @@ class RouterEngine:
                 if await self._hold_until_online(target.backend):
                     ctx.routing_label = "primary"
                     try:
-                        return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
+                        return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params, slot=member_slot(target.backend.id))
                     except UpstreamError as exc:
                         ctx.errors.append(str(exc))
                         raise RoutingError(502, f"All backends failed for '{ctx.model}': {exc}", "upstream_failed")
@@ -818,7 +820,7 @@ class RouterEngine:
         if len(online) == 1:
             target = online[0]
             try:
-                return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params)
+                return await self._attempt(ctx, target.backend, target.upstream_model_name, settings=target.params, slot=member_slot(target.backend.id))
             except UpstreamError as exc:
                 ctx.errors.append(str(exc))
                 if not exc.retriable:
@@ -937,7 +939,7 @@ class RouterEngine:
         """One race candidate, finished at the point its win condition is met: "complete" reads the whole answer
         (replayed to the client once it has won), "token" reads up to the first generated text, "ping" returns at
         the first chunk (the winner was already decided by `on_connect`)."""
-        start = await self._attempt(ctx, target.backend, target.upstream_model_name, on_connect, target.params)
+        start = await self._attempt(ctx, target.backend, target.upstream_model_name, on_connect, target.params, member_slot(target.backend.id))
         if not start.is_stream or strategy == "ping":
             return start
         try:
@@ -1012,7 +1014,8 @@ class RouterEngine:
             asyncio.get_running_loop().create_task(self._record(ctx, start, start.status_code, None, start.ttft_ms))
             return RoutedResponse(
                 status_code=start.status_code, headers=headers, media_type="application/json", json_body=dict(start.json_body),
-                backend_id=start.backend.id, upstream_model=start.upstream_model, target_settings=start.target_settings,
+                backend_id=start.backend.id, upstream_model=start.upstream_model, target_slot=start.target_slot,
+                route_id=ctx.route.id if ctx.route is not None and start.target_slot else None,
             )
         upstream = {k.lower(): v for k, v in start.headers.items()}
         if "content-disposition" in upstream:

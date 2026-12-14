@@ -166,12 +166,13 @@ async def read_json_object(backend: BackendServer, response: httpx.Response) -> 
 
 async def open_job(
     client: httpx.AsyncClient, box: SecretBox, backend: BackendServer, job: MediaJob, content: bool, query: Mapping[str, str],
+    settings: Any = None,
 ) -> httpx.Response:
     """Read a job on the server that started it (the job object, or the finished file with `content`), with that
-    server's own job id and the custom headers of the target that started it. The caller reads and closes the
-    response; an upstream error is raised as UpstreamError."""
+    server's own job id and the custom headers in `settings` (what the target that started it has now). The caller
+    reads and closes the response; an upstream error is raised as UpstreamError."""
     call = adapter_for(backend.provider_type).job_call(job.endpoint, job.upstream_id, content, query)
-    tuned = resolve_settings(job.endpoint, {}, job.upstream_headers, backend.provider_type.value, box) if job.upstream_headers else None
+    tuned = resolve_settings(job.endpoint, {}, settings, backend.provider_type.value, box) if settings else None
     request = client.build_request(
         call.method, join_url(base_url_of(backend), call.path),
         headers=media_headers(backend, decrypt_key(box, backend), tuned.overrides if tuned else None, call),

@@ -273,6 +273,27 @@ class Tuned:
         return fields
 
 
+PRIMARY_SLOT, FALLBACK_SLOT = "primary", "fallback"
+
+
+def member_slot(backend_id: int) -> str:
+    """The slot of a race / group / load balancer member, named as header refs name it (REF_PATTERN)."""
+    return f"b{backend_id}"
+
+
+def slot_settings(route: Any, slot: str, backend_id: int) -> dict[str, Any] | None:
+    """The settings stored now on `route`'s target `slot` while that target still sends to `backend_id`; None when it
+    has none or sends elsewhere (a job read must never carry headers meant for another server)."""
+    if slot == PRIMARY_SLOT:
+        return route.primary_params if route.primary_backend_id == backend_id else None
+    if slot == FALLBACK_SLOT:
+        return route.fallback_params if route.fallback_backend_id == backend_id else None
+    for target in route.race_targets:
+        if slot == member_slot(target.backend_id) and target.backend_id == backend_id:
+            return target.params
+    return None
+
+
 def resolve(endpoint: str, payload: dict[str, Any], stored: Any, provider: str, box: SecretBox, multipart: bool = False) -> Tuned | None:
     """Apply a target's stored settings to a deep copy of `payload` for one attempt to a `provider` server. None (the
     request goes exactly as the client sent it) without settings, for an unknown settings version and for embeddings.

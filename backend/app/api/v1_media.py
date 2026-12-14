@@ -212,7 +212,7 @@ async def create_video(request: Request, identity: ClientIdentity = Depends(auth
     created = await media_jobs.create_job(
         request.app.state.db.session_factory, endpoint="videos", backend_id=routed.backend_id, upstream_id=upstream_id,
         requested_model=model, upstream_model=routed.upstream_model, api_key_id=identity.api_key_id, user_id=identity.user_id,
-        target_settings=routed.target_settings,
+        route_id=routed.route_id, target_slot=routed.target_slot,
     )
     job["id"] = created.public_id
     return JSONResponse(content=job, status_code=routed.status_code, headers=routed.headers)
@@ -255,8 +255,9 @@ async def _open(request: Request, identity: ClientIdentity, video_id: str, conte
     except MediaRequestError as exc:
         return None, None, exc.response
     state = request.app.state
+    settings = await media_jobs.current_target_settings(state.db.session_factory, job)
     try:
-        response = await open_job(state.http_client, state.secret_box, backend, job, content, request.query_params)
+        response = await open_job(state.http_client, state.secret_box, backend, job, content, request.query_params, settings)
     except UpstreamError as exc:
         if exc.status_code == 404:
             return None, None, openai_error(404, f"{backend.name} no longer has video '{video_id[:80]}'.", "video_not_found")

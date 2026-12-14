@@ -131,8 +131,8 @@ async def test_anonymous_jobs_belong_to_anonymous_callers(app, client, admin_cli
 
 async def test_multipart_creation_and_the_jobs_custom_headers(app, client, make_backend, make_route, make_api_key, fake_transport):
     srv, fake = await _video_server(make_backend, fake_transport, "alpha")
-    await make_route(public_model_name="video", primary_backend_id=srv["id"], primary_upstream_model="sora-2",
-                     primary_params={"headers": [{"name": "X-Video-Tenant", "value": SECRET}], "extra_body": {"size": "1280x720"}})
+    rule = await make_route(public_model_name="video", primary_backend_id=srv["id"], primary_upstream_model="sora-2",
+                            primary_params={"headers": [{"name": "X-Video-Tenant", "value": SECRET}], "extra_body": {"size": "1280x720"}})
     key = await make_api_key()
     resp = await client.post(
         "/v1/videos", data={"model": "video", "prompt": "make it move", "seconds": "4"},
@@ -143,11 +143,77 @@ async def test_multipart_creation_and_the_jobs_custom_headers(app, client, make_
     assert sent["body"]["fields"] == {"model": "sora-2", "prompt": "make it move", "seconds": "4"}  # an upload's fields stay the client's
     assert sent["body"]["files"]["input_reference"]["data"] == b"\x89PNG-frame" and sent["headers"]["x-video-tenant"] == SECRET
     stored = await _job(app, resp.json()["id"])
-    assert stored.upstream_headers["headers"][0]["name"] == "X-Video-Tenant" and SECRET not in str(stored.upstream_headers)
+    assert (stored.route_id, stored.target_slot) == (rule["id"], "primary")  # a reference to the target, no copy
     await client.get(f"/v1/videos/{resp.json()['id']}", headers=_bearer(key))
     assert fake.requests[-1]["headers"]["x-video-tenant"] == SECRET  # polls carry the job's target headers too
     resp = await _create(client, _bearer(key), model="video")
     assert fake.requests[-1]["body"]["size"] == "1280x720"  # a JSON job gets the extra body
+
+
+def _rule(name: str, primary_id: int, headers: list[dict] | None) -> dict:
+    return {"public_model_name": name, "primary_backend_id": primary_id, "primary_upstream_model": "sora-2",
+            "primary_params": {"headers": headers} if headers else None}
+
+
+async def test_reads_carry_the_targets_current_headers_never_a_copy(app, client, admin_client, make_backend, make_route, make_api_key, fake_transport):
+    """A job keeps a reference to the rule target that started it (rule id + slot), never its custom headers: every
+    read sends what that target has now. A rotated value is sent at once, a removed one no more, and once the target
+    is gone (the rule deleted, or the slot now sending to another server) no custom header goes with the read."""
+    alpha, fake = await _video_server(make_backend, fake_transport, "alpha")
+    beta, _ = await _video_server(make_backend, fake_transport, "beta")
+    rule = await make_route(**_rule("video", alpha["id"], [{"name": "X-Video-Tenant", "value": "first-value"}]))
+    key = await make_api_key()
+    job = (await _create(client, _bearer(key), model="video")).json()
+    async with app.state.db.session_factory() as session:
+        row = (await session.execute(sa.text("SELECT * FROM media_jobs"))).mappings().one()
+    assert "X-Video-Tenant" not in str(dict(row)) and "upstream_headers" not in row
+    assert (row["route_id"], row["target_slot"]) == (rule["id"], "primary")
+
+    async def tenant_header_of_a_read():
+        assert (await client.get(f"/v1/videos/{job['id']}", headers=_bearer(key))).status_code == 200
+        return fake.requests[-1]["headers"].get("x-video-tenant")
+
+    assert await tenant_header_of_a_read() == "first-value"
+    async def save(**rule_fields):
+        resp = await admin_client.put(f"/api/admin/routes/{rule['id']}", json=rule_fields)
+        assert resp.status_code == 200, resp.text
+
+    await save(**_rule("video", alpha["id"], [{"name": "X-Video-Tenant", "value": "rotated-value"}]))
+    assert await tenant_header_of_a_read() == "rotated-value"
+    await save(**_rule("video", alpha["id"], None))
+    assert await tenant_header_of_a_read() is None
+    await save(**_rule("video", beta["id"], [{"name": "X-Video-Tenant", "value": "betas-value"}]))
+    assert await tenant_header_of_a_read() is None  # the primary slot now belongs to another server
+    await save(**_rule("video", alpha["id"], [{"name": "X-Video-Tenant", "value": "back-again"}]))
+    assert await tenant_header_of_a_read() == "back-again"
+    assert (await admin_client.delete(f"/api/admin/routes/{rule['id']}")).status_code == 204
+    assert await tenant_header_of_a_read() is None
+    assert (await _job(app, job["id"])).route_id is None
+
+
+async def test_a_group_members_job_reads_with_that_members_current_headers(app, client, admin_client, make_backend, make_route, make_api_key, fake_transport):
+    alpha, fake = await _video_server(make_backend, fake_transport, "alpha")
+
+    def member(value):
+        return [{"backend_id": alpha["id"], "upstream_model_name": "sora-2", "params": {"headers": [{"name": "X-Member", "value": value}]}}]
+
+    rule = await make_route(public_model_name="video", routing_mode="LOAD_BALANCE", race_targets=member("one"))
+    key = await make_api_key()
+    job = (await _create(client, _bearer(key), model="video")).json()
+    assert ((await _job(app, job["id"])).target_slot) == f"b{alpha['id']}"
+    resp = await admin_client.put(f"/api/admin/routes/{rule['id']}", json={"public_model_name": "video", "routing_mode": "LOAD_BALANCE", "race_targets": member("two")})
+    assert resp.status_code == 200, resp.text
+    assert (await client.get(f"/v1/videos/{job['id']}", headers=_bearer(key))).status_code == 200
+    assert fake.requests[-1]["headers"]["x-member"] == "two"
+
+
+async def test_auto_routed_jobs_have_no_target_and_send_no_custom_headers(app, client, make_backend, make_api_key, fake_transport):
+    alpha, fake = await _video_server(make_backend, fake_transport, "alpha")
+    key = await make_api_key()
+    job = (await _create(client, _bearer(key))).json()  # sora-2: no rule, smart auto-routing
+    stored = await _job(app, job["id"])
+    assert (stored.route_id, stored.target_slot) == (None, None)
+    assert (await client.get(f"/v1/videos/{job['id']}", headers=_bearer(key))).status_code == 200
 
 
 async def test_expired_jobs_vanish_and_are_purged(app, client, make_backend, make_api_key, fake_transport):
@@ -204,7 +270,25 @@ def test_migration_0018_creates_and_drops_media_jobs(database_at_0016):
         inspector = sa.inspect(conn)
         assert inspector.has_table("media_jobs")
         assert {i["name"] for i in inspector.get_indexes("media_jobs")} == {"ix_media_jobs_public_id", "ix_media_jobs_backend_id", "ix_media_jobs_api_key_id", "ix_media_jobs_expires_at"}
+        columns = {c["name"] for c in inspector.get_columns("media_jobs")}
+        assert {"route_id", "target_slot"} <= columns and "upstream_headers" not in columns
+        assert {(fk["referred_table"], fk["options"].get("ondelete")) for fk in inspector.get_foreign_keys("media_jobs")} >= {("model_routes", "SET NULL")}
     command.downgrade(config, "0017")
     with engine.connect() as conn:
         assert not sa.inspect(conn).has_table("media_jobs")
+    engine.dispose()
+
+
+def test_a_media_jobs_table_from_the_first_draft_gains_the_target_reference(tmp_path):
+    """Unreleased builds of this branch created media_jobs with a copy of the headers (`upstream_headers`) and no
+    target reference: apply_0018 adds route_id and target_slot to such a table, idempotently."""
+    from app.db.schema_sync import apply_0018
+
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'draft.db'}")
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE media_jobs (id INTEGER PRIMARY KEY, public_id VARCHAR(64) NOT NULL, upstream_headers JSON)"))
+        apply_0018(conn)
+        apply_0018(conn)
+        columns = {c["name"] for c in sa.inspect(conn).get_columns("media_jobs")}
+    assert {"route_id", "target_slot", "upstream_headers"} <= columns
     engine.dispose()

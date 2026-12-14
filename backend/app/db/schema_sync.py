@@ -167,11 +167,15 @@ def apply_0017(conn: Connection) -> None:
 
 
 def apply_0018(conn: Connection) -> None:
-    """Revision 0018: media_jobs (video jobs started through RMT, read back on the same server by the same key)."""
+    """Revision 0018: media_jobs (video jobs started through RMT, read back on the same server by the same key, with
+    the current custom headers of the rule target that started them)."""
+    target = [sa.Column("route_id", sa.Integer(), nullable=True), sa.Column("target_slot", sa.String(length=64), nullable=True)]
     if sa.inspect(conn).has_table("media_jobs"):
+        # Unreleased first drafts of this revision stored a copy of the headers (upstream_headers, left unused).
+        _add_columns(conn, "media_jobs", target)
         return
     metadata = sa.MetaData()
-    for referenced in ("backend_servers", "api_keys", "users"):  # stand-ins so the foreign keys compile
+    for referenced in ("backend_servers", "api_keys", "users", "model_routes"):  # stand-ins so the foreign keys compile
         sa.Table(referenced, metadata, sa.Column("id", sa.Integer(), primary_key=True))
     table = sa.Table(
         "media_jobs", metadata,
@@ -185,7 +189,8 @@ def apply_0018(conn: Connection) -> None:
         sa.Column("api_key_id", sa.Integer(), sa.ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True),
         sa.Column("user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
         sa.Column("anonymous", sa.Boolean(), nullable=False),
-        sa.Column("upstream_headers", sa.JSON(), nullable=True),
+        sa.Column("route_id", sa.Integer(), sa.ForeignKey("model_routes.id", ondelete="SET NULL"), nullable=True),
+        sa.Column("target_slot", sa.String(length=64), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Index("ix_media_jobs_public_id", "public_id", unique=True),

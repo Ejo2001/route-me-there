@@ -253,12 +253,15 @@ model ACL and rules pick the voice; `length_scale = 1/speed`; WAV only:
 `/inference` (`model` dropped, `translate`, `language=auto` unless given), no discovery (manual list). Health path
 `/health` for all three (`DEFAULT_HEALTH_PATHS`); `discover_backend_models` asks the adapter first. **Video jobs**
 (migration 0018, `MediaJob`): `POST /v1/videos` routes like any media request but the adapter reads the job JSON
-(`response="json"`), `RoutedResponse.backend_id` / `upstream_model` / `target_settings` (set on `UpstreamStart` by
-`_attempt`) let the handler store the job (`public_id` `video_` + 32 hex, upstream id, key, user, `anonymous`, the
-target's still-encrypted headers via `media_jobs.headers_only`, `expires_at` = +24 h) and rewrite `id`. `GET
+(`response="json"`), `RoutedResponse.backend_id` / `upstream_model` / `route_id` / `target_slot` (`_attempt(slot=...)`
+sets `UpstreamStart.target_slot`: `primary`, `fallback` or `b<backend id>`, as header refs name them; None for the
+auto-pool) let the handler store the job (`public_id` `video_` + 32 hex, upstream id, key, user, `anonymous`, the rule
+target reference, never a copy of its headers; `expires_at` = +24 h) and rewrite `id`. `GET
 /v1/videos/{id}[/content]` (`identify_client`: the key is checked, never counted as a use, so polling spends no
 max_uses / rpm; `media_transport.open_job`, `MediaAdapter.job_call`, only `variant` passed on) goes to that
-backend with the stored headers; `may_read`: same key, an admin-owned key, or anonymous for an anonymous job (a deleted
+backend with that target's current custom headers (`media_jobs.current_target_settings` →
+`target_settings.slot_settings`: none once the rule is deleted, `route_id` SET NULL, or the slot sends to another
+server); `may_read`: same key, an admin-owned key, or anonymous for an anonymous job (a deleted
 key's jobs: admins only); everyone else and expired jobs get the same 404; model / backend ACL re-checked (403),
 disabled server 503. `MediaJobJanitor` (started with the health loop, rebound by `swap_database`) purges every 10 min.
 **Events:** `RouterEngine._event` adds `endpoint` to every request event; `KioskPrivacy` drops a media `endpoint`
