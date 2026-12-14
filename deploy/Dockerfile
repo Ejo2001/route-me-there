@@ -39,12 +39,17 @@ RUN groupadd --system --gid 999 rmt && useradd --system --uid 999 --gid rmt --ho
     && mkdir -p /data && chown -R rmt:rmt /data /app
 USER rmt
 
+# The commit this image is built from, shown next to the version (startup banner, `python -m app --version`,
+# Settings → About). Declared this late so a new commit only rebuilds the layers below.
+#   docker build -f deploy/Dockerfile --build-arg RMT_GIT_SHA=$(git rev-parse HEAD) -t rmt:latest .
+ARG RMT_GIT_SHA=dev
 ENV PATH="/app/.venv/bin:$PATH" \
     RMT_DATA_DIR=/data \
     FRONTEND_DIST=/app/static \
     TLS_ENABLED=true \
     API_PORT=8000 \
-    HOST=0.0.0.0
+    HOST=0.0.0.0 \
+    RMT_GIT_SHA=$RMT_GIT_SHA
 VOLUME ["/data"]
 # 8443: admin Web UI + management API (HTTPS) · 8000: dedicated inference API (/v1 only) · 8080: admin listener when TLS_ENABLED=false
 EXPOSE 8443 8000 8080

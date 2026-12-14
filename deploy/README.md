@@ -3,11 +3,12 @@
 ## Standalone (Docker Compose) — zero configuration
 
 ```bash
-docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml up -d
 ```
 
-No `.env` file and no environment variables are required. The image builds and runs on `linux/amd64` and
-`linux/arm64` (a Raspberry Pi 4 / 5 with a 64-bit OS; 32-bit ARM is not supported). RMT listens on two ports:
+No `.env` file and no environment variables are required. The Compose file pulls the published image
+`ejo2001/route-me-there:1` from Docker Hub, built for `linux/amd64` and `linux/arm64` (a Raspberry Pi 4 / 5 with a
+64-bit OS; 32-bit ARM is not supported). RMT listens on two ports:
 
 | Port | Purpose |
 |---|---|
@@ -27,6 +28,25 @@ secret in `/data/.secret_key` (like the certificate's private key, readable by t
 The compose file uses `network_mode: host` so Layer-2 Wake-on-LAN magic packets reach your LAN. On Docker
 Desktop (macOS/Windows) comment that line out and use the `ports:` block instead; WoL then needs a webhook
 relay per backend.
+
+### Image tags, updates and building it yourself
+
+| Tag | Follows |
+|---|---|
+| `ejo2001/route-me-there:1` (the Compose default) | the newest 1.x release: fixes and features, never breaking changes |
+| `ejo2001/route-me-there:1.1` | the newest 1.1.x patch |
+| `ejo2001/route-me-there:1.1.0` | exactly that release; add `@sha256:<digest>` from the release notes to pin the bytes |
+| `ejo2001/route-me-there:latest` | the newest release of any major version |
+
+Release candidates (`1.2.0-rc.1`) are published under their exact tag only. To update, back up the `rmt_data`
+volume (migrations only go forward), then run
+`docker compose -f deploy/docker-compose.yml pull && docker compose -f deploy/docker-compose.yml up -d`. RMT never
+checks for updates itself; the version it runs is in its log (`docker logs rmt 2>&1 | grep "Route Me There v"`),
+`docker exec rmt python -m app --version` and Settings → About.
+
+To build the image from this checkout instead, uncomment the `build:` block in `docker-compose.yml` and run
+`docker compose -f deploy/docker-compose.yml up -d --build`. The local build replaces the published image of the same
+name, and `RMT_GIT_SHA` (a build argument, default `dev`) is shown next to its version.
 
 ### After signing in
 

@@ -326,6 +326,11 @@ class MessageOut(BaseModel):
     message: str = ""
 
 
+class VersionOut(BaseModel):
+    version: str  # SemVer from backend/pyproject.toml
+    git_sha: str  # commit the image was built from (RMT_GIT_SHA), "dev" for a source checkout
+
+
 # ---------------------------------------------------------------- backends
 _MAC_CHARS = set("0123456789abcdefABCDEF")
 

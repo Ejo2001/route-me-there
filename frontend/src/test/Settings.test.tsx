@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Settings from "@/pages/Settings";
 import { ToastProvider } from "@/components/ui/toast";
+import { APP_VERSION } from "@/lib/version";
 
 const SETTINGS = {
   name: "RMT Gateway", endpoint_slug: null, api_paths: ["/v1"], public_base_url: null, allow_v1_on_admin_port: true, require_api_keys: true, emulate_requested_model: true, log_chat_content: false,
@@ -71,5 +72,47 @@ describe("<Settings />", () => {
     await waitFor(() => expect(screen.getByTestId("save-status")).toHaveTextContent("Gateway identity & network saved"));
     const put = fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT").at(-1)!;
     expect(JSON.parse(String(put[1]?.body))).toEqual({ name: "Homelab AI", endpoint_slug: "lab", public_base_url: "http://192.168.1.10:8000" });
+  });
+
+  const renderAbout = async (version: Record<string, string> | null) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === "/api/version") {
+          return version ? new Response(JSON.stringify(version), { status: 200, headers: { "Content-Type": "application/json" } }) : new Response("{}", { status: 500 });
+        }
+        return new Response(JSON.stringify(SETTINGS), { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <Settings />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    return screen.findByRole("region", { name: "About" });
+  };
+
+  it("shows the server's version and build next to the web UI's in About", async () => {
+    const about = await renderAbout({ version: APP_VERSION, git_sha: "0123456789abcdef0123456789abcdef01234567" });
+    await waitFor(() => expect(screen.getByTestId("about-server-version")).toHaveTextContent(`v${APP_VERSION} (0123456)`));
+    expect(screen.getByTestId("about-ui-version")).toHaveTextContent(`v${APP_VERSION}`);
+    expect(about).toHaveTextContent("never checks for updates");
+    const link = screen.getByRole("link", { name: "release notes on GitHub" });
+    expect(link).toHaveAttribute("href", "https://github.com/Ejo2001/route-me-there/releases");
+    expect(link).toHaveAttribute("rel", "noreferrer noopener");
+    expect(screen.queryByTestId("about-stale-ui")).toBeNull();
+  });
+
+  it("asks for a reload when the server runs another version than this page", async () => {
+    await renderAbout({ version: "9.9.9", git_sha: "dev" });
+    expect(await screen.findByTestId("about-stale-ui")).toHaveTextContent(`loaded from v${APP_VERSION}, but the server now runs v9.9.9`);
+    expect(screen.getByTestId("about-server-version")).toHaveTextContent("v9.9.9 (dev)");
+  });
+
+  it("says unknown when the server's version cannot be read", async () => {
+    await renderAbout(null);
+    await waitFor(() => expect(screen.getByTestId("about-server-version")).toHaveTextContent("unknown"));
   });
 });

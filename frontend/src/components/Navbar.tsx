@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAppTheme } from "@/hooks/useAppTheme";
 import { api, isAdmin } from "@/lib/api";
+import { APP_VERSION } from "@/lib/version";
 
 /** Fired by the Settings page when the kiosk switch changes, so the header icon follows at once. */
 export const KIOSK_CHANGED_EVENT = "rmt-kiosk-changed";
@@ -74,7 +75,10 @@ export function Navbar({ connected }: { connected: boolean }) {
         <Link to="/" aria-label="RMT home" title="Back to the home page" className="group -mx-1.5 flex cursor-pointer items-center rounded-lg px-1.5 py-1 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400">
           <Logo />
         </Link>
-        <nav className="ml-4 hidden items-center gap-1 md:flex">
+        <span className="-ml-2 hidden select-none text-[11px] font-medium tabular-nums text-muted-foreground sm:inline" data-testid="app-version" title={`Route Me There v${APP_VERSION}`}>
+          v{APP_VERSION}
+        </span>
+        <nav className="ml-2 hidden items-center gap-1 md:flex">
           {links.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}

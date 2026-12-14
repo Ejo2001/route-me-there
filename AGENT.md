@@ -126,6 +126,33 @@ reasoning models before they wrote any answer. The block shows reasoning (and in
 `splitThinking`) in a collapsible "Reasoning / Thought" section above the "Answer". An optional `route` body (a `RouteCreate`) makes
 the request follow that unsaved rule instead of the stored ones.
 
+### Versioning
+`backend/pyproject.toml` is the only place the version is written; `scripts/bump_version.py <semver>` changes it and
+the copies that must match (`backend/uv.lock`, `frontend/package.json`, both version fields of `package-lock.json`),
+and `--check` fails when they differ (CI job `Versions · pyproject.toml = package.json`). `app/version.py`:
+`get_version()` reads the installed package (`importlib.metadata`, `0.0.0+unknown` when not installed; PEP 440
+pre-releases such as `1.1.0rc1` are shown as SemVer `1.1.0-rc.1`), `git_sha()` is `RMT_GIT_SHA` (a Dockerfile build
+argument baked into the image's environment, default `dev`), `product_line()` = `Route Me There v1.1.0 (abc1234)`:
+the first banner line (`__main__.banner_lines`) and `python -m app --version` (argparse, exits before the settings are
+read; `main(argv=())`, so tests call `main()`). `FastAPI(version=get_version())` puts it in OpenAPI and the Swagger
+title. `GET /api/version` (`api/about.py`, `require_user`) returns `{version, git_sha}`; it is never on the inference
+port (`InferenceApp`) or in `/healthz`. The web UI's version is `package.json`'s, compiled in by `vite.config.ts`
+`define` as `__APP_VERSION__` (`lib/version.ts` `APP_VERSION`, `versionLabel`): a label next to the Navbar logo and
+Settings → About, which also shows `/api/version` and warns when the two differ (a stale page after an upgrade).
+Policy (SemVer, no breaking changes within 1.x, forward-only migrations, no update checker): `docs/DEVELOPMENT.md` §9;
+release notes: `CHANGELOG.md` (Keep a Changelog, entries go under `[Unreleased]`). **Releases** (`RELEASING.md`):
+a pushed `v*.*.*` tag runs `.github/workflows/release.yml`, which has **no `uses:` at all** (plain `git` checkout,
+the runner's `docker buildx` / `gh`; images it pulls are `*_IMAGE` env values pinned by digest, which
+`check_pins.py` enforces). The `verify` job checks `bump_version.py --check <tag>` and `changelog_section.py`,
+computes the Docker Hub tags with `scripts/release_tags.py` (exact version always; `MAJOR.MINOR`, `MAJOR`, `latest`
+only for a final release that is the newest it covers; pre-releases only the exact tag), and runs both suites in the
+base images `deploy/Dockerfile` pins. `publish` (the only job with `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`) boots an
+amd64 build before logging in, then pushes `docker.io/ejo2001/route-me-there` for amd64 + arm64 (QEMU) with
+provenance `mode=max` and an SBOM, and no BuildKit cache. `release` (`contents: write`, no checkout) runs
+`gh release create`. `deploy/docker-compose.yml` pulls `ejo2001/route-me-there:1`, the one tag-only image
+`check_pins.ALLOWED_UNPINNED_IMAGES` allows for that file; `deploy/DOCKERHUB.md` is the Docker Hub overview, updated
+by hand.
+
 ### Upstream transport
 `proxy_stream.start_upstream` picks: Anthropic/Gemini → `start_translated_upstream` with the matching `Translator`
 (request builder, JSON response mapper, streaming state machine that emits OpenAI SSE chunks); Ollama → OpenAI
@@ -503,6 +530,10 @@ npm ci
 npm test                             # vitest (jsdom)
 npx tsc --noEmit -p tsconfig.json    # typecheck
 npm run build                        # tsc + vite build -> frontend/dist (served by FastAPI / copied into the image)
+
+# version (from the repository root)
+python3 scripts/bump_version.py 1.2.0   # pyproject.toml, uv.lock, package.json, package-lock.json together
+python3 scripts/bump_version.py --check # exit 1 unless every copy agrees
 ```
 
 Deploy manifests are tested by `backend/tests/test_deploy_manifests.py`; keep ports and env names in sync there.

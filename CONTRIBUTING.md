@@ -194,10 +194,14 @@ flowchart LR
 
    | Workflow | Checks |
    |---|---|
-   | **CI Tests** | `uv run pytest`; `npm test`; `npm run build` (type-check + bundle) |
+   | **CI Tests** | `uv run pytest`; `npm test`; `npm run build` (type-check + bundle); one version in every manifest (`scripts/bump_version.py --check`) |
    | **Docker Build** | `deploy/Dockerfile` builds; the image runs as non-root, boots, and keeps the dual-port contract |
    | **Security Scan** | CodeQL; dependency review; `npm audit`; `pip-audit` |
    | **Dependency Pin Check** | exact pins, lockfiles in sync, image digests, SHA-pinned actions |
+
+   A fifth workflow, **Release**, never runs on pull requests: it publishes to Docker Hub when a maintainer pushes a
+   version tag ([RELEASING.md](RELEASING.md)). If your change is user-visible, add a line under `## [Unreleased]` in
+   [CHANGELOG.md](CHANGELOG.md).
 
 10. **Review.** A maintainer reviews against the [checklist below](#-what-reviewers-look-for). Address feedback with
     new commits so the changes stay easy to follow, and reply to each comment.

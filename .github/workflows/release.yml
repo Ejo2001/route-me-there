@@ -1,0 +1,242 @@
+# Release: when a version tag is pushed, test it, publish the multi-arch image to Docker Hub and create the GitHub
+# Release. The steps a maintainer takes are in RELEASING.md.
+#
+# Written without third-party actions, so no code outside this repository and the runner image ever sees the Docker
+# Hub token: the jobs check out with plain git and use the runner's docker buildx and gh. Every image they pull is
+# pinned by digest: the *_IMAGE values below (check_pins.py checks them) and the base images deploy/Dockerfile pins
+# (tests/test_deploy_manifests.py checks those), which the test suites run in as well. Builds start from those
+# pinned inputs alone: no BuildKit cache is read, so nothing an earlier run left behind can end up in a release.
+name: Release
+
+on:
+  push:
+    # v1.2.0 and pre-releases such as v1.2.0-rc.1. Never pull requests: the token never meets code from a fork.
+    tags: ["v*.*.*"]
+
+permissions: {} # every job asks for what it needs: nothing, except the release job's contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false # never stop a release halfway through a push
+
+env:
+  REPOSITORY: docker.io/ejo2001/route-me-there
+  # QEMU, so the amd64 runner builds linux/arm64 (the same binfmt digest docker-build.yml uses).
+  BINFMT_IMAGE: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+  # The builder (the same BuildKit docker-build.yml uses). docker/setup-buildx-action would start
+  # moby/buildkit:buildx-stable-1, a tag that moves.
+  BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+  # Writes the SBOM attestation. `--sbom=true` would run docker/buildkit-syft-scanner:stable-1, a tag that moves.
+  SBOM_SCANNER_IMAGE: docker.io/docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+
+jobs:
+  verify:
+    name: Tag = versions, CHANGELOG, test suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: {} # the repository is public: the checkout needs no token
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      tags: ${{ steps.tags.outputs.tags }}
+      notes: ${{ steps.notes.outputs.notes }}
+    steps:
+      - name: Check out the tagged commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+
+      - name: The tag equals the version in pyproject.toml, package.json and both lockfiles
+        id: version
+        run: |
+          case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "::error::not a version tag: $GITHUB_REF"; exit 1 ;; esac
+          version="${GITHUB_REF_NAME#v}"
+          # Refuses anything that is not SemVer (-alpha.N / -beta.N / -rc.N pre-releases) or that a file disagrees with.
+          python3 scripts/bump_version.py --check "$version"
+          if [[ "$version" == *-* ]]; then prerelease=true; else prerelease=false; fi
+          { echo "version=$version"; echo "prerelease=$prerelease"; } >> "$GITHUB_OUTPUT"
+
+      - name: CHANGELOG.md has a section for this version
+        id: notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 scripts/changelog_section.py "$VERSION" > "$RUNNER_TEMP/notes.md"
+          delimiter="notes-$(openssl rand -hex 16)"
+          { echo "notes<<$delimiter"; cat "$RUNNER_TEMP/notes.md"; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
+
+      - name: Docker Hub tags (floating tags only move forward)
+        id: tags
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" 'v*' > "$RUNNER_TEMP/released.txt"
+          # Not piped into tr: a pipe's status is its last command's, so a failing release_tags.py would go unnoticed.
+          if ! python3 scripts/release_tags.py "$VERSION" < "$RUNNER_TEMP/released.txt" > "$RUNNER_TEMP/tags.txt"; then
+            echo "::error::scripts/release_tags.py could not work out the Docker Hub tags for $VERSION"; exit 1
+          fi
+          tags=$(tr '\n' ' ' < "$RUNNER_TEMP/tags.txt")
+          echo "Docker Hub tags: $tags"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+
+      - name: The images the test suites run in (the ones deploy/Dockerfile pins)
+        run: |
+          # The first substitution, then quit (T skips the q while nothing matched). No `| head -n 1`: pick returns
+          # sed's own status, so an unreadable Dockerfile fails here.
+          pick() { sed -nE "$1;T;q" deploy/Dockerfile; }
+          node=$(pick 's/^FROM (node:[^ ]+) AS frontend$/\1/p')
+          python=$(pick 's/^FROM (python:[^ ]+) AS runtime$/\1/p')
+          uv=$(pick 's/^COPY --from=(ghcr\.io\/astral-sh\/uv:[^ ]+) .*/\1/p')
+          for ref in "$node" "$python" "$uv"; do
+            if [[ ! "$ref" =~ ^[a-z0-9./:_-]+@sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::deploy/Dockerfile: '$ref' is not an image pinned by digest"; exit 1
+            fi
+          done
+          { echo "TEST_NODE_REF=$node"; echo "TEST_PYTHON_REF=$python"; echo "TEST_UV_REF=$uv"; } >> "$GITHUB_ENV"
+
+      - name: Frontend · vitest, tsc, vite build
+        run: |
+          docker run --rm --volume "$PWD:/src" --workdir /src/frontend "$TEST_NODE_REF" \
+            sh -c 'npm ci --no-audit --no-fund && npm test && npm run build'
+
+      - name: Backend · pytest
+        run: |
+          mkdir -p "$RUNNER_TEMP/uv"
+          container=$(docker create "$TEST_UV_REF")
+          docker cp "$container:/uv" "$RUNNER_TEMP/uv/uv"
+          docker rm "$container" > /dev/null
+          # The image's Python 3.12 (backend/.python-version); the locked dependencies, hash-checked from uv.lock.
+          docker run --rm --volume "$PWD:/src" --volume "$RUNNER_TEMP/uv/uv:/usr/local/bin/uv:ro" --workdir /src/backend \
+            --env UV_PYTHON_DOWNLOADS=never --env UV_PROJECT_ENVIRONMENT=/tmp/venv --env UV_LINK_MODE=copy \
+            "$TEST_PYTHON_REF" sh -c 'uv sync --locked && uv run --locked pytest -q -ra'
+
+  publish:
+    name: Build, smoke-test and push linux/amd64 + linux/arm64
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120 # arm64 builds under QEMU from scratch
+    permissions: {} # Docker Hub credentials come from secrets, not from the GitHub token
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      TAGS: ${{ needs.verify.outputs.tags }}
+    steps:
+      - name: Check out the tagged commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+
+      - name: Register QEMU for linux/arm64
+        run: docker run --rm --privileged "$BINFMT_IMAGE" --install arm64
+
+      - name: Start a BuildKit builder from the pinned image
+        run: |
+          docker buildx create --name rmt-release --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" --bootstrap --use
+          docker buildx inspect rmt-release
+
+      - name: Smoke-test the amd64 image before anything is pushed
+        run: |
+          docker buildx build --file deploy/Dockerfile --platform linux/amd64 --build-arg "RMT_GIT_SHA=$GITHUB_SHA" \
+            --tag rmt:release-smoke --load .
+          banner="Route Me There v$VERSION (${GITHUB_SHA:0:7})"
+          printed=$(docker run --rm rmt:release-smoke python -m app --version)
+          if [ "$printed" != "$banner" ]; then echo "::error::--version printed '$printed', expected '$banner'"; exit 1; fi
+
+          docker run --detach --name rmt-smoke --env TLS_ENABLED=false \
+            --publish 127.0.0.1:8080:8080 --publish 127.0.0.1:8000:8000 rmt:release-smoke
+          for attempt in $(seq 1 60); do
+            if curl --silent --fail --output /dev/null http://127.0.0.1:8080/healthz; then break; fi
+            if [ "$attempt" -eq 60 ]; then docker logs rmt-smoke; echo "::error::RMT did not answer /healthz within 120 seconds"; exit 1; fi
+            sleep 2
+          done
+          docker logs rmt-smoke > "$RUNNER_TEMP/smoke.log" 2>&1
+          cat "$RUNNER_TEMP/smoke.log"
+          if ! grep --fixed-strings --quiet "$banner" "$RUNNER_TEMP/smoke.log"; then
+            echo "::error::the container log does not contain '$banner'"; exit 1
+          fi
+          code=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8000/api/version)
+          if [ "$code" != 404 ]; then echo "::error::/api/version answered $code on the inference port, expected 404"; exit 1; fi
+          docker rm --force rmt-smoke > /dev/null
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::add the repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN first (RELEASING.md)"; exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Build and push the multi-arch image
+        id: push
+        run: |
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          labels=(
+            "org.opencontainers.image.title=Route Me There"
+            "org.opencontainers.image.description=Self-hosted privacy-first OpenAI-compatible gateway for local and cloud LLM servers"
+            "org.opencontainers.image.version=$VERSION"
+            "org.opencontainers.image.revision=$GITHUB_SHA"
+            "org.opencontainers.image.source=$source"
+            "org.opencontainers.image.url=$source"
+            "org.opencontainers.image.licenses=AGPL-3.0"
+            "org.opencontainers.image.created=$(date --utc +%Y-%m-%dT%H:%M:%SZ)"
+          )
+          args=()
+          for tag in $TAGS; do args+=(--tag "$REPOSITORY:$tag"); done
+          # Labels go into each platform's image config, the same values as annotations onto the multi-arch index.
+          for label in "${labels[@]}"; do args+=(--label "$label" --annotation "index:$label"); done
+          docker buildx build --file deploy/Dockerfile --platform linux/amd64,linux/arm64 \
+            --build-arg "RMT_GIT_SHA=$GITHUB_SHA" \
+            --provenance=mode=max --attest "type=sbom,generator=$SBOM_SCANNER_IMAGE" \
+            --metadata-file "$RUNNER_TEMP/metadata.json" "${args[@]}" --push .
+          digest=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "$RUNNER_TEMP/metadata.json")
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then echo "::error::no image digest in the build metadata"; exit 1; fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Pushed \`$REPOSITORY@$digest\`"
+            echo
+            echo "Tags: $(for tag in $TAGS; do printf '`%s` ' "$tag"; done)"
+            echo
+            echo "Deploy by digest: \`$REPOSITORY:$VERSION@$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout docker.io || true
+
+  release:
+    name: GitHub Release
+    needs: [verify, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # the only write permission in this workflow: creating the release
+    steps:
+      # No checkout: this job runs only the runner's gh, with the notes and digest the earlier jobs produced.
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          NOTES: ${{ needs.verify.outputs.notes }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          {
+            printf '%s\n\n' "$NOTES"
+            echo "## Docker image"
+            echo
+            echo '```bash'
+            echo "docker pull $REPOSITORY:$VERSION"
+            echo '```'
+            echo
+            echo "linux/amd64 and linux/arm64, with SBOM and provenance attestations. Pushed digest:"
+            echo
+            echo "\`$REPOSITORY:$VERSION@$DIGEST\`"
+          } > "$RUNNER_TEMP/release-notes.md"
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "Route Me There v$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md")
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}"

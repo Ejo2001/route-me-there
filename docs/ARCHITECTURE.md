@@ -877,13 +877,13 @@ host in `index.html`, `src/index.css` or `tailwind.config.js`.
 running it does not:
 
 ```bash
-# on a connected machine
-docker build -f deploy/Dockerfile -t rmt:latest .
-docker save rmt:latest | gzip > rmt-image.tar.gz
+# on a connected machine: the published image the Compose file names (or build it: deploy/README.md)
+docker pull --platform linux/amd64 ejo2001/route-me-there:1   # linux/arm64 for a Raspberry Pi
+docker save ejo2001/route-me-there:1 | gzip > rmt-image.tar.gz
 
 # copy rmt-image.tar.gz and the repository's deploy/ folder across, then on the isolated host
 docker load < rmt-image.tar.gz
-docker compose -f deploy/docker-compose.yml up -d --no-build
+docker compose -f deploy/docker-compose.yml up -d --pull never
 ```
 
 On an air-gapped Kubernetes cluster, push the image to the internal registry (pinned by digest) and replace the
@@ -1068,7 +1068,7 @@ wake servers through webhook relays.
 | GitHub Actions | every `uses:` pinned to a full commit SHA, release tag in a comment | the CI pin check |
 | Vendored Swagger UI | byte-identical copy of `swagger-ui-dist@5.34.1`, `sha512` recorded | README in `backend/app/vendor/swagger-ui/` |
 
-The CI pipelines that enforce this are described in [DEVELOPMENT.md](DEVELOPMENT.md#9-continuous-integration).
+The CI pipelines that enforce this are described in [DEVELOPMENT.md](DEVELOPMENT.md#10-continuous-integration).
 
 **The build toolchain is pinned as well.** `uv.lock` pins the dependency tree but not the build backend, and uv
 builds this project whenever it installs it (for example during the image's final `uv sync --frozen --no-dev`).

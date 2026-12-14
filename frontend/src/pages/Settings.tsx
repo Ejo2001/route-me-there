@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Copy, Globe, KeyRound, Loader2, Lock, Save, Server, ShieldCheck, Tv, UserRound, Waypoints, type LucideIcon } from "lucide-react";
+import { AlertCircle, Check, Copy, Globe, Info, KeyRound, Loader2, Lock, Save, Server, ShieldCheck, Tv, UserRound, Waypoints, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useOptionalAuth } from "@/auth";
@@ -11,7 +11,8 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
-import { api, ApiError, endpointUrls, type ApiKey, type GatewaySettings, type GatewaySettingsPatch } from "@/lib/api";
+import { api, ApiError, endpointUrls, type ApiKey, type GatewaySettings, type GatewaySettingsPatch, type VersionInfo } from "@/lib/api";
+import { APP_VERSION, versionLabel } from "@/lib/version";
 
 /** One switch row inside a section card: label + explanation on the left, the switch on the right. */
 function ToggleRow({ id, label, description, checked, onCheckedChange, warn, disabled, children }: { id: string; label: string; description: ReactNode; checked: boolean; onCheckedChange: (v: boolean) => void; warn?: string; disabled?: boolean; children?: ReactNode }) {
@@ -222,6 +223,56 @@ function SaveStatus({ state }: { state: SaveState }) {
       {state.kind === "error" && <AlertCircle className="h-3.5 w-3.5" />}
       {state.kind === "idle" ? "Changes apply immediately" : state.kind === "saving" ? "Saving…" : state.message}
     </div>
+  );
+}
+
+/** Where a user reads about releases. Only a link: RMT itself never checks for updates. */
+const RELEASES_URL = "https://github.com/Ejo2001/route-me-there/releases";
+
+/** Settings → About: the version of the web UI bundle and what the server runs (GET /api/version). */
+function AboutSection() {
+  const [server, setServer] = useState<VersionInfo | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.version().then(
+      (info) => {
+        if (!live) return;
+        if (typeof info?.version === "string") setServer(info);
+        else setFailed(true);
+      },
+      () => live && setFailed(true),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const stale = server !== null && server.version !== APP_VERSION;
+  return (
+    <Section icon={Info} accent="bg-sky-500/15 text-sky-500" title="About" description="The version of Route Me There this gateway runs. Include it when you report a bug.">
+      <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-[140px_minmax(0,1fr)]">
+        <dt className="text-muted-foreground">Server</dt>
+        <dd className="font-mono" data-testid="about-server-version" title={server ? `Version ${server.version}, commit ${server.git_sha}` : undefined}>
+          {server ? versionLabel(server.version, server.git_sha) : failed ? "unknown" : "…"}
+        </dd>
+        <dt className="text-muted-foreground">Web UI</dt>
+        <dd className="font-mono" data-testid="about-ui-version">
+          {versionLabel(APP_VERSION)}
+        </dd>
+      </dl>
+      {stale && (
+        <p data-testid="about-stale-ui" className="mt-3 text-xs text-amber-600 dark:text-amber-400">
+          This page was loaded from v{APP_VERSION}, but the server now runs v{server.version}. Reload the page to get the matching web UI.
+        </p>
+      )}
+      <p className="mt-4 border-t border-border pt-4 text-xs leading-relaxed text-muted-foreground">
+        RMT never checks for updates or contacts anyone on its own. To see what changed and whether a newer version exists, read the{" "}
+        <a href={RELEASES_URL} target="_blank" rel="noreferrer noopener" className="font-medium text-foreground underline underline-offset-2 hover:text-sky-500">
+          release notes on GitHub
+        </a>
+        .
+      </p>
+    </Section>
   );
 }
 
@@ -477,6 +528,8 @@ export default function Settings() {
           </div>
         </form>
       </Section>
+
+      <AboutSection />
     </div>
   );
 }

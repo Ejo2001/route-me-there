@@ -58,26 +58,42 @@ balancers together like building blocks, then test the draft with a real request
 
 ## 🚀 Quickstart
 
-### 🐳 Option A: Docker Compose (recommended)
+### 🐳 Option A: Docker (recommended)
 
-You need Docker with Compose v2 on a 64-bit host, x86 or ARM (`linux/amd64`, `linux/arm64`: a Raspberry Pi 4 / 5
-with a 64-bit OS works). Nothing else: no `.env` file, no environment variables.
+You need Docker on a 64-bit host, x86 or ARM (`linux/amd64`, `linux/arm64`: a Raspberry Pi 4 / 5 with a 64-bit OS
+works). The image is published on Docker Hub as
+[`ejo2001/route-me-there`](https://hub.docker.com/r/ejo2001/route-me-there). Nothing else is needed: no `.env` file,
+no environment variables.
 
 ```bash
-git clone https://github.com/Ejo2001/route-me-there.git
-cd route-me-there
-docker compose -f deploy/docker-compose.yml up -d --build
+docker run -d --name rmt --restart unless-stopped --network host -v rmt_data:/data ejo2001/route-me-there:1
+```
+
+Or with Docker Compose (v2), using the repository's Compose file:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/Ejo2001/route-me-there/main/deploy/docker-compose.yml
+docker compose up -d
 ```
 
 Then open **`https://<your-host>:8443`**. The certificate is self-signed, so your browser will warn once; accept it
-to continue.
+to continue. The setup wizard asks for a setup code, which RMT prints in its log (`docker logs rmt`).
+
+The `1` tag always points at the newest 1.x release. 1.x has no breaking changes, so updating is
+`docker compose pull && docker compose up -d` (or `docker pull` and re-create the container). Back up the `rmt_data`
+volume first ([versioning policy](docs/DEVELOPMENT.md#9-versioning-and-releases)). To stay on one release, use its
+exact tag, for example `ejo2001/route-me-there:1.1.0`.
 
 <details>
 <summary>🍏 <b>Docker Desktop (macOS / Windows)?</b></summary>
 
-The Compose file uses `network_mode: host` so Wake-on-LAN magic packets can reach your LAN. Docker Desktop does not
-support host networking: in `deploy/docker-compose.yml`, comment out `network_mode: host` and uncomment the `ports:`
-block. Wake-on-LAN then needs a per-server **webhook relay** (a small service on your LAN that sends the packet).
+Both commands use host networking so Wake-on-LAN magic packets can reach your LAN. Docker Desktop does not support
+host networking:
+
+- With `docker run`, replace `--network host` with `-p 8443:8443 -p 8000:8000`.
+- With Compose, comment out `network_mode: host` and uncomment the `ports:` block in `docker-compose.yml`.
+
+Wake-on-LAN then needs a per-server **webhook relay** (a small service on your LAN that sends the packet).
 
 </details>
 
@@ -85,16 +101,25 @@ block. Wake-on-LAN then needs a per-server **webhook relay** (a small service on
 <summary>⚙️ <b>Optional settings</b></summary>
 
 Everything has a working default. To change something (pre-create the admin account, pin the secret, use
-PostgreSQL, trust a reverse proxy), copy [`deploy/.env.example`](deploy/.env.example) to `deploy/.env` and edit it.
+PostgreSQL, trust a reverse proxy), copy [`deploy/.env.example`](deploy/.env.example) to `.env` next to
+`docker-compose.yml` and edit it.
 SQLite, the generated secret and the TLS certificate live in the `rmt_data` Docker volume.
 See [`deploy/README.md`](deploy/README.md) for the full reference.
 
 </details>
 
-### 💻 Option B: Run from source
+### 🛠️ Option B: Build from source
 
-You need [**uv**](https://docs.astral.sh/uv/) (it installs Python 3.12 for you) and **Node.js 22** (20 and 24 work
-too).
+**Your own image.** Clone the repository, uncomment the `build:` block in `deploy/docker-compose.yml`, and build:
+
+```bash
+git clone https://github.com/Ejo2001/route-me-there.git
+cd route-me-there
+docker compose -f deploy/docker-compose.yml up -d --build
+```
+
+**Without Docker.** You need [**uv**](https://docs.astral.sh/uv/) (it installs Python 3.12 for you) and
+**Node.js 22** (20 and 24 work too).
 
 ```bash
 git clone https://github.com/Ejo2001/route-me-there.git
@@ -115,6 +140,25 @@ uv run python -m app
 
 Open **`https://localhost:8443`**. Want hot reload while you hack on it? See the
 [development guide](docs/DEVELOPMENT.md#5-running-rmt-locally).
+
+### 🔢 Which version am I running?
+
+- **Web UI:** next to the logo in the header, and under **Settings → About**, which also shows the server's
+  build.
+- **Logs:** the startup banner names the version and the commit the image was built from:
+
+  ```bash
+  docker logs rmt 2>&1 | grep "Route Me There v"    # Route Me There v1.1.0 (abc1234)
+  ```
+
+- **CLI:** `docker exec rmt python -m app --version` prints the same line.
+- **Image:** `docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}'
+  ejo2001/route-me-there:1`.
+- **API:** `GET /api/version` for any signed-in account.
+
+RMT never checks for updates on its own. To hear about new versions, watch the
+[releases](https://github.com/Ejo2001/route-me-there/releases) (*Watch → Custom → Releases*); see
+[CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ### 🎉 Your first five minutes
 
@@ -390,8 +434,10 @@ Details: [Architecture §4.5](docs/ARCHITECTURE.md#45-client-identity-and-x-forw
 | Document | What's inside |
 |---|---|
 | 🏗️ [**Architecture deep-dive**](docs/ARCHITECTURE.md) | The ASGI event loop and dual listeners, the FIFO gateway queue, the data layer and why SQLite means one replica, the offline security model, WebSocket topology updates and the kiosk auto-fit camera. |
-| 🛠️ [**Development guide**](docs/DEVELOPMENT.md) | Local setup with uv and npm, running the backend and the Vite dev server, running the test suites, CI. |
+| 🛠️ [**Development guide**](docs/DEVELOPMENT.md) | Local setup with uv and npm, running the backend and the Vite dev server, running the test suites, versioning, CI. |
 | 🚢 [**Deployment notes**](deploy/README.md) | Docker Compose, Kubernetes and the environment variable reference. |
+| 📝 [**Changelog**](CHANGELOG.md) | What changed in each release. |
+| 🏷️ [**Releasing**](RELEASING.md) | How a version is tagged and published to Docker Hub, and the one-time setup. |
 | 🤝 [**Contributing**](CONTRIBUTING.md) | Core tenets, the pull request process, dependency rules, licensing of contributions. |
 | 🤖 [**AGENT.md**](AGENT.md) | A dense map of the codebase and the repository rules (written for coding agents, useful for humans). |
 

@@ -1,4 +1,4 @@
-# CI tests: the backend (pytest) and frontend (vitest, tsc, vite build) suites.
+# CI tests: the backend (pytest) and frontend (vitest, tsc, vite build) suites, and one version in every manifest.
 #
 # The same commands as AGENT.md §5 and docs/DEVELOPMENT.md, so "green on my machine" and "green in CI" mean the same.
 # Every action is pinned to a full commit SHA with its release tag in the trailing comment; dependency-pin-check.yml
@@ -25,6 +25,21 @@ env:
   NODE_VERSION: "22"
 
 jobs:
+  versions:
+    name: Versions · pyproject.toml = package.json
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: One version in backend/pyproject.toml, frontend/package.json and both lockfiles
+        # backend/pyproject.toml is the source of truth (docs/DEVELOPMENT.md §9); the script uses only the standard
+        # library, so the runner's python3 runs it. Fix a failure with `python3 scripts/bump_version.py <version>`.
+        run: python3 scripts/bump_version.py --check
+
   backend:
     name: Backend · pytest
     runs-on: ubuntu-24.04
