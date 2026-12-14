@@ -525,3 +525,31 @@ async def test_unparsable_json_bodies_are_a_400_never_a_500(client, make_backend
     resp = await client.post(path, content=body, headers={**auth_header(key["raw_key"]), "Content-Type": "application/json"})
     assert resp.status_code == 400 and resp.json()["error"]["code"] == "invalid_json", resp.text
     assert fake.requests == []
+
+
+# ------------------------------------------------------------------ an upload that cannot be re-sent
+async def test_an_upload_that_cannot_be_re_sent_is_a_400_with_its_event_and_log_row(app, client, make_backend, make_route, make_api_key, fake_transport, auth_header, events):
+    """A `*` rule passes the client's model upstream as is; one carrying the multipart boundary cannot be re-encoded.
+    That (any UploadError while routing) is the client's 400, finished like every routing error: REQUEST_FAILED,
+    a request log row (the rpd quota counts it), nothing held."""
+    srv, fake = await _media(make_backend, fake_transport, "speaches")
+    await make_route(public_model_name="*", primary_backend_id=srv["id"])
+    key = await make_api_key()
+    events()
+    body = (
+        b'--XyZ\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper--XyZ\r\n'
+        b'--XyZ\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n'
+        b"--XyZ--\r\n"
+    )
+    headers = {**auth_header(key["raw_key"]), "Content-Type": "multipart/form-data; boundary=XyZ"}
+    resp = await client.post("/v1/audio/transcriptions", content=body, headers=headers)
+    assert resp.status_code == 400, resp.text
+    error = resp.json()["error"]
+    assert error["code"] == "invalid_upload" and error["type"] == "invalid_request_error" and "boundary" in error["message"]
+    assert fake.requests == []
+    await _settle(app)
+    failed = [e for e in events() if e["type"] == "REQUEST_FAILED"]
+    assert len(failed) == 1 and failed[0]["status_code"] == 400 and failed[0]["endpoint"] == "audio.transcriptions"
+    [log] = await _logs(app)
+    assert (log.endpoint, log.status_code, log.public_model_name) == ("audio.transcriptions", 400, "whisper--XyZ")
+    assert app.state.router_engine.load.active(srv["id"]) == 0 and not len(app.state.router_engine.in_flight)

@@ -154,9 +154,9 @@ class MultipartUpload:
         re-emitted as is, under headers rebuilt from what was parsed (`_part_headers`)."""
         fields = dict(fields or {})
         delimiter = b"--" + self.boundary.encode("ascii")
-        for value in fields.values():
+        for name, value in fields.items():
             if value is not None and delimiter in value.encode("utf-8"):
-                raise UploadError(400, "a field value contains the multipart boundary")
+                raise UploadError(400, f"The value RMT sends for the form field '{name}' contains the multipart boundary: use another boundary.")
         segments: list[bytes | tuple[int, int]] = []
         written: set[str] = set()
         for part in self.parts:

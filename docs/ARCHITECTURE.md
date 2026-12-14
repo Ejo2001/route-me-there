@@ -463,7 +463,9 @@ switch measures time to the first byte of the answer.
   `Content-Disposition` made from the name and filename RMT parsed, plus its own `Content-Type`, so the server reads
   the same fields RMT checked the model ACL and routed on. Headers that parsers read differently (a repeated
   `Content-Disposition` header or parameter, an RFC 2231 `name*=` / `filename*=`, a control character) and a second
-  `model` field are a `400 invalid_upload` before anything is routed. The spool is closed when routing ends.
+  `model` field are a `400 invalid_upload` before anything is routed. An upload that cannot be re-sent the way an
+  attempt needs it (a `*` rule passing on a model name that carries the boundary) is a `400 invalid_upload` too,
+  finished like any routing error: `REQUEST_FAILED` and a request log row. The spool is closed when routing ends.
 - JSON media bodies (speech, image generation, a JSON video job) are parsed in memory, so they have their own cap,
   `MAX_JSON_BODY_KB` (default 1024), checked like the upload cap (`413 body_too_large`). A body that does not parse,
   nested too deep included, is a `400 invalid_json`.

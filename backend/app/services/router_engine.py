@@ -58,6 +58,7 @@ from app.services.gateway_state import GatewayRuntime
 from app.services.health_worker import HealthWorker
 from app.services.media_transport import start_media_upstream
 from app.services.metrics import Metrics
+from app.services.multipart import UploadError
 from app.services.proxy_stream import SSE_DONE, UpstreamError, UpstreamStart, read_until, start_upstream
 from app.services.target_settings import resolve as resolve_settings
 from app.services.translators import delta_chars, estimate_prompt_tokens, estimate_tokens, extract_delta_text, extract_response_text, request_content_summary, stream_usage
@@ -310,6 +311,13 @@ class RouterEngine:
             await self._record(ctx, None, exc.status_code, None, None)
             await self._publish(self._event(ctx, "REQUEST_FAILED", model=ctx.model, status_code=exc.status_code, message=exc.message))
             raise
+        except UploadError as exc:
+            # The upload cannot be sent as this attempt needs it (a field value carrying the boundary, ...): the
+            # client's error, finished like a routing error instead of escaping as a 500.
+            error = RoutingError(exc.status_code, exc.message, exc.code, "invalid_request_error" if exc.status_code < 500 else "server_error")
+            await self._record(ctx, None, error.status_code, None, None)
+            await self._publish(self._event(ctx, "REQUEST_FAILED", model=ctx.model, status_code=error.status_code, message=error.message))
+            raise error from None
         except asyncio.CancelledError:
             # The client hung up while the request was still being routed (waiting for a slot, a wake-up or the first
             # token): free what it held and close it like an abandoned body, so no topology keeps a ghost.

@@ -236,7 +236,8 @@ byte, positional reads, exact Content-Length; the boundary is quoted only when i
 are never forwarded: `_part_headers` rebuilds each from the parsed name / filename plus the part's Content-Type, and
 `_refuse_ambiguous` 400s what parsers read differently (repeated Content-Disposition header or parameter, `name*=` /
 `filename*=`, control characters), as does a second `model` field (`tests.fakes.starlette_form` reads an upload by
-python-multipart's last-wins rules); `route_media` closes
+python-multipart's last-wins rules); an `UploadError` while routing (`encode` refusing a value that carries the
+boundary) is finished in `handle` like a `RoutingError` (400, `REQUEST_FAILED`, log row); `route_media` closes
 the spool once routing ends. `_attempt` sends media to `media_transport.start_media_upstream` (chat still calls
 `start_upstream`, untouched): the provider's `MediaAdapter` (`media_adapters.MEDIA_ADAPTERS`, default OpenAI
 passthrough with `model` rewritten) builds an `UpstreamCall`; extra body is merged after the mapping minus
