@@ -7,6 +7,8 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -19,6 +21,7 @@ from app.services.hardware import HardwareMonitor
 from app.services.health_worker import HealthWorker
 from app.services.metrics import Metrics
 from app.services.router_engine import RouterEngine, RoutingError
+from app.services.target_settings import redact_validation_error
 from app.services.wol_service import WolService
 
 log = logging.getLogger("rmt.bootstrap")
@@ -112,6 +115,12 @@ def include_routers(app: FastAPI) -> None:
     @app.exception_handler(ApiKeyRejected)
     async def _key_rejected(_: Request, exc: ApiKeyRejected):
         return exc.response
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        # FastAPI's own 422, except that a custom header value (Advanced Settings) is never echoed back.
+        errors = [redact_validation_error(error) for error in exc.errors()]
+        return await request_validation_exception_handler(request, RequestValidationError(errors, body=exc.body))
 
 
 RESERVED_PREFIXES = ("/api", "/v1", "/metrics", "/healthz", "/readyz", "/openapi.json")

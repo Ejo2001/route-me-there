@@ -6,6 +6,8 @@ import json
 import logging
 import time
 import uuid
+from dataclasses import dataclass, field
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -14,8 +16,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_permission, require_user
-from app.api.schemas import RouteCreate, RouteOut, RouteTestRequest, RouteUpdate
+from app.api.schemas import RouteCreate, RouteOut, RouteTestRequest, RouteUpdate, TargetSettingsIn
+from app.core.security import SecretBox
 from app.db.models import BackendServer, ModelRoute, ModelRouteRaceTarget, OfflinePolicy, RoutingMode, User, acl_allows
+from app.services import target_settings
 from app.services.router_engine import ProxyRequest, RoutingError
 from app.services.translators import extract_delta_text
 
@@ -82,7 +86,84 @@ async def _validate(session: AsyncSession, body: RouteCreate | RouteUpdate) -> N
             raise HTTPException(status_code=422, detail=f"wake_if_sleeping requires Wake-on-LAN on {backends[target.backend_id].name}")
 
 
-def _apply(route: ModelRoute, body: RouteCreate | RouteUpdate) -> None:
+# A target whose settings the request body left out keeps what is stored.
+KEEP: Any = object()
+
+
+@dataclass
+class EncodedSettings:
+    """Every target's Advanced Settings in stored form (or KEEP), ready for `_apply`."""
+
+    primary: Any = KEEP
+    fallback: Any = KEEP
+    members: dict[int, Any] = field(default_factory=dict)  # backend id -> stored settings or KEEP
+
+
+def _slots(route: ModelRoute) -> dict[str, Any]:
+    """A saved rule's stored settings by slot (primary, fallback, b<backend id>)."""
+    return {
+        "primary": route.primary_params,
+        "fallback": route.fallback_params,
+        **{f"b{t.backend_id}": t.params for t in route.race_targets},
+    }
+
+
+def _slot_label(slot: str) -> str:
+    return {"primary": "primary", "fallback": "fallback"}.get(slot, f"member (server {slot[1:]})")
+
+
+async def _encode_settings(session: AsyncSession, box: SecretBox, body: RouteCreate | RouteUpdate, route: ModelRoute | None) -> EncodedSettings:
+    """The stored form of the Advanced Settings in `body`: new header values encrypted, masked ones taken from where
+    they are stored now, i.e. before this save (`ref`, else the same slot of `route`, the rule being saved). A `ref` may
+    name another rule ("Copy to all members", shared blocks): whoever may save rules may already edit that one, and
+    its value is only reused, never shown. Targets the body leaves out are KEEP."""
+    wanted: list[tuple[str, TargetSettingsIn | None]] = []
+    if "primary_params" in body.model_fields_set:
+        wanted.append(("primary", body.primary_params))
+    if "fallback_params" in body.model_fields_set:
+        wanted.append(("fallback", body.fallback_params))
+    for target in body.race_targets:
+        if "params" in target.model_fields_set:
+            wanted.append((f"b{target.backend_id}", target.params))
+
+    own_id = route.id if route is not None else None
+    stored: dict[tuple[int | None, str], Any] = {}
+    if route is not None:
+        stored.update({(own_id, slot): value for slot, value in _slots(route).items()})
+    other_ids = {
+        int(h.ref.split(":", 1)[0])
+        for _, settings in wanted if settings is not None
+        for h in settings.headers if h.value == target_settings.MASK and h.ref
+    } - {own_id}
+    if other_ids:
+        for other in (await session.execute(select(ModelRoute).where(ModelRoute.id.in_(other_ids)))).scalars().unique():
+            stored.update({(other.id, slot): value for slot, value in _slots(other).items()})
+
+    encoded = EncodedSettings()
+    for slot, settings in wanted:
+        def stored_header(ref: str | None, name: str, slot: str = slot) -> str | None:
+            if ref:
+                route_id, ref_slot = ref.split(":", 1)
+                return target_settings.stored_header_token(stored.get((int(route_id), ref_slot)), name)
+            return target_settings.stored_header_token(stored.get((own_id, slot)), name)
+
+        try:
+            value = target_settings.encode(settings.model_dump() if settings is not None else None, box, stored_header)
+        except target_settings.MissingStoredHeader as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Custom header '{exc.name}' on the {_slot_label(slot)}: its stored value is gone, enter it again.",
+            ) from None
+        if slot == "primary":
+            encoded.primary = value
+        elif slot == "fallback":
+            encoded.fallback = value
+        else:
+            encoded.members[int(slot[1:])] = value
+    return encoded
+
+
+def _apply(route: ModelRoute, body: RouteCreate | RouteUpdate, settings: EncodedSettings | None = None) -> None:
     route.public_model_name = body.public_model_name
     route.routing_mode = body.routing_mode
     route.primary_backend_id = body.primary_backend_id
@@ -97,8 +178,14 @@ def _apply(route: ModelRoute, body: RouteCreate | RouteUpdate) -> None:
     route.race_strategy = body.race_strategy
     route.timeout_seconds = body.timeout_seconds
     route.balanced_models = []  # legacy model-list balancer, no longer used
+    settings = settings or EncodedSettings()
+    if settings.primary is not KEEP:
+        route.primary_params = settings.primary
+    if settings.fallback is not KEEP:
+        route.fallback_params = settings.fallback
     # Keep the row of a server that stays in the race: replacing it would insert the same (route, backend) pair
-    # before the old row is deleted and trip the unique constraint.
+    # before the old row is deleted and trip the unique constraint. The row keeps its settings unless the body
+    # sends new ones.
     existing = {t.backend_id: t for t in route.race_targets}
     targets = []
     for t in body.race_targets:
@@ -106,6 +193,9 @@ def _apply(route: ModelRoute, body: RouteCreate | RouteUpdate) -> None:
         target.upstream_model_name = t.upstream_model_name
         target.priority_weight = t.priority_weight
         target.wake_if_sleeping = t.wake_if_sleeping
+        member = settings.members.get(t.backend_id, KEEP)
+        if member is not KEEP:
+            target.params = member
         targets.append(target)
     route.race_targets = targets
 
@@ -124,10 +214,11 @@ async def list_routes(session: AsyncSession = Depends(get_db)):
 
 
 @router.post("", response_model=RouteOut, status_code=status.HTTP_201_CREATED, dependencies=[manage])
-async def create_route(body: RouteCreate, session: AsyncSession = Depends(get_db)):
+async def create_route(body: RouteCreate, request: Request, session: AsyncSession = Depends(get_db)):
     await _validate(session, body)
+    settings = await _encode_settings(session, request.app.state.secret_box, body, None)
     route = ModelRoute()
-    _apply(route, body)
+    _apply(route, body, settings)
     session.add(route)
     try:
         await session.commit()
@@ -145,12 +236,14 @@ async def _draft_route(request: Request, body: RouteCreate) -> ModelRoute:
     """A detached, never stored ModelRoute built from an unsaved canvas draft, with its servers loaded."""
     async with request.app.state.db.session_factory() as session:
         await _validate(session, body)
+        # The draft's settings apply too; masked header values come from the saved rules they were copied from.
+        settings = await _encode_settings(session, request.app.state.secret_box, body, None)
         ids = {t.backend_id for t in body.race_targets} | {i for i in (body.primary_backend_id, body.fallback_backend_id) if i is not None}
         rows = (await session.execute(select(BackendServer).where(BackendServer.id.in_(ids)))).scalars().all() if ids else []
         session.expunge_all()
     backends = {b.id: b for b in rows}
     route = ModelRoute()
-    _apply(route, body)
+    _apply(route, body, settings)
     route.primary_backend = backends.get(body.primary_backend_id) if body.primary_backend_id is not None else None
     route.fallback_backend = backends.get(body.fallback_backend_id) if body.fallback_backend_id is not None else None
     for target in route.race_targets:
@@ -286,10 +379,11 @@ async def get_route(route_id: int, session: AsyncSession = Depends(get_db)):
 
 
 @router.put("/{route_id}", response_model=RouteOut, dependencies=[manage])
-async def update_route(route_id: int, body: RouteUpdate, session: AsyncSession = Depends(get_db)):
+async def update_route(route_id: int, body: RouteUpdate, request: Request, session: AsyncSession = Depends(get_db)):
     route = await _get_or_404(session, route_id)
     await _validate(session, body)
-    _apply(route, body)
+    settings = await _encode_settings(session, request.app.state.secret_box, body, route)
+    _apply(route, body, settings)
     try:
         await session.commit()
     except IntegrityError:

@@ -8,7 +8,8 @@ from typing import Any, Literal
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from app.db.models import DEFAULT_WORKSPACE, BackendStatus, OfflinePolicy, ProviderType, RoutingMode, UserRole
-from app.services import avatars
+from app.services import avatars, target_settings
+from app.services.target_settings import MASK
 
 
 # ---------------------------------------------------------------- auth
@@ -554,6 +555,129 @@ class DiscoverResult(BaseModel):
     new_models: list[str] = Field(default_factory=list)
 
 
+# ---------------------------------------------------------------- per-target advanced settings
+# What a rule adds to the requests sent to one target (services/target_settings.py). "override" always replaces what
+# the client sent, "default" only fills in what it left out.
+SettingMode = Literal["default", "override"]
+ThinkingLevel = Literal["off", "low", "medium", "high"]
+ParamName = Literal[
+    "temperature", "top_p", "top_k", "min_p", "max_tokens", "presence_penalty", "frequency_penalty",
+    "repetition_penalty", "seed", "stop",
+]
+
+
+class ParamSetting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: ParamName
+    value: Any
+    mode: SettingMode = "override"
+
+    @model_validator(mode="after")
+    def _typed(self):
+        self.value = target_settings.param_value(self.name, self.value)
+        return self
+
+
+class ThinkingSetting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    level: ThinkingLevel
+    mode: SettingMode = "override"
+
+
+class CustomHeaderIn(BaseModel):
+    """A custom header. `value` is the new value, or MASK to keep the value stored for this header name: on the target
+    named by `ref` (where the API said it is stored, e.g. after "Copy to all members"), else on this same target."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    value: str
+    ref: str | None = Field(default=None, pattern=target_settings.REF_PATTERN)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str):
+        value = value.strip()
+        problem = target_settings.header_name_problem(value)
+        if problem:
+            raise ValueError(f"header name {problem}")
+        return value
+
+    @field_validator("value")
+    @classmethod
+    def _value(cls, value: str):
+        if value == MASK:
+            return value
+        problem = target_settings.header_value_problem(value)
+        if problem:
+            raise ValueError(f"header value {problem}")  # never quotes the value
+        return value
+
+
+class TargetSettingsIn(BaseModel):
+    """Advanced Settings of one target, versioned (`v`). Header values are encrypted at rest and never returned."""
+
+    model_config = ConfigDict(extra="forbid")
+    v: Literal[1] = 1
+    params: list[ParamSetting] = Field(default_factory=list, max_length=len(target_settings.PARAM_NAMES))
+    thinking: ThinkingSetting | None = None
+    # Merged into the final upstream body after translation (RFC 7386: null removes a key). Stored in plain text.
+    extra_body: dict[str, Any] | None = None
+    headers: list[CustomHeaderIn] = Field(default_factory=list, max_length=target_settings.MAX_HEADERS)
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        names = [p.name for p in self.params]
+        if len(set(names)) != len(names):
+            raise ValueError("each parameter may be listed once")
+        seen: set[str] = set()
+        for header in self.headers:
+            if header.name.lower() in seen:
+                raise ValueError(f"custom header '{header.name}' is listed twice")
+            seen.add(header.name.lower())
+        if self.extra_body is not None:
+            problem = target_settings.extra_body_problem(self.extra_body)
+            if problem:
+                raise ValueError(problem)
+        return self
+
+
+class ParamSettingOut(BaseModel):
+    name: str
+    value: Any = None
+    mode: str = "override"
+
+
+class ThinkingSettingOut(BaseModel):
+    level: str
+    mode: str = "override"
+
+
+class CustomHeaderOut(BaseModel):
+    name: str
+    value: str = MASK  # never the stored value
+    ref: str | None = None  # where it is stored: send it back with the mask to keep that value
+
+
+class TargetSettingsOut(BaseModel):
+    v: int = 1
+    params: list[ParamSettingOut] = Field(default_factory=list)
+    thinking: ThinkingSettingOut | None = None
+    extra_body: dict[str, Any] | None = None
+    headers: list[CustomHeaderOut] = Field(default_factory=list)
+
+
+def _settings_out(value: Any) -> Any:
+    """Stored settings (encrypted header values) as returned by the API: masked, whatever path reads them."""
+    if value is None or isinstance(value, TargetSettingsOut):
+        return value
+    return target_settings.masked(value)
+
+
+def _set_header_refs(settings: TargetSettingsOut | None, ref: str) -> None:
+    for header in settings.headers if settings is not None else []:
+        header.ref = ref
+
+
 # ---------------------------------------------------------------- routes
 RaceStrategy = Literal["complete", "token", "ping"]
 
@@ -563,12 +687,20 @@ class RaceTargetIn(BaseModel):
     upstream_model_name: str = Field(min_length=1, max_length=255)
     priority_weight: int = Field(default=1, ge=1, le=1000)
     wake_if_sleeping: bool = False
+    # This member's Advanced Settings. Left out on an update: the member keeps what it has; null clears them.
+    params: TargetSettingsIn | None = None
 
 
 class RaceTargetOut(RaceTargetIn):
     model_config = ConfigDict(from_attributes=True)
     id: int
     backend_name: str | None = None
+    params: TargetSettingsOut | None = None
+
+    @field_validator("params", mode="before")
+    @classmethod
+    def _masked(cls, value):
+        return _settings_out(value)
 
 
 class RouteBase(BaseModel):
@@ -590,6 +722,10 @@ class RouteBase(BaseModel):
     timeout_seconds: float | None = Field(default=None, gt=0, le=3600)
     # Legacy (model-list Load Balancer, dropped): accepted for old clients, always stored empty.
     balanced_models: list[str] = Field(default_factory=list, max_length=256)
+    # Advanced Settings of the primary and the fallback target. Left out on an update: what is stored stays (older
+    # clients never wipe them); null clears them.
+    primary_params: TargetSettingsIn | None = None
+    fallback_params: TargetSettingsIn | None = None
 
     @field_validator("workspace", mode="before")
     @classmethod
@@ -627,6 +763,7 @@ class RouteBase(BaseModel):
                 self.offline_policy = OfflinePolicy.FAIL_IMMEDIATELY
             self.primary_backend_id = None
             self.primary_upstream_model = None
+            self.primary_params = None  # no primary step, no primary settings
         if self.fallback_backend_id is not None and not (self.fallback_upstream_model or "").strip():
             self.fallback_upstream_model = self.public_model_name
         if self.fallback_backend_id is None and (self.fallback_upstream_model or "").strip():
@@ -637,6 +774,7 @@ class RouteBase(BaseModel):
             self.fallback_wake_primary = False
         if self.fallback_backend_id is None:
             self.fallback_wake_if_sleeping = False
+            self.fallback_params = None
         return self
 
 
@@ -668,16 +806,27 @@ class RouteOut(BaseModel):
     balanced_models: list[str] = Field(default_factory=list)
     primary_backend_name: str | None = None
     fallback_backend_name: str | None = None
+    # Advanced Settings, header values masked (`ref` says where each is stored).
+    primary_params: TargetSettingsOut | None = None
+    fallback_params: TargetSettingsOut | None = None
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("primary_params", "fallback_params", mode="before")
+    @classmethod
+    def _masked(cls, value):
+        return _settings_out(value)
 
     @classmethod
     def from_model(cls, route) -> "RouteOut":
         out = cls.model_validate(route)
         out.primary_backend_name = route.primary_backend.name if route.primary_backend else None
         out.fallback_backend_name = route.fallback_backend.name if route.fallback_backend else None
+        _set_header_refs(out.primary_params, f"{route.id}:primary")
+        _set_header_refs(out.fallback_params, f"{route.id}:fallback")
         for target_out, target in zip(out.race_targets, route.race_targets):
             target_out.backend_name = target.backend.name if target.backend else None
+            _set_header_refs(target_out.params, f"{route.id}:b{target.backend_id}")
         return out
 
 
