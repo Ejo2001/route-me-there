@@ -40,9 +40,25 @@ async def test_piper_maps_openai_speech_onto_synthesize(client, make_backend, ma
     assert fake.requests[-1]["path"] == "/synthesize" and fake.requests[-1]["body"] == {"text": "Hello", "voice": "en_US-lessac-medium"}
     resp = await _speak(client, key, auth_header, model="en_US-lessac-medium", voice="de_DE-thorsten-high", speed=2.0, response_format="wav")
     assert resp.status_code == 200
-    assert fake.requests[-1]["body"] == {"text": "Hello there", "voice": "de_DE-thorsten-high", "length_scale": 0.5}
+    # The routed model is the voice: the client's `voice` is ignored (see the next test).
+    assert fake.requests[-1]["body"] == {"text": "Hello there", "voice": "en_US-lessac-medium", "length_scale": 0.5}
     await _speak(client, key, auth_header, model="en_US-lessac-medium", speed=0.25)
     assert fake.requests[-1]["body"]["length_scale"] == 4.0
+
+
+async def test_piper_speaks_the_voice_acls_and_rules_chose_never_the_clients(client, make_backend, make_route, make_api_key, fake_transport, auth_header):
+    """Piper's voices are its models: a key allowed one voice must not reach another through `voice`, and a rule's
+    mapping must hold although OpenAI clients always send a voice (`alloy`, which Piper does not know)."""
+    piper, fake = await _server(make_backend, fake_transport, "piper", "piper", 5000)
+    narrow = await make_api_key("narrow", allowed_models=["en_US-lessac-medium"])
+    resp = await _speak(client, narrow, auth_header, model="en_US-lessac-medium", voice="de_DE-thorsten-high", response_format="wav")
+    assert resp.status_code == 200 and fake.requests[-1]["body"]["voice"] == "en_US-lessac-medium"
+    resp = await _speak(client, narrow, auth_header, model="de_DE-thorsten-high")
+    assert resp.status_code == 403 and len(fake.requests) == 1
+    await make_route(public_model_name="tts-1", primary_backend_id=piper["id"], primary_upstream_model="de_DE-thorsten-high")
+    key = await make_api_key()
+    resp = await _speak(client, key, auth_header, model="tts-1")  # voice="alloy", like every OpenAI client
+    assert resp.status_code == 200 and fake.requests[-1]["body"] == {"text": "Hello there", "voice": "de_DE-thorsten-high"}
 
 
 async def test_piper_refuses_formats_it_cannot_produce_before_sending_anything(client, make_backend, make_api_key, fake_transport, auth_header):

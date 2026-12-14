@@ -49,7 +49,8 @@ the database, environment variables, ports or established UI features
   - A rule none of whose servers has the endpoint's capability answers `400 capability_not_supported`, naming the
     capability. A `*` catch-all that cannot serve an endpoint gives way to Smart Auto-Routing.
 - Media servers: Piper (piper1-gpl HTTP server), Voicebox (its OpenAI routes, with its native API for older builds)
-  and the whisper.cpp server are new provider types. Anything OpenAI-compatible (Speaches, faster-whisper-server,
+  and the whisper.cpp server are new provider types. Piper's voices are its models: the model ACL and the rules pick
+  the voice, and a request's `voice` is ignored. Anything OpenAI-compatible (Speaches, faster-whisper-server,
   openedai-speech, Kokoro-FastAPI, LocalAI, OpenAI) works as before. *Add backend server* has presets for Speaches,
   Piper, Voicebox, whisper.cpp and OpenAI (audio + images).
 - Manual model / voice lists per server, for servers without a model list (whisper.cpp). These names are routed and

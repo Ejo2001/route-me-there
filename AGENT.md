@@ -244,7 +244,8 @@ passthrough with `model` rewritten) builds an `UpstreamCall`; extra body is merg
 `_media_stream`: upstream status and Content-Type (handler passes it as a header, so no charset is appended), bytes
 untouched, no model emulation, `STREAM_STARTED` / `STREAM_FINISHED`, `TrackedBody` 499, tokens 0 (no estimates, no
 `record_ttft`), never any content (`CONTENT_ENDPOINTS` = chat, completions). Adapters (checked against upstream source,
-Dec 2026): `piper` speech → `/synthesize` (`text`, `voice` or the upstream model, `length_scale = 1/speed`; WAV only:
+Dec 2026): `piper` speech → `/synthesize` (`text`, `voice` = always the routed upstream model, the client's `voice` ignored so the
+model ACL and rules pick the voice; `length_scale = 1/speed`; WAV only:
 `wav_only` 400 before sending), voices from `/voices`; `voicebox` OpenAI routes, native `/generate/stream`
 (`profile_id` = voice) and `/transcribe` (`format`) on 404/405/501, discovery `/v1/models` ([] on 404); `whispercpp`
 `/inference` (`model` dropped, `translate`, `language=auto` unless given), no discovery (manual list). Health path

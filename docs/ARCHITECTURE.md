@@ -474,7 +474,7 @@ switch measures time to the first byte of the answer.
 
 | Provider type | Server | Mapping |
 |---|---|---|
-| `piper` | piper1-gpl HTTP server (port 5000) | speech → `POST /synthesize` (`input` → `text`, `voice` → `voice`, or the model when no voice is given, `speed` → `length_scale = 1/speed`); WAV only, any other `response_format` is a `400` before anything is sent; voices from `GET /voices` |
+| `piper` | piper1-gpl HTTP server (port 5000) | speech → `POST /synthesize` (`input` → `text`, the routed upstream model → `voice`, `speed` → `length_scale = 1/speed`). A Piper voice is a model, so the request's own `voice` is ignored and the model ACL and the rules decide which voice speaks; WAV only, any other `response_format` is a `400` before anything is sent; voices from `GET /voices` |
 | `voicebox` | Voicebox (port 17493) | its OpenAI routes `/v1/audio/speech` and `/v1/audio/transcriptions`; on `404` / `405` / `501` (older builds) the native `/generate/stream` (`voice` → `profile_id`, WAV only) and `/transcribe` (`response_format` → `format`; a `202` while its model downloads fails over) |
 | `whispercpp` | whisper.cpp server (port 8080) | transcriptions and translations → `POST /inference` (`model` dropped, `translate=true|false`, `language=auto` unless given, since its own default is English); no model list, so names go in the manual list |
 

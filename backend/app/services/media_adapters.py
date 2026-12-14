@@ -107,7 +107,11 @@ async def _get_json(client: httpx.AsyncClient, backend: BackendServer, path: str
 class PiperAdapter(MediaAdapter):
     """OHF-Voice/piper1-gpl's HTTP server (`python3 -m piper_tts.http_server`, port 5000), checked against its source
     (Dec 2026): `POST /synthesize` takes JSON `text`, `voice`, `speaker`, `speaker_id`, `length_scale`, ... and answers
-    one WAV file; `GET /voices` is an object keyed by voice name. An unknown voice gets the default voice."""
+    one WAV file; `GET /voices` is an object keyed by voice name. An unknown voice gets the default voice.
+
+    A Piper voice is a model (discovery lists the voices as the server's models), so the voice sent is always the
+    routed upstream model and the client's `voice` is ignored: the model ACL and the routing rules decide which voice
+    speaks. OpenAI clients always send a voice (`alloy`, ...) that Piper would not know anyway."""
 
     name = "piper"
     endpoints = frozenset({"audio.speech"})
@@ -116,8 +120,7 @@ class PiperAdapter(MediaAdapter):
         if endpoint not in self.endpoints:
             raise self.unsupported(endpoint)
         wav_only(self.name, payload)
-        voice = payload.get("voice")
-        body: dict[str, Any] = {"text": payload.get("input", ""), "voice": voice.strip() if isinstance(voice, str) and voice.strip() else upstream_model}
+        body: dict[str, Any] = {"text": payload.get("input", ""), "voice": upstream_model}
         speed = payload.get("speed")
         if speed is not None:
             body["length_scale"] = round(1.0 / float(speed), 4)  # Piper's speaking pace: larger is slower

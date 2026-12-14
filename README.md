@@ -464,7 +464,8 @@ on the same rules, keys, quotas, queue and topology, the **media** endpoints:
 - **Media servers.** Anything OpenAI-compatible works as *Custom (OpenAI-compatible)* or *OpenAI*: Speaches,
   faster-whisper-server, openedai-speech, Kokoro-FastAPI, LocalAI, OpenAI itself. **Piper** (piper1-gpl HTTP server),
   **Voicebox** and the **whisper.cpp** server have provider types of their own. *Add backend server* has presets for
-  all of them. For servers without a model list (whisper.cpp) you name the models or voices by hand.
+  all of them. A Piper voice is a model: the requested model (or the rule) picks the voice, and a request's `voice`
+  is ignored. For servers without a model list (whisper.cpp) you name the models or voices by hand.
 - **Routing.** Primary / fallback, groups and load balancers work as for chat. A race rule *balances* media requests
   (one upload, one rendering) instead of racing them. The timeout switch measures time to the first byte. Wake-on-LAN
   and the gateway queue apply unchanged.

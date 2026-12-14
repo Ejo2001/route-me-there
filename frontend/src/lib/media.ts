@@ -140,7 +140,7 @@ export const MEDIA_PRESETS: BackendPreset[] = [
   {
     id: "piper", label: "Piper (text to speech)", provider: "piper", name: "piper", baseUrl: "", placeholderUrl: "e.g. http://localhost:5000",
     healthPath: "/health", capabilities: ["tts"], manualModels: [],
-    hint: "piper1-gpl HTTP server (python3 -m piper_tts.http_server). Voices are discovered from /voices; it returns WAV only.",
+    hint: "piper1-gpl HTTP server (python3 -m piper_tts.http_server). Voices are discovered from /voices and routed as models: the model picks the voice (a request's `voice` is ignored); it returns WAV only.",
   },
   {
     id: "voicebox", label: "Voicebox (text to speech + speech to text)", provider: "voicebox", name: "voicebox", baseUrl: "", placeholderUrl: "e.g. http://localhost:17493",
