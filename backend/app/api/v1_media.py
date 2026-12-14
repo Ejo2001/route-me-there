@@ -1,8 +1,8 @@
 """OpenAI-compatible media endpoints: /v1/audio/transcriptions, /v1/audio/translations, /v1/audio/speech,
 /v1/images/generations, /v1/images/edits and (EXPERIMENTAL) /v1/videos jobs.
 
-They share everything with chat: `authenticate_api_key` (keys, expiry, max uses, rpm / rpd and the user's quotas),
-the model ACL, `RouterEngine.handle` (rules, fallbacks, groups, WoL, the gateway queue, capabilities) and the client
+They share everything with chat: `authenticate_api_key` (keys, expiry, max uses, rpm / rpd and the user's quotas;
+reads of a video job use `identify_client`, which checks the key without counting a use), the model ACL, `RouterEngine.handle` (rules, fallbacks, groups, WoL, the gateway queue, capabilities) and the client
 disconnect handling. Uploads are spooled (`services/multipart.py`, at most MAX_UPLOAD_MB) and re-sent from the
 spool; JSON bodies are read whole, at most MAX_JSON_BODY_KB. Answers stream through with the upstream Content-Type.
 Media requests count as requests (rpm / rpd) but carry no tokens, so token quotas never limit them, and nothing of
@@ -19,7 +19,15 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.requests import ClientDisconnect
 
-from app.api.v1_proxy import CLIENT_CLOSED_REQUEST, ClientIdentity, TrackedStreamingResponse, _route_while_connected, authenticate_api_key, openai_error
+from app.api.v1_proxy import (
+    CLIENT_CLOSED_REQUEST,
+    ClientIdentity,
+    TrackedStreamingResponse,
+    _route_while_connected,
+    authenticate_api_key,
+    identify_client,
+    openai_error,
+)
 from app.db.models import BackendServer, MediaJob
 from app.services import media_jobs
 from app.services.endpoints import spec_of
@@ -257,8 +265,10 @@ async def _open(request: Request, identity: ClientIdentity, video_id: str, conte
     return job, backend, response
 
 
+# Reading a job is not inference: `identify_client` checks the key (active, not expired) but a poll or a download is
+# never a use of it (max_uses, rpm / rpd), since clients poll every few seconds. Who may read is `_readable_job`'s.
 @router.get("/videos/{video_id}")
-async def get_video(video_id: str, request: Request, identity: ClientIdentity = Depends(authenticate_api_key)):
+async def get_video(video_id: str, request: Request, identity: ClientIdentity = Depends(identify_client)):
     job, backend, response = await _open(request, identity, video_id, content=False)
     if job is None:
         return response
@@ -285,7 +295,7 @@ class _UpstreamBody:
 
 
 @router.get("/videos/{video_id}/content")
-async def get_video_content(video_id: str, request: Request, identity: ClientIdentity = Depends(authenticate_api_key)):
+async def get_video_content(video_id: str, request: Request, identity: ClientIdentity = Depends(identify_client)):
     job, backend, response = await _open(request, identity, video_id, content=True)
     if job is None:
         return response

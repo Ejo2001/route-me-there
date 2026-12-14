@@ -481,7 +481,7 @@ on the same rules, keys, quotas, queue and topology, the **media** endpoints:
   at your internal network. Parameters and thinking stay chat-only.
 - **Video is experimental.** OpenAI shut its own Videos API down in September 2026. RMT follows that job shape without
   assuming a standard: it hands out its own job ids, always polls the server that started a job, and only the key
-  that started it (or an admin) can read it.
+  that started it (or an admin) can read it. Polling a job never counts against the key's uses or rate limits.
 
 ---
 

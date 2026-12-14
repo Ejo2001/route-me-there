@@ -41,7 +41,8 @@ the database, environment variables, ports or established UI features
   - `POST /v1/videos`, `GET /v1/videos/{id}` and `GET /v1/videos/{id}/content`, **experimental**. OpenAI shut its
     own Videos API down in September 2026; RMT follows that job shape without assuming a standard. RMT hands out its
     own job ids, sends every read to the server that started the job, and lets only the key that started it (or an
-    admin) read it. Jobs expire after 24 hours.
+    admin) read it. Reading a job never counts as a use of the key (max uses, rate limits). Jobs expire after 24
+    hours.
 - Backend capabilities: chat, completions, embeddings, speech to text, text to speech, image and video. A server is
   only sent the endpoints it serves.
   - Existing servers keep chat, completions and embeddings (nothing is stored for them), so they never receive a

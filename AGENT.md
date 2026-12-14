@@ -255,7 +255,8 @@ model ACL and rules pick the voice; `length_scale = 1/speed`; WAV only:
 (`response="json"`), `RoutedResponse.backend_id` / `upstream_model` / `target_settings` (set on `UpstreamStart` by
 `_attempt`) let the handler store the job (`public_id` `video_` + 32 hex, upstream id, key, user, `anonymous`, the
 target's still-encrypted headers via `media_jobs.headers_only`, `expires_at` = +24 h) and rewrite `id`. `GET
-/v1/videos/{id}[/content]` (`media_transport.open_job`, `MediaAdapter.job_call`, only `variant` passed on) goes to that
+/v1/videos/{id}[/content]` (`identify_client`: the key is checked, never counted as a use, so polling spends no
+max_uses / rpm; `media_transport.open_job`, `MediaAdapter.job_call`, only `variant` passed on) goes to that
 backend with the stored headers; `may_read`: same key, an admin-owned key, or anonymous for an anonymous job (a deleted
 key's jobs: admins only); everyone else and expired jobs get the same 404; model / backend ACL re-checked (403),
 disabled server 503. `MediaJobJanitor` (started with the health loop, rebound by `swap_database`) purges every 10 min.

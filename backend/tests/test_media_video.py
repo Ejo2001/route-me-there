@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from alembic import command
 from sqlalchemy import select
 
-from app.db.models import GatewaySettings, MediaJob
+from app.db.models import ApiKey, GatewaySettings, MediaJob
 from app.services import media_jobs
 from app.services.bootstrap import load_gateway_state
 from tests.fakes import VIDEO_CHUNKS
@@ -94,6 +94,26 @@ async def test_only_the_key_that_started_a_job_or_an_admin_may_read_it(client, a
     assert (await admin_client.delete(f"/api/admin/keys/{carol['id']}")).status_code == 204
     assert (await client.get(f"/v1/videos/{job['id']}", headers=_bearer(dave))).status_code == 404
     assert (await client.get(f"/v1/videos/{job['id']}", headers=_bearer(admin_key))).status_code == 200
+
+
+async def test_polling_a_job_never_counts_as_a_use_of_the_key(app, client, admin_client, make_backend, make_api_key, fake_transport):
+    """Reading a job is not inference: polls and downloads authenticate the key and check who owns the job, but never
+    use up max_uses or the requests-per-minute limit (a client polls every few seconds for minutes)."""
+    await _video_server(make_backend, fake_transport, "alpha")
+    key = await make_api_key("poller", max_uses=2, rate_limit_rpm=2)
+    job = (await _create(client, _bearer(key))).json()
+    for _ in range(4):
+        assert (await client.get(f"/v1/videos/{job['id']}", headers=_bearer(key))).status_code == 200
+        assert (await client.get(f"/v1/videos/{job['id']}/content", headers=_bearer(key))).status_code == 200
+    async with app.state.db.session_factory() as session:
+        assert (await session.get(ApiKey, key["id"])).uses_count == 1  # only the job's creation
+    assert (await _create(client, _bearer(key))).status_code == 200  # the second (and last) use is still there
+    # The key is still checked: a paused key reads nothing, and the ownership rules stand.
+    dave = await _user_key(admin_client, "dave")
+    assert (await client.get(f"/v1/videos/{job['id']}", headers=_bearer(dave))).status_code == 404
+    assert (await admin_client.patch(f"/api/admin/keys/{key['id']}", json={"is_active": False})).status_code == 200
+    resp = await client.get(f"/v1/videos/{job['id']}", headers=_bearer(key))
+    assert resp.status_code == 401 and resp.json()["error"]["code"] == "invalid_api_key"
 
 
 async def test_anonymous_jobs_belong_to_anonymous_callers(app, client, admin_client, make_backend, fake_transport):
