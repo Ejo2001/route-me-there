@@ -74,6 +74,12 @@ the database, environment variables, ports or established UI features
 - API: `capabilities` and `manual_models` on backend servers (null = the provider's default / none). Migration 0017
   adds them; migration 0018 adds the `media_jobs` table.
 
+### Fixed
+
+- `DATABASE_URL` set in `deploy/.env` now reaches the container. `deploy/docker-compose.yml` only mentioned it in a
+  comment, so the engine chosen there was ignored. Left empty or unset, RMT still uses SQLite in `/data` (or the
+  engine picked in the setup wizard), exactly as before.
+
 ## [1.1.0] - 2026-12-14
 
 ### Added

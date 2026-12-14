@@ -126,6 +126,41 @@ def test_empty_admin_env_does_not_bootstrap_user(tmp_path, monkeypatch):
     assert s.effective_api_port == 8000 and s.api_tls_enabled is False
 
 
+def _compose_environment(environment: dict[str, str], dotenv: dict[str, str]) -> dict[str, str]:
+    """The container environment `docker compose` builds from the service's `environment:` and deploy/.env:
+    `${NAME:-default}` becomes the .env value, or the default when the variable is unset *or* empty."""
+    resolve = lambda m: dotenv.get(m.group(1)) or m.group(2)  # noqa: E731
+    resolved = {name: re.sub(r"\$\{(\w+):-([^}]*)\}", resolve, str(value)) for name, value in environment.items()}
+    assert not any("$" in value for value in resolved.values()), resolved  # the file only uses ${NAME:-default}
+    return resolved
+
+
+@pytest.mark.parametrize(
+    "dotenv",
+    [{}, {"DATABASE_URL": ""}, {"DATABASE_URL": "postgresql+asyncpg://rmt:pw@postgres:5432/rmt"}],
+    ids=["unset", "empty", "set"],
+)
+def test_database_url_in_deploy_env_reaches_the_container(tmp_path, monkeypatch, dotenv):
+    """DATABASE_URL in deploy/.env selects the engine, which needs compose's `environment:` to list it. Left unset or
+    empty (as deploy/.env.example ships it), compose passes an empty string, and RMT must behave as if nothing were
+    set: SQLite in the data directory (or the engine the setup wizard stored)."""
+    from app.core.config import Settings
+
+    environment = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text())["services"]["rmt"]["environment"]
+    assert environment["DATABASE_URL"] == "${DATABASE_URL:-}"
+    assert re.search(r"^DATABASE_URL=$", (DEPLOY / ".env.example").read_text(), re.M)
+    container = _compose_environment(environment, dotenv)
+    for name, value in container.items():
+        monkeypatch.setenv(name, value)
+    settings = Settings(RMT_DATA_DIR=str(tmp_path))  # the container's /data
+    if dotenv.get("DATABASE_URL"):
+        assert settings.database_url_is_forced and settings.effective_database_url == dotenv["DATABASE_URL"]
+    else:
+        assert container["DATABASE_URL"] == ""
+        assert settings.database_url is None and not settings.database_url_is_forced and settings.is_sqlite
+        assert settings.effective_database_url == f"sqlite+aiosqlite:///{tmp_path.as_posix()}/rmt.db"
+
+
 def test_api_port_can_be_disabled_or_collapsed(tmp_path, monkeypatch):
     from app.core.config import Settings
 
