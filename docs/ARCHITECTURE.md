@@ -501,7 +501,8 @@ without assuming a standard exists:
   removed value applies at once, and once the target is gone (the rule deleted, or the slot now sending to another
   server) a read carries no custom headers.
 - `GET /v1/videos/{id}` and `GET /v1/videos/{id}/content` (only `variant` is passed on) always go to that server with
-  that id. A read checks the key like `/v1/models` does (`identify_client`: active, not expired) but is never a use
+  that id. An upstream redirect is never followed or passed on: the read answers `502`. A read checks the key like
+  `/v1/models` does (`identify_client`: active, not expired) but is never a use
   of it: polling does not spend `max_uses` or the rpm / rpd quotas.
 - Only the key that started the job, or a key owned by an admin, may read it. A job started without a key belongs to
   anonymous callers, and a deleted key's jobs are left to admins. Anyone else gets the same `404` as for a missing job.

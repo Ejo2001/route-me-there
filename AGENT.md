@@ -264,7 +264,7 @@ backend with that target's current custom headers (`media_jobs.current_target_se
 `target_settings.slot_settings`: none once the rule is deleted, `route_id` SET NULL, or the slot sends to another
 server); `may_read`: same key, an admin-owned key, or anonymous for an anonymous job (a deleted
 key's jobs: admins only); everyone else and expired jobs get the same 404; model / backend ACL re-checked (403),
-disabled server 503. `MediaJobJanitor` (started with the health loop, rebound by `swap_database`) purges every 10 min.
+disabled server 503, an upstream 3xx 502 (never followed or forwarded). `MediaJobJanitor` (started with the health loop, rebound by `swap_database`) purges every 10 min.
 **Events:** `RouterEngine._event` adds `endpoint` to every request event; `KioskPrivacy` drops a media `endpoint`
 when models are hidden. **UI:** `lib/media.ts` (capabilities, `capabilitiesForSave` = null while equal to the
 provider default, presets, `endpointIcon`), `BackendModal` (Preset select when adding, Capabilities fieldset,

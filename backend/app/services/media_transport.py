@@ -183,4 +183,8 @@ async def open_job(
         raise UpstreamError(f"{backend.name}: connection failed ({exc.__class__.__name__}: {exc})", 502) from exc
     if response.status_code >= 400:
         await _raise_for_status(backend, response)
+    if 300 <= response.status_code < 400:
+        # Never followed (a host nobody configured) and never handed on (a URL of the server's own network).
+        await response.aclose()
+        raise UpstreamError(f"{backend.name}: answered a redirect (HTTP {response.status_code}), which RMT does not follow or pass on", 502)
     return response

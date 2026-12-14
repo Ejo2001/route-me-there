@@ -263,6 +263,19 @@ async def test_jobs_need_a_video_server_and_survive_their_servers_changes(app, c
         assert (await session.execute(select(MediaJob))).scalars().all() == []  # gone with its server
 
 
+async def test_an_upstream_redirect_is_a_502_never_passed_on(client, make_backend, make_api_key, fake_transport):
+    """RMT never follows a redirect (it would call a host nobody configured) and never hands one on: the client would
+    get a URL of the server's network, and a download without its Location is broken anyway."""
+    srv, fake = await _video_server(make_backend, fake_transport, "alpha")
+    key = await make_api_key()
+    job = (await _create(client, _bearer(key))).json()
+    fake.redirect_to = "http://files.alpha.internal/signed/video.mp4"
+    for path in (f"/v1/videos/{job['id']}/content", f"/v1/videos/{job['id']}"):
+        resp = await client.get(path, headers=_bearer(key))
+        assert resp.status_code == 502, (path, resp.status_code)
+        assert "location" not in resp.headers and "redirect" in resp.json()["error"]["message"]
+
+
 async def test_a_job_without_an_id_is_refused(client, make_backend, make_api_key, fake_transport):
     srv, fake = await _video_server(make_backend, fake_transport, "alpha")
     fake.json_body = {"object": "video", "status": "queued"}

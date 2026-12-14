@@ -138,6 +138,7 @@ class FakeBackend:
     media_models: list[str] = field(default_factory=lambda: ["whisper-1", "tts-1"])
     missing_paths: set[str] = field(default_factory=set)
     busy: bool = False  # voicebox: its native /transcribe answers 202 while its model downloads
+    redirect_to: str | None = None  # video job reads answer 302 to this URL (a signed download link, say)
     jobs: list[str] = field(default_factory=list)  # video jobs this server started (its own ids)
 
     requests: list[dict[str, Any]] = field(default_factory=list)
@@ -398,6 +399,8 @@ class FakeTransport(httpx.AsyncBaseTransport):
     async def _media_get(self, fb: FakeBackend, request: httpx.Request, path: str) -> httpx.Response:
         """Video job reads: GET /v1/videos/{id} (the job) and GET /v1/videos/{id}/content (the file)."""
         fb.requests.append({"path": path, "method": "GET", "query": dict(request.url.params), "headers": dict(request.headers), "auth": request.headers.get("authorization")})
+        if fb.redirect_to:
+            return httpx.Response(302, headers={"location": fb.redirect_to}, json={"redirect": fb.redirect_to}, request=request)
         parts = path.split("/")
         if len(parts) >= 4 and parts[1:3] == ["v1", "videos"] and parts[3] in fb.jobs:
             if len(parts) == 4:
