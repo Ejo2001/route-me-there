@@ -166,6 +166,36 @@ def apply_0017(conn: Connection) -> None:
     )
 
 
+def apply_0018(conn: Connection) -> None:
+    """Revision 0018: media_jobs (video jobs started through RMT, read back on the same server by the same key)."""
+    if sa.inspect(conn).has_table("media_jobs"):
+        return
+    metadata = sa.MetaData()
+    for referenced in ("backend_servers", "api_keys", "users"):  # stand-ins so the foreign keys compile
+        sa.Table(referenced, metadata, sa.Column("id", sa.Integer(), primary_key=True))
+    table = sa.Table(
+        "media_jobs", metadata,
+        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
+        sa.Column("public_id", sa.String(length=64), nullable=False),
+        sa.Column("endpoint", sa.String(length=64), nullable=False),
+        sa.Column("backend_id", sa.Integer(), sa.ForeignKey("backend_servers.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("upstream_id", sa.String(length=255), nullable=False),
+        sa.Column("requested_model", sa.String(length=255), nullable=False),
+        sa.Column("upstream_model", sa.String(length=255), nullable=True),
+        sa.Column("api_key_id", sa.Integer(), sa.ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True),
+        sa.Column("user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
+        sa.Column("anonymous", sa.Boolean(), nullable=False),
+        sa.Column("upstream_headers", sa.JSON(), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Index("ix_media_jobs_public_id", "public_id", unique=True),
+        sa.Index("ix_media_jobs_backend_id", "backend_id"),
+        sa.Index("ix_media_jobs_api_key_id", "api_key_id"),
+        sa.Index("ix_media_jobs_expires_at", "expires_at"),
+    )
+    table.create(conn)
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -180,3 +210,4 @@ def sync_schema(conn: Connection) -> None:
     apply_0015(conn)
     apply_0016(conn)
     apply_0017(conn)
+    apply_0018(conn)

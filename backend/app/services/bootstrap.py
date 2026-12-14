@@ -19,6 +19,7 @@ from app.services.event_bus import create_event_bus
 from app.services.gateway_state import GatewayRuntime
 from app.services.hardware import HardwareMonitor
 from app.services.health_worker import HealthWorker
+from app.services.media_jobs import MediaJobJanitor
 from app.services.metrics import Metrics
 from app.services.router_engine import RouterEngine, RoutingError
 from app.services.target_settings import redact_validation_error
@@ -59,9 +60,11 @@ async def start_services(app: FastAPI) -> None:
     )
     state.api_key_limiter = ApiKeyRateLimiter()
     state.hardware = HardwareMonitor()
+    state.media_jobs = MediaJobJanitor(state.db.session_factory)
     await load_gateway_state(app)
     if not getattr(state, "disable_health_loop", False):
         await state.health_worker.start()
+        await state.media_jobs.start()
 
 
 async def load_gateway_state(app: FastAPI) -> None:
@@ -85,6 +88,8 @@ async def swap_database(app: FastAPI, new_db) -> None:
         state.health_worker.rebind_sessions(new_db.session_factory)
     if getattr(state, "router_engine", None):
         state.router_engine.rebind_sessions(new_db.session_factory)
+    if getattr(state, "media_jobs", None):
+        state.media_jobs.rebind_sessions(new_db.session_factory)
     await load_gateway_state(app)
     log.info("switched database to %s", new_db.url.split("@")[-1] if "@" in new_db.url else new_db.url)
     if old is not None and old is not new_db:
@@ -95,6 +100,8 @@ async def stop_services(app: FastAPI) -> None:
     state = app.state
     if getattr(state, "health_worker", None):
         await state.health_worker.stop()
+    if getattr(state, "media_jobs", None):
+        await state.media_jobs.stop()
     if getattr(state, "wol_service", None):
         await state.wol_service.shutdown()
     if getattr(state, "event_bus", None):

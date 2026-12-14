@@ -103,6 +103,8 @@ class UpstreamStart:
     json_body: dict[str, Any] | None = None
     # RMT added `stream_options.include_usage` itself: the usage-only chunk is recorded but not forwarded.
     usage_injected: bool = False
+    # The answering target's stored Advanced Settings (set by the router engine; a media job keeps its headers).
+    target_settings: Any = None
     _close: Callable[[], Awaitable[None]] | None = field(default=None, repr=False)
     closed: bool = False
 

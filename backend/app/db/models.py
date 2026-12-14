@@ -463,3 +463,28 @@ class RequestLog(Base):
 
     api_key: Mapped[ApiKey | None] = relationship("ApiKey", lazy="selectin")
     user: Mapped[User | None] = relationship("User", lazy="selectin")
+
+
+class MediaJob(Base):
+    """An asynchronous media job started through RMT (a video render, migration 0018). Clients only ever see
+    `public_id`, RMT's own id: every later read of the job goes to the server that started it (`backend_id`,
+    `upstream_id`), and only for the key that started it (or an admin). Expired rows are purged periodically."""
+
+    __tablename__ = "media_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    endpoint: Mapped[str] = mapped_column(String(64), default="videos", nullable=False)
+    backend_id: Mapped[int] = mapped_column(ForeignKey("backend_servers.id", ondelete="CASCADE"), nullable=False, index=True)
+    upstream_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    requested_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    upstream_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Who may read it: the key that started it (a deleted key's jobs are admin-only), or anonymous callers for a job
+    # started without a key.
+    api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    anonymous: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # The answering target's custom headers ({"v": 1, "headers": [{name, value_encrypted}]}), sent with every read.
+    upstream_headers: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)

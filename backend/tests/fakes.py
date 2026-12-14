@@ -76,6 +76,7 @@ def ollama_ndjson(text_parts: tuple[str, ...] = ("Hel", "lo")) -> list[bytes]:
 MEDIA_KINDS = ("media", "piper", "voicebox", "whispercpp")
 WAV_CHUNKS = [b"RIFF\x24\x08\x00\x00WAVEfmt ", b"\x10\x00" * 256, b"data" + b"\x01\x02" * 256]
 IMAGE_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+VIDEO_CHUNKS = [b"\x00\x00\x00\x18ftypmp42", b"\x00" * 4096, b"moov"]
 AUDIO_CHUNKS = [b"ID3\x04\x00", b"\xff\xfb" * 512, b"\x00\x01" * 512, b"TAIL"]
 
 
@@ -120,6 +121,7 @@ class FakeBackend:
     media_models: list[str] = field(default_factory=lambda: ["whisper-1", "tts-1"])
     missing_paths: set[str] = field(default_factory=set)
     busy: bool = False  # voicebox: its native /transcribe answers 202 while its model downloads
+    jobs: list[str] = field(default_factory=list)  # video jobs this server started (its own ids)
 
     requests: list[dict[str, Any]] = field(default_factory=list)
     health_probes: int = 0
@@ -341,6 +343,12 @@ class FakeTransport(httpx.AsyncBaseTransport):
             kind = {"wav": "audio/wav", "flac": "audio/flac", "pcm": "audio/pcm", "opus": "audio/ogg"}.get(fields.get("response_format"), "audio/mpeg")
             fb.chunks = fb.chunks if fb.chunks is not None else list(AUDIO_CHUNKS)
             return httpx.Response(200, headers={"content-type": kind}, stream=FakeStream(fb), request=request)
+        if path.endswith("/v1/videos"):
+            fb.jobs.append(f"video_up_{len(fb.jobs) + 1}")
+            return httpx.Response(
+                200, json={"id": fb.jobs[-1], "object": "video", "model": fields.get("model"), "status": "queued", "progress": 0, "seconds": fields.get("seconds", "4")},
+                request=request,
+            )
         if path.endswith(("/images/generations", "/images/edits")):
             count = int(fields.get("n") or 1)
             item = {"b64_json": IMAGE_B64} if fields.get("response_format") == "b64_json" else {"url": f"http://{fb.host}:8000/files/image.png"}
@@ -371,7 +379,17 @@ class FakeTransport(httpx.AsyncBaseTransport):
         return httpx.Response(404, json={"detail": "Not Found"}, request=request)
 
     async def _media_get(self, fb: FakeBackend, request: httpx.Request, path: str) -> httpx.Response:
-        return httpx.Response(404, json={"detail": "Not Found"}, request=request)
+        """Video job reads: GET /v1/videos/{id} (the job) and GET /v1/videos/{id}/content (the file)."""
+        fb.requests.append({"path": path, "method": "GET", "query": dict(request.url.params), "headers": dict(request.headers), "auth": request.headers.get("authorization")})
+        parts = path.split("/")
+        if len(parts) >= 4 and parts[1:3] == ["v1", "videos"] and parts[3] in fb.jobs:
+            if len(parts) == 4:
+                return httpx.Response(200, json={"id": parts[3], "object": "video", "status": "completed", "progress": 100}, request=request)
+            if len(parts) == 5 and parts[4] == "content":
+                fb.chunks = fb.chunks if fb.chunks is not None else list(VIDEO_CHUNKS)
+                kind = "image/webp" if request.url.params.get("variant") == "thumbnail" else "video/mp4"
+                return httpx.Response(200, headers={"content-type": kind}, stream=FakeStream(fb), request=request)
+        return httpx.Response(404, json={"error": {"message": "video not found"}}, request=request)
 
 
 class WSClient:

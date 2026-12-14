@@ -20,6 +20,7 @@ from app.core.security import SecretBox
 from app.db.models import BackendServer
 from app.services.media_adapters import UpstreamCall, adapter_for
 from app.services.multipart import MultipartUpload
+from app.db.models import MediaJob
 from app.services.proxy_stream import (
     DEFAULT_CLOUD_BASES,
     UpstreamError,
@@ -33,6 +34,7 @@ from app.services.proxy_stream import (
     join_url,
     merge_patch,
 )
+from app.services.target_settings import resolve as resolve_settings
 
 log = logging.getLogger("rmt.media")
 
@@ -160,3 +162,24 @@ async def read_json_object(backend: BackendServer, response: httpx.Response) -> 
     if not isinstance(data, dict):
         raise UpstreamError(f"{backend.name}: unexpected JSON payload", 502)
     return data
+
+
+async def open_job(
+    client: httpx.AsyncClient, box: SecretBox, backend: BackendServer, job: MediaJob, content: bool, query: Mapping[str, str],
+) -> httpx.Response:
+    """Read a job on the server that started it (the job object, or the finished file with `content`), with that
+    server's own job id and the custom headers of the target that started it. The caller reads and closes the
+    response; an upstream error is raised as UpstreamError."""
+    call = adapter_for(backend.provider_type).job_call(job.endpoint, job.upstream_id, content, query)
+    tuned = resolve_settings(job.endpoint, {}, job.upstream_headers, backend.provider_type.value, box) if job.upstream_headers else None
+    request = client.build_request(
+        call.method, join_url(base_url_of(backend), call.path),
+        headers=media_headers(backend, decrypt_key(box, backend), tuned.overrides if tuned else None, call),
+    )
+    try:
+        response = await client.send(request, stream=True)
+    except httpx.HTTPError as exc:
+        raise UpstreamError(f"{backend.name}: connection failed ({exc.__class__.__name__}: {exc})", 502) from exc
+    if response.status_code >= 400:
+        await _raise_for_status(backend, response)
+    return response

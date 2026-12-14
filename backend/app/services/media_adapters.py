@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -28,6 +29,8 @@ from app.services.proxy_stream import UpstreamError, join_url
 
 # A native fallback is tried when the first route answers one of these: the route does not exist on that build.
 MISSING_ROUTE_STATUSES = frozenset({404, 405, 501})
+# Query parameters a job read passes on (OpenAI's video download takes `variant`: video, thumbnail, spritesheet).
+JOB_QUERY_KEYS = ("variant",)
 
 
 @dataclass
@@ -66,6 +69,14 @@ class MediaAdapter:
     async def discover(self, client: httpx.AsyncClient, backend: BackendServer, headers: dict[str, str]) -> list[str] | None:
         """Model (or voice) names, or None to use the OpenAI `/v1/models` list."""
         return None
+
+    def job_call(self, endpoint: str, upstream_id: str, content: bool, query: Mapping[str, str]) -> UpstreamCall:
+        """A read of a job this server started: the job object, or (`content`) the finished file."""
+        if endpoint not in self.endpoints:
+            raise self.unsupported(endpoint)
+        path = f"{path_of(endpoint)}/{quote(upstream_id, safe='')}" + ("/content" if content else "")
+        params = {k: v for k, v in query.items() if k in JOB_QUERY_KEYS}
+        return UpstreamCall(path + (f"?{urlencode(params)}" if params else ""), method="GET", response="stream" if content else "json")
 
     def unsupported(self, endpoint: str) -> UpstreamError:
         return UpstreamError(f"{self.name} servers do not serve {path_of(endpoint)}", 400, None, retriable=False)

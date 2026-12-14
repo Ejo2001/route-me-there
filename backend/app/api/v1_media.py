@@ -1,5 +1,5 @@
 """OpenAI-compatible media endpoints: /v1/audio/transcriptions, /v1/audio/translations, /v1/audio/speech,
-/v1/images/generations and /v1/images/edits.
+/v1/images/generations, /v1/images/edits and (EXPERIMENTAL) /v1/videos jobs.
 
 They share everything with chat: `authenticate_api_key` (keys, expiry, max uses, rpm / rpd and the user's quotas),
 the model ACL, `RouterEngine.handle` (rules, fallbacks, groups, WoL, the gateway queue, capabilities) and the client
@@ -19,9 +19,13 @@ from fastapi.responses import JSONResponse, Response
 from starlette.requests import ClientDisconnect
 
 from app.api.v1_proxy import CLIENT_CLOSED_REQUEST, ClientIdentity, TrackedStreamingResponse, _route_while_connected, authenticate_api_key, openai_error
+from app.db.models import BackendServer, MediaJob
+from app.services import media_jobs
 from app.services.endpoints import spec_of
+from app.services.media_transport import open_job, read_json_object
 from app.services.multipart import MultipartUpload, UploadError, read_capped, spool_upload
-from app.services.router_engine import ProxyRequest, RoutedResponse
+from app.services.proxy_stream import UpstreamError
+from app.services.router_engine import ProxyRequest, RoutedResponse, _header_safe
 
 router = APIRouter(prefix="/v1", tags=["openai-gateway"])
 
@@ -127,7 +131,8 @@ async def read_media_request(request: Request, endpoint: str) -> tuple[dict[str,
     return await _json_body(request), None
 
 
-async def proxy_media(request: Request, identity: ClientIdentity, endpoint: str, check=None) -> Response:
+async def read_checked(request: Request, endpoint: str, check=None) -> tuple[dict[str, Any], MultipartUpload | None] | Response:
+    """The request's body, checked by `check(payload)`; an error response when it cannot be routed."""
     try:
         payload, upload = await read_media_request(request, endpoint)
     except UploadError as exc:
@@ -143,7 +148,14 @@ async def proxy_media(request: Request, identity: ClientIdentity, endpoint: str,
         if upload is not None:
             upload.close()
         return exc.response
-    return media_response(await route_media(request, identity, endpoint, payload, upload))
+    return payload, upload
+
+
+async def proxy_media(request: Request, identity: ClientIdentity, endpoint: str, check=None) -> Response:
+    read = await read_checked(request, endpoint, check)
+    if isinstance(read, Response):
+        return read
+    return media_response(await route_media(request, identity, endpoint, *read))
 
 
 @router.post("/audio/transcriptions")
@@ -169,3 +181,114 @@ async def images_generations(request: Request, identity: ClientIdentity = Depend
 @router.post("/images/edits")
 async def images_edits(request: Request, identity: ClientIdentity = Depends(authenticate_api_key)):
     return await proxy_media(request, identity, "images.edits", check=_check_prompt)
+
+
+# ------------------------------------------------------------------ video jobs (EXPERIMENTAL)
+@router.post("/videos")
+async def create_video(request: Request, identity: ClientIdentity = Depends(authenticate_api_key)):
+    """Start a video job (JSON, or multipart with an `input_reference` file). The answer is the server's job object
+    with RMT's own id: every later read goes to the server that started it."""
+    read = await read_checked(request, "videos", _check_prompt)
+    if isinstance(read, Response):
+        return read
+    routed = await route_media(request, identity, "videos", *read)
+    if isinstance(routed, Response) or routed.json_body is None:
+        return media_response(routed)
+    job = dict(routed.json_body)
+    upstream_id = job.get("id")
+    backend = routed.headers.get("X-RMT-Routed-Backend", "the server")
+    if not isinstance(upstream_id, str) or not upstream_id.strip() or routed.backend_id is None:
+        return openai_error(502, f"{backend}: the video job it started has no id", "upstream_error", "server_error")
+    model = str(read[0].get("model") or "").strip()
+    created = await media_jobs.create_job(
+        request.app.state.db.session_factory, endpoint="videos", backend_id=routed.backend_id, upstream_id=upstream_id,
+        requested_model=model, upstream_model=routed.upstream_model, api_key_id=identity.api_key_id, user_id=identity.user_id,
+        target_settings=routed.target_settings,
+    )
+    job["id"] = created.public_id
+    return JSONResponse(content=job, status_code=routed.status_code, headers=routed.headers)
+
+
+async def _readable_job(request: Request, identity: ClientIdentity, video_id: str) -> tuple[MediaJob, BackendServer]:
+    """The job, if this caller may read it. Someone else's job is answered exactly like one that does not exist."""
+    sessions = request.app.state.db.session_factory
+    job = await media_jobs.find_job(sessions, video_id)
+    is_admin = identity.user is not None and identity.user.is_admin
+    if job is None or not media_jobs.may_read(job, identity.api_key_id, identity.user_id, is_admin):
+        raise _invalid(f"No video '{video_id[:80]}' was found.", "video_not_found", 404)
+    if not identity.model_allowed(job.requested_model):
+        raise _invalid(f"The model '{job.requested_model}' is not permitted for this API key. Contact admin to request access.", "model_not_permitted", 403)
+    async with sessions() as session:
+        backend = await session.get(BackendServer, job.backend_id)
+        if backend is not None:
+            session.expunge(backend)
+    if backend is None:
+        raise _invalid(f"No video '{video_id[:80]}' was found.", "video_not_found", 404)
+    allowed = identity.allowed_backend_ids
+    if allowed is not None and backend.id not in allowed:
+        raise _invalid("The server holding this video is not permitted for this API key. Contact admin to request access.", "backend_not_permitted", 403)
+    if not backend.is_enabled:
+        raise _invalid(f"The server holding this video ({backend.name}) is disabled.", "backend_unavailable", 503)
+    return job, backend
+
+
+def _job_headers(job: MediaJob, backend: BackendServer) -> dict[str, str]:
+    return {
+        "X-RMT-Routed-Backend": backend.name,
+        "X-RMT-Requested-Model": _header_safe(job.requested_model),
+        "X-RMT-Upstream-Model": _header_safe(job.upstream_model or job.requested_model),
+    }
+
+
+async def _open(request: Request, identity: ClientIdentity, video_id: str, content: bool):
+    try:
+        job, backend = await _readable_job(request, identity, video_id)
+    except MediaRequestError as exc:
+        return None, None, exc.response
+    state = request.app.state
+    try:
+        response = await open_job(state.http_client, state.secret_box, backend, job, content, request.query_params)
+    except UpstreamError as exc:
+        if exc.status_code == 404:
+            return None, None, openai_error(404, f"{backend.name} no longer has video '{video_id[:80]}'.", "video_not_found")
+        status = exc.status_code if 400 <= exc.status_code < 500 else 502
+        return None, None, openai_error(status, str(exc), "upstream_error", "server_error" if status >= 500 else "invalid_request_error")
+    return job, backend, response
+
+
+@router.get("/videos/{video_id}")
+async def get_video(video_id: str, request: Request, identity: ClientIdentity = Depends(authenticate_api_key)):
+    job, backend, response = await _open(request, identity, video_id, content=False)
+    if job is None:
+        return response
+    try:
+        data = await read_json_object(backend, response)
+    except UpstreamError as exc:
+        return openai_error(502, str(exc), "upstream_error", "server_error")
+    data["id"] = job.public_id
+    return JSONResponse(content=data, status_code=response.status_code, headers=_job_headers(job, backend))
+
+
+class _UpstreamBody:
+    """A job download passed through as it arrives; closed (upstream released) however the response ends."""
+
+    def __init__(self, response):
+        self._response = response
+
+    async def __aiter__(self):
+        async for chunk in self._response.aiter_bytes():
+            yield chunk
+
+    async def close(self) -> None:
+        await self._response.aclose()
+
+
+@router.get("/videos/{video_id}/content")
+async def get_video_content(video_id: str, request: Request, identity: ClientIdentity = Depends(authenticate_api_key)):
+    job, backend, response = await _open(request, identity, video_id, content=True)
+    if job is None:
+        return response
+    headers = {**_job_headers(job, backend), "content-type": response.headers.get("content-type", "application/octet-stream"), "Cache-Control": "no-cache"}
+    if "content-disposition" in response.headers:
+        headers["Content-Disposition"] = response.headers["content-disposition"]
+    return TrackedStreamingResponse(_UpstreamBody(response), status_code=response.status_code, headers=headers)

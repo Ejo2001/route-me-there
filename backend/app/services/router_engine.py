@@ -193,6 +193,11 @@ class RoutedResponse:
     media_type: str
     body_iter: AsyncIterator[bytes] | None = None
     json_body: dict[str, Any] | None = None
+    # A media job (video): the server that answered, the model it ran and its target's settings, so the handler can
+    # send every later read of the job there.
+    backend_id: int | None = None
+    upstream_model: str | None = None
+    target_settings: Any = None
 
 
 class RouterEngine:
@@ -431,6 +436,7 @@ class RouterEngine:
             self.load.release(backend.id)
             raise
         ctx.held.append(backend.id)
+        start.target_settings = settings
         return start
 
     def _release_one(self, ctx: RequestContext, backend_id: int) -> None:
@@ -996,7 +1002,10 @@ class RouterEngine:
         nothing of the content logged."""
         if start.json_body is not None:  # a job object (video): the handler gives it RMT's own id
             asyncio.get_running_loop().create_task(self._record(ctx, start, start.status_code, None, start.ttft_ms))
-            return RoutedResponse(status_code=start.status_code, headers=headers, media_type="application/json", json_body=dict(start.json_body))
+            return RoutedResponse(
+                status_code=start.status_code, headers=headers, media_type="application/json", json_body=dict(start.json_body),
+                backend_id=start.backend.id, upstream_model=start.upstream_model, target_settings=start.target_settings,
+            )
         upstream = {k.lower(): v for k, v in start.headers.items()}
         if "content-disposition" in upstream:
             headers["Content-Disposition"] = upstream["content-disposition"]
