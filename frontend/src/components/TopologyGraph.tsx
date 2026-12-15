@@ -15,6 +15,7 @@ import {
   type EdgeProps,
   type Node,
   type NodeChange,
+  type NodeDimensionChange,
   type NodeProps,
   type NodeTypes,
   type EdgeTypes,
@@ -550,9 +551,9 @@ function IngressNodeComponent({ data }: NodeProps<IngressNodeType>) {
         <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-600 dark:text-cyan-400">
           <ArrowDownToLine className="h-8 w-8" />
         </div>
-        <div>
-          <div className="text-3xl font-semibold">Incoming Requests</div>
-          <div className="text-xl text-muted-foreground">OpenAI SDKs · /v1</div>
+        <div className="min-w-0 flex-1">
+          <div className="line-clamp-2 break-words text-3xl font-semibold" title="Incoming Requests">Incoming Requests</div>
+          <div className="truncate text-xl text-muted-foreground" title="OpenAI SDKs · /v1">OpenAI SDKs · /v1</div>
         </div>
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2 text-lg">
@@ -569,6 +570,11 @@ function IngressNodeComponent({ data }: NodeProps<IngressNodeType>) {
 }
 const IngressNode = memo(IngressNodeComponent);
 
+/** A client card's name as shown (and as its tooltip): never cut mid-word, it wraps onto a second line instead. */
+const clientTitle = (data: ClientData) => `${data.kind === "key" ? "Key: " : data.kind === "user" ? "User: " : ""}${data.label}`;
+const clientSublabel = (data: ClientData) => data.sublabel ?? (data.kind === "anonymous" ? "no API key" : "");
+const userKeysTitle = (data: UserKeysData) => (data.kind === "user" ? `User: ${data.label}` : data.label);
+
 function ClientNodeComponent({ data }: NodeProps<ClientNodeType>) {
   const Icon = data.kind === "user" ? UserRound : KeyRound;
   return (
@@ -584,11 +590,10 @@ function ClientNodeComponent({ data }: NodeProps<ClientNodeType>) {
           <Icon className="h-7 w-7" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-3xl font-semibold">
-            {data.kind === "key" ? "Key: " : data.kind === "user" ? "User: " : ""}
-            {data.label}
+          <div className="line-clamp-2 break-words text-3xl font-semibold" title={clientTitle(data)} data-testid="client-title">
+            {clientTitle(data)}
           </div>
-          <div className="truncate text-xl text-muted-foreground">{data.sublabel ?? (data.kind === "anonymous" ? "no API key" : "")}</div>
+          <div className="truncate text-xl text-muted-foreground" title={clientSublabel(data) || undefined}>{clientSublabel(data)}</div>
         </div>
         <span className="shrink-0 font-mono text-2xl text-muted-foreground" title="Requests seen from this client in this session">
           {data.count}
@@ -631,8 +636,8 @@ function UserKeysNodeComponent({ data }: NodeProps<UserKeysNodeType>) {
       <div className="flex items-center gap-2.5">
         {data.kind === "user" ? <Avatar url={data.avatarUrl} label={`${data.label} avatar`} fallback={badge} className="h-14 w-14" /> : badge}
         <div className="min-w-0 flex-1">
-          <div className="truncate text-3xl font-semibold">{data.kind === "user" ? `User: ${data.label}` : data.label}</div>
-          <div className="truncate text-xl text-muted-foreground">{data.sublabel}</div>
+          <div className="line-clamp-2 break-words text-3xl font-semibold" title={userKeysTitle(data)} data-testid="client-title">{userKeysTitle(data)}</div>
+          <div className="truncate text-xl text-muted-foreground" title={data.sublabel}>{data.sublabel}</div>
         </div>
         <span className="shrink-0 font-mono text-2xl text-muted-foreground" title="Requests seen from this user in this session">
           {data.count}
@@ -807,7 +812,7 @@ function BackendNodeComponent({ data }: NodeProps<BackendNodeType>) {
       <div className="flex items-start gap-3">
         <Avatar url={backend.avatar_url} label={`${backend.name} avatar`} fallback={<ProviderIcon provider={backend.provider_type} className="h-14 w-14 text-2xl" />} className="h-14 w-14 rounded-xl" />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-3xl font-semibold">{backend.name}</div>
+          <div className="truncate text-3xl font-semibold" title={backend.name}>{backend.name}</div>
           <div className="truncate text-xl text-muted-foreground">{providerLabel(backend.provider_type)}</div>
         </div>
         <span className="shrink-0 whitespace-nowrap rounded-md border border-border bg-background/60 px-2 py-1 font-mono text-xl text-muted-foreground" title="Requests routed to this server">
@@ -975,15 +980,54 @@ export function gatewayCardHeight(showHardware: boolean): number {
 const BACKEND_CARD_HEIGHT = 520;
 /** Height the column needs with only the aggregated card: the arcs run between columns, never across rows. */
 const ROW_CLIENT = 120;
-/** Rendered height of the aggregated Incoming Requests card (header + 2x2 jumbo stats). */
-const INGRESS_CARD_HEIGHT = 300;
-/** Vertical gap between two client cards: arcs run in the gaps between columns, so this only separates the cards. */
-const CARD_GAP = 40;
+/**
+ * Rendered height of the aggregated Incoming Requests card (header + 2x2 jumbo stats). Its title wraps onto a second
+ * line in most fonts (no web font is bundled), so the header is two 36px lines and the subtitle, not the 64px icon.
+ */
+export const INGRESS_CARD_HEIGHT = 344;
+/** A client card's name is never cut mid-word: it wraps, at most onto this many lines (then "…" and a tooltip). */
+export const TITLE_MAX_LINES = 2;
+/** Height of one more line of a 30px card title. */
+const TITLE_LINE_HEIGHT = 36;
+/** Characters of a 30px title that fit next to the icon and the count on one line of a 400px card. */
+const TITLE_CHARS_PER_LINE = 14;
+/** Lines a client card's title takes (a guess from its length: React Flow's measurement corrects it). */
+export function titleLines(title: string): number {
+  return Math.min(TITLE_MAX_LINES, Math.max(1, Math.ceil(title.length / TITLE_CHARS_PER_LINE)));
+}
+/** The Anonymous clients card: header with a two-line "Anonymous clients" title, plus the streaming row while busy. */
+export function anonymousCardHeight(busy: boolean): number {
+  return 106 + (titleLines("Anonymous clients") - 1) * TITLE_LINE_HEIGHT + (busy ? 48 : 0);
+}
+/** Least vertical gap between two client cards: arcs run in the gaps between columns, so this only separates the cards. */
+export const CARD_GAP = 40;
 
 /** Rough rendered height of a User & Keys card, so the column can be stacked without overlaps. */
-export function userCardHeight(keys: number, showKeys: boolean, busy: boolean): number {
+export function userCardHeight(keys: number, showKeys: boolean, busy: boolean, lines = 1): number {
   const chipRows = showKeys ? Math.max(1, Math.ceil(Math.min(keys, KEYS_COLLAPSED + 1) / 2)) : 0;
-  return 116 + (busy ? 48 : 0) + (showKeys ? 36 + chipRows * 44 : 0);
+  return 116 + (Math.min(lines, TITLE_MAX_LINES) - 1) * TITLE_LINE_HEIGHT + (busy ? 48 : 0) + (showKeys ? 36 + chipRows * 44 : 0);
+}
+
+/** Client cards whose rendered height React Flow reports: the column is re-stacked around them. */
+export const isClientCard = (id: string) => id === "ingress" || id === "anonymous" || id === "keys-unowned" || id.startsWith("user-");
+
+/**
+ * The client column, top to bottom: every card at least as tall as React Flow measured it (a title that wrapped, a
+ * key list that was expanded, a font wider than guessed), never shorter than its estimate, `gap` between any two.
+ * Returns each card's offset from the column top, its height and the column's total height.
+ */
+export function stackColumn(cards: ReadonlyArray<{ id: string; height: number }>, measured: ReadonlyMap<string, number> = new Map(), gap = CARD_GAP): { tops: Map<string, number>; heights: Map<string, number>; total: number } {
+  const tops = new Map<string, number>();
+  const heights = new Map<string, number>();
+  let y = 0;
+  cards.forEach((card, i) => {
+    const height = Math.max(card.height, finite(measured.get(card.id), 0));
+    if (i > 0) y += gap;
+    tops.set(card.id, y);
+    heights.set(card.id, height);
+    y += height;
+  });
+  return { tops, heights, total: y };
 }
 /** Backend rows: a jumbo card with its 3 request lines, "+N more" and model chips, plus a little air. */
 const ROW_BACKEND = BACKEND_CARD_HEIGHT + 40;
@@ -1299,6 +1343,8 @@ function TopologyCanvas(props: TopologyGraphProps) {
 
   // Where the user dropped the nodes they dragged: the layout rebalances around them (read on every re-layout).
   const draggedRef = useRef(new Map<string, { x: number; y: number }>());
+  // Client cards as React Flow measured them: a wrapped title or a long key list re-stacks the column (never overlaps).
+  const [measuredHeights, setMeasuredHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
   const { nodes: layoutNodes, flowEdges, sizes } = useMemo(() => {
     const nodes: TopologyNode[] = [];
     const flowEdges: Array<AnimatedEdgeType | ArmEdgeType> = [];
@@ -1365,7 +1411,7 @@ function TopologyCanvas(props: TopologyGraphProps) {
       const seen = usersSeen[u.id]?.count ?? 0;
       cards.push({
         id: `user-${u.id}`,
-        height: userCardHeight(keys.length, showKeys, requests.length > 0),
+        height: userCardHeight(keys.length, showKeys, requests.length > 0, titleLines(`User: ${u.username}`)),
         edgeKind: edgeLit || streaming.length > 0 ? "stream" : "idle",
         color,
         node: {
@@ -1384,7 +1430,7 @@ function TopologyCanvas(props: TopologyGraphProps) {
       const edgeLit = keys.some((k) => lit(edges[keyEdgeKey(k.id)]));
       cards.push({
         id: "keys-unowned",
-        height: userCardHeight(keys.length, true, requests.length > 0),
+        height: userCardHeight(keys.length, true, requests.length > 0, titleLines("Unassigned keys")),
         edgeKind: edgeLit || streaming.length > 0 ? "stream" : "idle",
         color: "#22d3ee",
         node: {
@@ -1401,25 +1447,23 @@ function TopologyCanvas(props: TopologyGraphProps) {
       const streaming = anonymousTraffic.filter((r) => r.phase === "response");
       cards.push({
         id: "anonymous",
-        height: 130,
+        height: anonymousCardHeight(streaming.length > 0),
         edgeKind: lit(edge) && edge?.apiKeyId == null ? (edge?.kind ?? "idle") : streaming.length ? "stream" : "idle",
         color: "#94a3b8",
         node: { id: "anonymous", type: "client", position: { x: COL.clients, y: 0 }, data: { kind: "anonymous", label: "Anonymous clients", count: anonymousRequests, active: (lit(edge) && edge?.apiKeyId == null) || anonymousTraffic.length > 0, streaming, color: "#94a3b8", now }, draggable: true },
       });
     }
 
-    const columnHeight = cards.reduce((h, c) => h + c.height, 0) + Math.max(0, cards.length - 1) * CARD_GAP;
+    // Every card at least as tall as React Flow measured it, CARD_GAP apart: a wrapped name never overlaps the next card.
+    const stack = stackColumn(cards, measuredHeights);
+    for (const card of cards) card.height = stack.heights.get(card.id) ?? card.height;
+    const columnHeight = stack.total;
     const backendRows = Math.max(backends.length, 1);
     const height = Math.max(columnHeight, (backendRows - 1) * ROW_BACKEND, column ? 0 : ROW_CLIENT);
     const centerY = height / 2;
 
     // Cards are stacked by their own height around the centre line: a long key list never overlaps the next card.
-    const cardTop = new Map<string, number>();
-    let cardY = centerY - columnHeight / 2;
-    for (const card of cards) {
-      cardTop.set(card.id, cardY);
-      cardY += card.height + CARD_GAP;
-    }
+    const cardTop = new Map<string, number>(cards.map((card) => [card.id, centerY - columnHeight / 2 + (stack.tops.get(card.id) ?? 0)]));
     const backendY = (i: number) => centerY - ((backends.length - 1) * ROW_BACKEND) / 2 + i * ROW_BACKEND;
 
     // ---- one arm per in-flight request and hop ("Slenderman arms"): N concurrent requests = N curves.
@@ -1539,7 +1583,7 @@ function TopologyCanvas(props: TopologyGraphProps) {
     // Laid-out card sizes: the kiosk fit frames a card at least this large even before React Flow has measured it.
     const sizes = new Map<string, { width: number; height: number }>([...cards.map((c) => [c.id, { width: USER_CARD_WIDTH, height: c.height }] as const), [GATEWAY_ID, { width: GATEWAY_CARD_WIDTH, height: gatewayHeight }], ...backends.map((b) => [`backend-${b.id}`, { width: BACKEND_CARD_WIDTH, height: BACKEND_CARD_HEIGHT }] as const)]);
     return { nodes, flowEdges, sizes };
-  }, [backends, modelsByBackend, totalModels, edges, inFlight, now, activeStreams, rpm, totalRequests, totalTokens, promptTokens, completionTokens, requestsByBackend, mode, apiKeys, keysSeen, users, usersSeen, anonymousRequests, showKeys, showUsers, userFilter, racing, maxLanes, showTags, kiosk, showHardware, hardware, gatewayHeight, showModels]);
+  }, [backends, modelsByBackend, totalModels, edges, inFlight, now, activeStreams, rpm, totalRequests, totalTokens, promptTokens, completionTokens, requestsByBackend, mode, apiKeys, keysSeen, users, usersSeen, anonymousRequests, showKeys, showUsers, userFilter, racing, maxLanes, showTags, kiosk, showHardware, hardware, gatewayHeight, showModels, measuredHeights]);
 
   // React Flow owns the node objects (measured size, dragged positions); each new layout is merged into them
   // instead of replacing them, so live events and re-renders never unmount or hide a node.
@@ -1579,7 +1623,25 @@ function TopologyCanvas(props: TopologyGraphProps) {
     moved.current.add(node.id);
     draggedRef.current.set(node.id, node.position);
   }, [setNodes, touched]);
-  const onNodesChange = useCallback((changes: NodeChange<TopologyNode>[]) => applyNodeChanges(changes.filter((c) => c.type !== "remove")), [applyNodeChanges]);
+  const onNodesChange = useCallback(
+    (changes: NodeChange<TopologyNode>[]) => {
+      applyNodeChanges(changes.filter((c) => c.type !== "remove"));
+      // A client card's real height: only a change of more than 2px re-stacks the column, so this never loops.
+      const sized = changes.filter((c): c is NodeDimensionChange => c.type === "dimensions" && isClientCard(c.id) && Boolean(c.dimensions));
+      if (!sized.length) return;
+      setMeasuredHeights((previous) => {
+        let next: Map<string, number> | null = null;
+        for (const c of sized) {
+          const height = finite(c.dimensions?.height, 0);
+          if (height <= 0 || Math.abs((previous.get(c.id) ?? 0) - height) <= 2) continue;
+          next ??= new Map(previous);
+          next.set(c.id, height);
+        }
+        return next ?? previous;
+      });
+    },
+    [applyNodeChanges],
+  );
 
   // ---- the camera: the one owner of every fit, on the dashboard and the kiosk alike
   const { fitBounds } = useReactFlow();

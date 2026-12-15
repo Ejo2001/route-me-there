@@ -63,6 +63,10 @@ the database, environment variables, ports or established UI features
 
 ### Fixed
 
+- Topology (dashboard and kiosk): client cards never overlap. "Incoming Requests" and "Anonymous clients" crowded
+  each other on a fresh install and "Anonymous clie…" was cut mid-word. Names now wrap onto two lines (with the full
+  name as a tooltip), the column is stacked from the cards' measured heights with at least 40px between them, also
+  with many users and long key lists.
 - The backend form offered capabilities a provider cannot serve (images or video on llama.cpp, vLLM and Ollama;
   video on OpenAI, whose Videos API is gone) and had no way to give Gemini anything but text. It now follows the
   capability matrix, and says why a capability is not offered.
