@@ -3,20 +3,33 @@ import { cn } from "@/lib/utils";
 
 /**
  * `defaultBaseUrl` is only pre-filled for cloud providers (their public API base is a fact, not a guess).
- * Local servers start with an EMPTY Base URL and only show `placeholderUrl` as a muted hint.
+ * Local servers start with an EMPTY Base URL and only show `placeholderUrl` as a muted hint. `hint` is shown under the
+ * provider picker of the backend form (what used to come with the media presets).
  */
-export const PROVIDER_META: Record<ProviderType, { label: string; short: string; color: string; defaultBaseUrl: string; placeholderUrl: string; healthPath: string; cloud: boolean }> = {
+export const PROVIDER_META: Record<ProviderType, { label: string; short: string; color: string; defaultBaseUrl: string; placeholderUrl: string; healthPath: string; cloud: boolean; hint?: string }> = {
   llamacpp: { label: "llama.cpp", short: "λ", color: "text-orange-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8080", healthPath: "/health", cloud: false },
   vllm: { label: "vLLM", short: "V", color: "text-sky-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8000", healthPath: "/health", cloud: false },
   ollama: { label: "Ollama", short: "O", color: "text-zinc-200", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:11434", healthPath: "/api/tags", cloud: false },
   strata: { label: "Strata", short: "S", color: "text-fuchsia-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8000", healthPath: "/v1/models", cloud: false },
-  openai_compat: { label: "Custom (OpenAI-compatible)", short: "⌁", color: "text-teal-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8000/v1", healthPath: "/v1/models", cloud: false },
+  openai_compat: {
+    label: "Custom (OpenAI-compatible)", short: "⌁", color: "text-teal-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8000/v1", healthPath: "/v1/models", cloud: false,
+    hint: "Any OpenAI-compatible server (Speaches, faster-whisper-server, openedai-speech, Kokoro-FastAPI, LocalAI, ...): tick what it serves below.",
+  },
   openai: { label: "OpenAI", short: "AI", color: "text-emerald-400", defaultBaseUrl: "https://api.openai.com", placeholderUrl: "https://api.openai.com", healthPath: "/v1/models", cloud: true },
   anthropic: { label: "Anthropic Claude", short: "A", color: "text-amber-300", defaultBaseUrl: "https://api.anthropic.com", placeholderUrl: "https://api.anthropic.com", healthPath: "/v1/models", cloud: true },
   gemini: { label: "Google Gemini", short: "G", color: "text-blue-400", defaultBaseUrl: "https://generativelanguage.googleapis.com", placeholderUrl: "https://generativelanguage.googleapis.com", healthPath: "/v1/models", cloud: true },
-  piper: { label: "Piper (text to speech)", short: "P", color: "text-lime-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:5000", healthPath: "/health", cloud: false },
-  voicebox: { label: "Voicebox", short: "VB", color: "text-pink-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:17493", healthPath: "/health", cloud: false },
-  whispercpp: { label: "whisper.cpp (speech to text)", short: "W", color: "text-cyan-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8080", healthPath: "/health", cloud: false },
+  piper: {
+    label: "Piper (text to speech)", short: "P", color: "text-lime-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:5000", healthPath: "/health", cloud: false,
+    hint: "piper1-gpl HTTP server (python3 -m piper_tts.http_server). Voices are discovered from /voices and routed as models: the model picks the voice (a request's voice is ignored); it returns WAV only.",
+  },
+  voicebox: {
+    label: "Voicebox", short: "VB", color: "text-pink-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:17493", healthPath: "/health", cloud: false,
+    hint: "Uses Voicebox's OpenAI-compatible routes (voice = a voice profile name or id), and its native API on older builds.",
+  },
+  whispercpp: {
+    label: "whisper.cpp (speech to text)", short: "W", color: "text-cyan-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8080", healthPath: "/health", cloud: false,
+    hint: "whisper.cpp has no model list: put the names clients ask for (e.g. whisper-1) under Manual models.",
+  },
 };
 
 export function providerLabel(provider: ProviderType): string {
@@ -46,5 +59,5 @@ export function ProviderIcon({ provider, className }: { provider: ProviderType; 
   );
 }
 
-/** Only the Custom provider has an editable health path; presets are locked to the provider default. */
+/** Only the Custom provider has an editable health path; every other provider is locked to its own default. */
 export const CUSTOM_PROVIDER: ProviderType = "openai_compat";

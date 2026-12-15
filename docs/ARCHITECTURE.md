@@ -1562,5 +1562,5 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `frontend/src/pages/KioskTopology.tsx` | kiosk page, passcode screen, overlays |
 | `frontend/src/components/FlowCanvas.tsx`, `lib/flow.ts` | visual routing builder |
 | `frontend/src/components/AdvancedSettingsDrawer.tsx`, `lib/advanced.ts` | the Advanced Settings drawer of a target |
-| `frontend/src/lib/media.ts` | capabilities, media presets and endpoint icons |
+| `frontend/src/lib/media.ts` | capabilities and endpoint icons |
 | `deploy/` | Dockerfile, Compose, Kubernetes manifests, container health check |

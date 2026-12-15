@@ -18,7 +18,7 @@ backend/  FastAPI (async) + SQLAlchemy 2.0 async + httpx         frontend/  Reac
    app/services/ports.py InferenceApp: /v1-only ASGI wrapper        src/lib/api.ts        typed client + endpointUrls()
    app/services/alias.py /api/<slug>/v1 alias + admin-port guard    src/lib/events.ts     pure realtime reducer (in-flight streams)
    app/api/v1_proxy.py  authorize_request: keys, quotas, ACLs       src/lib/flow.ts       pure flow model + layout + compile
-   app/api/v1_media.py  /v1/audio/*, /v1/images/*, /v1/videos       src/lib/media.ts      capabilities, presets, endpoint icons
+   app/api/v1_media.py  /v1/audio/*, /v1/images/*, /v1/videos       src/lib/media.ts      capabilities, endpoint icons
    app/services/router_engine.py  routing / fallback / race         src/components/FlowCanvas.tsx   visual builder
    app/services/proxy_stream.py   httpx transport (passthrough)     src/components/TopologyGraph.tsx live topology
    app/services/translators.py    Anthropic / Gemini / Ollama       src/components/EndpointBanner.tsx URLs + Quick Connect
@@ -276,7 +276,8 @@ key's jobs: admins only); everyone else and expired jobs get the same 404; model
 disabled server 503, an upstream 3xx 502 (never followed or forwarded). `MediaJobJanitor` (started with the health loop, rebound by `swap_database`) purges every 10 min.
 **Events:** `RouterEngine._event` adds `endpoint` to every request event; `KioskPrivacy` drops a media `endpoint`
 when models are hidden. **UI:** `lib/media.ts` (capabilities, `capabilitiesForSave` = null while equal to the
-provider default, presets, `endpointIcon`), `BackendModal` (Preset select when adding, Capabilities fieldset,
+provider default, `endpointIcon`), `BackendModal` (the provider fills in the address placeholder, the health path
+(lock label "Provider default"), its default capabilities and a hint (`PROVIDER_META.hint`); Capabilities fieldset,
 Manual models field), Backends cards (`capabilityBadges`: none for plain LLM servers), `InFlightStream.endpoint` → icon
 on the topology's legs and backend lines (gated by `showModels`), request log badge. Tests: `test_capabilities.py`,
 `test_multipart.py`, `test_media_audio.py`, `test_media_adapters.py`, `test_media_images.py`, `test_media_video.py`,

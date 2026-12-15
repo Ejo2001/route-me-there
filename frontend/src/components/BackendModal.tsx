@@ -9,11 +9,10 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api, ApiError, type Backend, type BackendInput, type BackendTestConfigResult, type Capability, type ProviderType } from "@/lib/api";
-import { CAPABILITIES, CAPABILITY_META, capabilitiesForSave, capabilitiesOf, capabilityProblems, defaultCapabilities, MEDIA_PRESETS, parseModelList, presetById, providerCapabilities } from "@/lib/media";
+import { CAPABILITIES, CAPABILITY_META, capabilitiesForSave, capabilitiesOf, capabilityProblems, defaultCapabilities, parseModelList, providerCapabilities } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
 const PROVIDERS: ProviderType[] = ["llamacpp", "vllm", "ollama", "strata", "openai_compat", "openai", "anthropic", "gemini", "piper", "voicebox", "whispercpp"];
-const NO_PRESET = "none";
 
 interface FormState {
   name: string;
@@ -78,7 +77,6 @@ function fromBackend(b: Backend): FormState {
   };
 }
 
-/** Health path is editable only for the Custom provider, or when the admin explicitly unlocks it. */
 /**
  * Which stored secrets saving `form` removes. The server sends a stored API key only to the address and provider it
  * was saved for, and a stored webhook token only to its webhook URL: moving either drops it unless a new one is typed.
@@ -98,6 +96,7 @@ export function droppedSecrets(
   };
 }
 
+/** Health path is editable only for the Custom provider, or when the admin explicitly unlocks it. */
 export function healthPathLocked(provider: ProviderType, overridden: boolean): boolean {
   return provider !== CUSTOM_PROVIDER && !overridden;
 }
@@ -140,21 +139,6 @@ export function validateBackend(form: FormState): string[] {
   return [...errors, ...advancedWolProblems(form)];
 }
 
-/** The form with a media preset applied: provider, address, health path, capabilities and hand-listed models. */
-export function applyPreset(form: FormState, presetId: string): FormState {
-  const preset = presetById(presetId);
-  if (!preset) return form;
-  return {
-    ...form,
-    name: form.name.trim() ? form.name : preset.name,
-    provider_type: preset.provider,
-    base_url: form.base_url.trim() ? form.base_url : preset.baseUrl,
-    health_check_path: preset.healthPath,
-    capabilities: [...preset.capabilities],
-    manual_models: preset.manualModels.join(", "),
-  };
-}
-
 export function BackendModal({
   open,
   onOpenChange,
@@ -181,7 +165,6 @@ export function BackendModal({
   const [testResult, setTestResult] = useState<BackendTestConfigResult | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-  const [preset, setPreset] = useState(NO_PRESET);
 
   useEffect(() => {
     if (open) {
@@ -191,44 +174,32 @@ export function BackendModal({
       setAdvanced(hasCustomWol(initial));
       setTouchedUrl(Boolean(backend));
       setTestResult(null);
-      // An existing backend whose path differs from the preset was customised deliberately: keep it unlocked.
+      // An existing backend whose path differs from its provider's default was customised deliberately: keep it unlocked.
       setOverrideHealth(Boolean(backend) && backend!.provider_type !== CUSTOM_PROVIDER && backend!.health_check_path !== PROVIDER_META[backend!.provider_type].healthPath);
       setErrors([]);
       setClearKey(false);
       setClearToken(false);
       setShowKey(false);
-      setPreset(NO_PRESET);
     }
   }, [open, backend]);
 
   const meta = useMemo(() => PROVIDER_META[form.provider_type], [form.provider_type]);
-  const chosenPreset = presetById(preset);
   const dropped = droppedSecrets(backend, form, clearKey, clearToken);
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
 
+  // The provider drives what presets used to: its address placeholder, its health path and its default capabilities.
   const onProviderChange = (value: ProviderType) => {
-    const preset = PROVIDER_META[value];
+    const provider = PROVIDER_META[value];
     setOverrideHealth(false);
     setTestResult(null);
     setForm((f) => ({
       ...f,
       provider_type: value,
       // Cloud providers have one well-known API base; local servers stay empty until the admin types an address.
-      base_url: touchedUrl && f.base_url.trim() ? f.base_url : preset.defaultBaseUrl,
-      health_check_path: preset.healthPath,
+      base_url: touchedUrl && f.base_url.trim() ? f.base_url : provider.defaultBaseUrl,
+      health_check_path: provider.healthPath,
       capabilities: defaultCapabilities(value),
     }));
-    setPreset(NO_PRESET);
-  };
-
-  const onPresetChange = (id: string) => {
-    setPreset(id);
-    setTestResult(null);
-    const chosen = presetById(id);
-    if (!chosen) return;
-    // A preset's health path is the provider's own, or (Custom) one the admin may still edit.
-    setOverrideHealth(chosen.provider !== CUSTOM_PROVIDER && chosen.healthPath !== PROVIDER_META[chosen.provider].healthPath);
-    setForm((f) => applyPreset(f, id));
   };
 
   const toggleCapability = (capability: Capability, on: boolean) =>
@@ -348,29 +319,6 @@ export function BackendModal({
               />
             </div>
           )}
-          {!backend && (
-            <div className="grid gap-1.5">
-              <Label>Preset (optional)</Label>
-              <Select value={preset} onValueChange={onPresetChange}>
-                <SelectTrigger aria-label="Preset">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NO_PRESET}>None: pick the provider below</SelectItem>
-                  {MEDIA_PRESETS.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {chosenPreset && (
-                <p className="text-[11px] text-muted-foreground" data-testid="preset-hint">
-                  {chosenPreset.hint}
-                </p>
-              )}
-            </div>
-          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-1.5">
               <Label htmlFor="b-name">Name</Label>
@@ -391,6 +339,11 @@ export function BackendModal({
                 </SelectContent>
               </Select>
             </div>
+            {meta.hint && (
+              <p className="text-[11px] text-muted-foreground sm:col-span-2" data-testid="provider-hint">
+                {meta.hint}
+              </p>
+            )}
             <div className="grid gap-1.5 sm:col-span-2">
               <Label htmlFor="b-url">Base URL</Label>
               <Input
@@ -401,7 +354,7 @@ export function BackendModal({
                   setTestResult(null);
                   update("base_url", e.target.value);
                 }}
-                placeholder={chosenPreset?.placeholderUrl ?? meta.placeholderUrl}
+                placeholder={meta.placeholderUrl}
                 className="font-mono placeholder:text-muted-foreground/60"
               />
               <div className="flex flex-wrap items-center gap-2">
@@ -435,7 +388,7 @@ export function BackendModal({
                     aria-pressed={!locked}
                   >
                     {locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-                    {locked ? "Preset" : "Custom"}
+                    {locked ? "Provider default" : "Custom"}
                   </button>
                 )}
               </div>

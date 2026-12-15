@@ -166,7 +166,7 @@ RMT never checks for updates on its own. To hear about new versions, watch the
    exists (`docker logs rmt`, `kubectl logs deploy/rmt -n rmt`), pick a database (SQLite is the default and needs
    nothing; PostgreSQL and MySQL / MariaDB are tested before you continue), create your admin account, and name your
    gateway. The code proves you run the server; still, finish this step before the admin port is reachable by others.
-2. **Add a server.** Go to **Backends → Add backend**, choose a preset (Ollama, llama.cpp, vLLM, OpenAI-compatible,
+2. **Add a server.** Go to **Backends → Add backend**, choose its provider (Ollama, llama.cpp, vLLM, OpenAI-compatible,
    Anthropic, Gemini …), enter its URL and click **Test Connection**. Its models appear automatically.
 
    <details>
@@ -463,8 +463,8 @@ on the same rules, keys, quotas, queue and topology, the **media** endpoints:
   Smart Auto-Routing.
 - **Media servers.** Anything OpenAI-compatible works as *Custom (OpenAI-compatible)* or *OpenAI*: Speaches,
   faster-whisper-server, openedai-speech, Kokoro-FastAPI, LocalAI, OpenAI itself. **Piper** (piper1-gpl HTTP server),
-  **Voicebox** and the **whisper.cpp** server have provider types of their own. *Add backend server* has presets for
-  all of them. A Piper voice is a model: the requested model (or the rule) picks the voice, and a request's `voice`
+  **Voicebox** and the **whisper.cpp** server have provider types of their own: picking one fills in its health path,
+  shows its usual address and ticks what it serves. A Piper voice is a model: the requested model (or the rule) picks the voice, and a request's `voice`
   is ignored. For servers without a model list (whisper.cpp) you name the models or voices by hand.
 - **Routing.** Primary / fallback, groups and load balancers work as for chat. A race rule *balances* media requests
   (one upload, one rendering) instead of racing them. The timeout switch measures time to the first byte. Wake-on-LAN

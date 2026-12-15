@@ -10,14 +10,14 @@ const existing: Backend = {
 };
 
 describe("health path locking", () => {
-  it("is locked for presets and open for the custom provider", () => {
+  it("is locked to the provider default and open for the custom provider", () => {
     expect(healthPathLocked("llamacpp", false)).toBe(true);
     expect(healthPathLocked("anthropic", false)).toBe(true);
     expect(healthPathLocked("openai_compat", false)).toBe(false);
     expect(healthPathLocked("vllm", true)).toBe(false);
   });
 
-  it("locks the health path input for a preset provider and shows the WoL tip", () => {
+  it("locks the health path input to the provider default and shows the WoL tip", () => {
     render(<BackendModal open onOpenChange={() => {}} backend={existing} onSaved={() => {}} />);
     const input = screen.getByLabelText("Health check path") as HTMLInputElement;
     expect(input).toBeDisabled();
@@ -31,13 +31,16 @@ describe("health path locking", () => {
     expect(screen.queryByLabelText("Sleep-safe check (s)")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
     expect(screen.getByLabelText("Sleep-safe check (s)")).toHaveValue("60");
+    expect(screen.getByRole("button", { name: "Override default health path" })).toHaveTextContent("Provider default");
+    expect(screen.queryByText("Preset")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Override default health path" }));
     expect(screen.getByLabelText("Health check path")).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "Restore default health path" })).toHaveTextContent("Custom");
     fireEvent.click(screen.getByRole("button", { name: "Restore default health path" }));
     expect(screen.getByLabelText("Health check path")).toBeDisabled();
   });
 
-  it("starts with the llama.cpp preset and an editable path only for Custom", () => {
+  it("starts with llama.cpp's defaults and an editable path only for Custom", () => {
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
     const input = screen.getByLabelText("Health check path") as HTMLInputElement;
     expect(input.value).toBe("/health");

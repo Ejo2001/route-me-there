@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyPreset, BackendModal, EMPTY, validateBackend } from "@/components/BackendModal";
+import { BackendModal, EMPTY, validateBackend } from "@/components/BackendModal";
 import { PROVIDER_META } from "@/components/ProviderIcon";
 import { TopologyGraph, type TopologyGraphProps } from "@/components/TopologyGraph";
 import { allKnownModels, modelNamesOf, type Backend } from "@/lib/api";
@@ -14,9 +14,7 @@ import {
   defaultCapabilities,
   endpointIcon,
   endpointLabel,
-  MEDIA_PRESETS,
   parseModelList,
-  presetById,
   providerCapabilities,
 } from "@/lib/media";
 
@@ -80,17 +78,12 @@ describe("manual models", () => {
   });
 });
 
-describe("media presets", () => {
-  it("fill in the provider, health path, capabilities and models but never overwrite what was typed", () => {
-    expect(MEDIA_PRESETS.map((p) => p.id)).toEqual(["speaches", "piper", "voicebox", "whispercpp", "openai-media"]);
-    const whisperPreset = applyPreset(EMPTY, "whispercpp");
-    expect(whisperPreset).toMatchObject({ name: "whisper-cpp", provider_type: "whispercpp", base_url: "", health_check_path: "/health", capabilities: ["stt"], manual_models: "whisper-1" });
-    expect(applyPreset({ ...EMPTY, name: "mine", base_url: "http://10.0.0.9:9000" }, "speaches")).toMatchObject({ name: "mine", base_url: "http://10.0.0.9:9000", provider_type: "openai_compat", capabilities: ["stt", "tts"] });
-    expect(applyPreset(EMPTY, "openai-media")).toMatchObject({ provider_type: "openai", base_url: "https://api.openai.com", capabilities: ["stt", "tts", "image"] });
-    expect(applyPreset(EMPTY, "nope")).toBe(EMPTY);
-    for (const preset of MEDIA_PRESETS) expect(validateBackend({ ...applyPreset(EMPTY, preset.id), base_url: "http://x" })).toEqual([]);
-    expect(presetById("piper")?.placeholderUrl).toBe("e.g. http://localhost:5000");
-    expect(PROVIDER_META.whispercpp.healthPath).toBe("/health");
+describe("the provider instead of presets", () => {
+  it("gives every media server its address placeholder, health path and hint", () => {
+    expect(PROVIDER_META.piper).toMatchObject({ placeholderUrl: "e.g. http://localhost:5000", healthPath: "/health" });
+    expect(PROVIDER_META.whispercpp).toMatchObject({ placeholderUrl: "e.g. http://localhost:8080", healthPath: "/health" });
+    expect(PROVIDER_META.voicebox).toMatchObject({ placeholderUrl: "e.g. http://localhost:17493", healthPath: "/health" });
+    expect(PROVIDER_META.whispercpp.hint).toMatch(/Manual models/);
   });
 });
 
@@ -101,7 +94,6 @@ describe("the backend modal", () => {
     const fetchMock = saving();
     const onSaved = vi.fn();
     render(<BackendModal open onOpenChange={() => {}} backend={llm} onSaved={onSaved} />);
-    expect(screen.queryByLabelText("Preset")).toBeNull(); // presets are for new servers
     for (const label of ["Chat", "Completions", "Embeddings"]) expect(screen.getByLabelText(label)).toBeChecked();
     for (const label of ["Speech to text", "Text to speech", "Images", "Video (experimental)"]) expect(screen.getByLabelText(label)).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -128,15 +120,19 @@ describe("the backend modal", () => {
     for (const label of ["Chat", "Text to speech", "Images"]) expect(screen.getByLabelText(label)).toBeDisabled();
     expect(screen.getByLabelText("Manual models / voices (optional)")).toHaveValue("whisper-1");
     expect(screen.getByLabelText("Health check path")).toHaveValue("/health");
+    expect(screen.getByTestId("provider-hint")).toHaveTextContent("whisper.cpp has no model list");
+    expect(screen.getByLabelText("Base URL")).toHaveAttribute("placeholder", "e.g. http://localhost:8080");
     fireEvent.click(screen.getByLabelText("Speech to text"));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Pick at least one capability");
   });
 
-  it("shows the presets when adding a server", () => {
+  it("has no presets when adding a server: the provider fills in the placeholder and ticks its default capabilities", () => {
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
-    expect(screen.getByLabelText("Preset")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Preset")).toBeNull();
+    expect(screen.queryByText("Preset (optional)")).toBeNull();
     expect(screen.getByLabelText("Chat")).toBeChecked();
+    expect(screen.getByLabelText("Text to speech")).not.toBeChecked();
   });
 });
 

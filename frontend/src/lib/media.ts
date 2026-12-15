@@ -1,5 +1,5 @@
-/* Media endpoints in the UI: server capabilities, the media presets of the backend modal and the endpoint icons of
- * the topology and the request log. Mirrors the backend's app/services/endpoints.py and app/db/models.py. */
+/* Media endpoints in the UI: server capabilities and the endpoint icons of the topology and the request log. Mirrors
+ * the backend's app/services/endpoints.py and app/db/models.py. */
 import type { Backend, Capability, ProviderType } from "@/lib/api";
 
 export const CAPABILITIES: Capability[] = ["chat", "completions", "embeddings", "stt", "tts", "image", "video"];
@@ -113,52 +113,4 @@ export function endpointIcon(endpoint: string | null | undefined): string | null
 
 export function endpointLabel(endpoint: string | null | undefined): string {
   return (endpoint && ENDPOINT_LABEL[endpoint]) ?? "";
-}
-
-// ---------------------------------------------------------------------------- presets
-export interface BackendPreset {
-  id: string;
-  label: string;
-  provider: ProviderType;
-  /** Suggested server name when the Name field is still empty. */
-  name: string;
-  /** A cloud API's base URL is filled in; a local server's address only shows as a placeholder. */
-  baseUrl: string;
-  placeholderUrl: string;
-  healthPath: string;
-  capabilities: Capability[];
-  manualModels: string[];
-  hint: string;
-}
-
-export const MEDIA_PRESETS: BackendPreset[] = [
-  {
-    id: "speaches", label: "Speaches (speech to text + text to speech)", provider: "openai_compat", name: "speaches", baseUrl: "", placeholderUrl: "e.g. http://localhost:8000",
-    healthPath: "/health", capabilities: ["stt", "tts"], manualModels: [],
-    hint: "OpenAI-compatible faster-whisper and Kokoro / Piper server: its models are discovered from /v1/models. Also fits faster-whisper-server, openedai-speech, Kokoro-FastAPI and LocalAI.",
-  },
-  {
-    id: "piper", label: "Piper (text to speech)", provider: "piper", name: "piper", baseUrl: "", placeholderUrl: "e.g. http://localhost:5000",
-    healthPath: "/health", capabilities: ["tts"], manualModels: [],
-    hint: "piper1-gpl HTTP server (python3 -m piper_tts.http_server). Voices are discovered from /voices and routed as models: the model picks the voice (a request's `voice` is ignored); it returns WAV only.",
-  },
-  {
-    id: "voicebox", label: "Voicebox (text to speech + speech to text)", provider: "voicebox", name: "voicebox", baseUrl: "", placeholderUrl: "e.g. http://localhost:17493",
-    healthPath: "/health", capabilities: ["stt", "tts"], manualModels: [],
-    hint: "Uses Voicebox's OpenAI-compatible routes (voice = a voice profile name or id), and its native API on older builds.",
-  },
-  {
-    id: "whispercpp", label: "whisper.cpp server (speech to text)", provider: "whispercpp", name: "whisper-cpp", baseUrl: "", placeholderUrl: "e.g. http://localhost:8080",
-    healthPath: "/health", capabilities: ["stt"], manualModels: ["whisper-1"],
-    hint: "whisper.cpp has no model list: the names clients ask for (e.g. whisper-1) go under Manual models.",
-  },
-  {
-    id: "openai-media", label: "OpenAI (audio + images)", provider: "openai", name: "openai-media", baseUrl: "https://api.openai.com", placeholderUrl: "https://api.openai.com",
-    healthPath: "/v1/models", capabilities: ["stt", "tts", "image"], manualModels: [],
-    hint: "Transcription, speech and image generation on api.openai.com. Tick Chat too to also send it chat requests.",
-  },
-];
-
-export function presetById(id: string): BackendPreset | undefined {
-  return MEDIA_PRESETS.find((p) => p.id === id);
 }

@@ -9,6 +9,12 @@ the database, environment variables, ports or established UI features
 
 ## [Unreleased]
 
+### Changed
+
+- *Add backend server* has no "Preset" picker any more: the provider you pick fills in what the presets did (its
+  usual address as a placeholder, its health path and the capabilities it serves, plus a short hint for media
+  servers). The lock on the health check path now reads "Provider default".
+
 ## [1.2.0] - 2026-12-15
 
 ### Added
