@@ -158,12 +158,87 @@ describe("<RoutesPage /> rule cards for media and classification", () => {
     mount();
     await waitFor(() => expect(screen.getAllByTestId("rule-card")).toHaveLength(3));
     const [narrator, speaker, plain] = ["narrator", "speaker", "plain"].map((name) => screen.getAllByTestId("rule-card").find((c) => c.textContent?.includes(name))!);
-    expect(narrator.querySelector("[data-testid=rule-scope]")).toHaveTextContent("🔊 Text to speech only");
+    expect(narrator.querySelector("[data-testid=rule-scope]")).toHaveTextContent("🔊 Handles: Text to speech");
     expect(narrator.querySelector("[data-testid=rule-scope-warning]")).toHaveTextContent("1 server cannot serve all of it");
     expect(narrator.querySelector("[data-testid=rule-scope-warning]")).toHaveAttribute("title", "gpu-box cannot serve Text to speech");
     expect(narrator).toHaveTextContent("If a Text to speech request asks for narrator");
     expect(speaker.querySelector("[data-testid=rule-scope]")).toBeNull();
     expect(speaker.querySelector("[data-testid=rule-serves]")).toHaveTextContent("🔊");
     expect(plain.querySelector("[data-testid=rule-serves]")).toBeNull(); // a plain LLM rule looks as it always did
+  });
+});
+
+describe("<RoutesPage /> several rules of one name (one card each)", () => {
+  const base = { routing_mode: "PRIMARY_FALLBACK", offline_policy: "FAIL_IMMEDIATELY", fallback_wake_primary: false, fallback_wake_if_sleeping: false, is_enabled: true, workspace: "Default", fallback_backend_id: null, fallback_upstream_model: null, primary_backend_name: null, fallback_backend_name: null, race_targets: [], race_strategy: "complete", timeout_seconds: null, created_at: "", updated_at: "" };
+  const voice = { ...backend, id: 7, name: "piper", provider_type: "piper", capabilities: ["tts"], discovered_models: ["en_US-lessac"] };
+  const routes = [
+    { ...base, id: 1, public_model_name: "assistant", primary_backend_id: 5, primary_upstream_model: "llama3:8b" },
+    { ...base, id: 2, public_model_name: "assistant", primary_backend_id: 7, primary_upstream_model: "en_US-lessac", applies_to: ["tts"] },
+    { ...base, id: 3, public_model_name: "plain", primary_backend_id: 5, primary_upstream_model: "llama3:8b" },
+  ];
+
+  function stub(onGroup?: (body: unknown) => unknown) {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ url, method, body });
+        const json = (payload: unknown, status = 200) => new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } });
+        if (url === "/api/auth/setup-status") return json({ needs_setup: false, database_url_forced: false, database_engine: "sqlite" });
+        if (url === "/api/auth/me") return json(admin);
+        if (url === "/api/admin/routes/group" && method === "PUT") return json(onGroup?.(body) ?? {});
+        if (url === "/api/admin/routes" && method === "GET") return json(routes);
+        if (url === "/api/admin/routes/2" && method === "DELETE") return new Response(null, { status: 204 });
+        if (url === "/api/admin/backends") return json([backend, voice]);
+        return json({ detail: "not found" }, 404);
+      }),
+    );
+    return calls;
+  }
+
+  it("lists them as one card with a row per rule, and deletes one row on its own", async () => {
+    window.localStorage.setItem("rmt-routes-view", "cards");
+    const calls = stub();
+    mount();
+    const group = await screen.findByTestId("rule-name-card");
+    expect(group).toHaveTextContent("assistant");
+    expect(group).toHaveTextContent("2 rules · one per request type");
+    const rows = group.querySelectorAll("[data-testid=rule-card]");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].querySelector("[data-testid=rule-scope]")).toBeNull(); // every other request type: as rules always were
+    expect(rows[1].querySelector("[data-testid=rule-scope]")).toHaveTextContent("Handles: Text to speech");
+    expect(screen.getAllByTestId("rule-card")).toHaveLength(3); // "plain" is a card of its own
+    fireEvent.click(rows[1].querySelector("[aria-label='Delete rule']")!);
+    expect(await screen.findByText("Delete the rule for assistant (Text to speech)?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
+    expect(calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual(["/api/admin/routes/2"]);
+  });
+
+  it("saves every card of the trigger in one request", async () => {
+    // an unsaved card of the trigger (from an earlier session), wired to the "assistant" trigger
+    const draft = { key: "fNew", routeId: null, model: "assistant", kind: "direct", primary: { key: "s1", backend_id: 7, upstream_model: "en_US-lessac", wake: false }, fallback: null, race: [], loose: [], enabled: true, workspace: "Default", trigger: "route-1", appliesTo: ["stt"] };
+    window.localStorage.setItem(DRAFTS_KEY, JSON.stringify({ fNew: draft }));
+    const calls = stub((body) => ({ public_model_name: "assistant", rules: (body as { rules: object[] }).rules.map((r, i) => ({ ...routes[0], ...r, id: i + 1 })), deleted: [] }));
+    mount();
+    await screen.findByTestId("flow-canvas");
+    // activate the draft card by clicking its block, then save from the readout
+    const node = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(`.react-flow__node[data-id="fNew:step:s1"]`);
+      if (!el) throw new Error("no node yet");
+      return el;
+    });
+    fireEvent.click(node);
+    const save = await screen.findByRole("button", { name: /Save cards/ });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/admin/routes/group")).toBe(true));
+    const sent = calls.find((c) => c.url === "/api/admin/routes/group")!.body as { public_model_name: string; rules: Array<Record<string, unknown>> };
+    expect(sent.public_model_name).toBe("assistant");
+    expect(sent.rules.map((r) => [r.id, r.primary_backend_id, r.applies_to])).toEqual([[1, 5, undefined], [2, 7, ["tts"]], [undefined, 7, ["stt"]]]);
+    expect(calls.filter((c) => (c.method === "POST" || c.method === "PUT") && c.url !== "/api/admin/routes/group")).toEqual([]); // nothing saved one by one
   });
 });

@@ -11,9 +11,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { api, ApiError, modelNamesOf, RACE_STRATEGIES, type Backend, type RaceStrategy, type Route } from "@/lib/api";
-import { compileFlow, describeFlow, listWorkspaces, modelMissingOnServer, newFlow, newStep, scopeWarnings, workspaceOf, type Flow, type FlowStep } from "@/lib/flow";
-import { APPLIES_TO, appliesToCapabilities, appliesToOf, scopeLabel, type AppliesTo } from "@/lib/media";
+import { api, ApiError, modelNamesOf, RACE_STRATEGIES, type Backend, type Capability, type RaceStrategy, type Route } from "@/lib/api";
+import { cardCapabilities, compileFlow, describeFlow, listWorkspaces, modelMissingOnServer, newFlow, newStep, scopeWarnings, workspaceOf, type Flow, type FlowStep } from "@/lib/flow";
+import { CAPABILITIES, CAPABILITY_META, canonicalCapabilities } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
 export const NONE = "__none__";
@@ -352,24 +352,7 @@ export function RuleBuilderModal({ open, onOpenChange, initial, backends, allMod
                 ))}
               </select>
             </label>
-            <label className="flex items-center justify-between gap-3 text-sm" title="The kind of request this rule routes; other requests for its name go to the Any Model (*) rule or Smart Auto-Routing">
-              <span>Applies to</span>
-              <select
-                aria-label="Applies to"
-                value={appliesToOf(flow.appliesTo)}
-                onChange={(e) => {
-                  if (e.target.value !== "custom") setFlow((f) => ({ ...f, appliesTo: appliesToCapabilities(e.target.value as AppliesTo) }));
-                }}
-                className="h-8 min-w-[10rem] max-w-[16rem] rounded-md border border-input bg-background px-2 text-sm text-foreground"
-              >
-                {APPLIES_TO.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-                {appliesToOf(flow.appliesTo) === "custom" && <option value="custom">{scopeLabel(flow.appliesTo)}</option>}
-              </select>
-            </label>
+            <HandlesField flow={flow} byId={byId} onChange={(appliesTo) => setFlow((f) => ({ ...f, appliesTo }))} />
             {scopeWarnings(flow, byId).map((w) => (
               <p key={w.stepKey} role="note" data-testid="scope-warning" className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
                 <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" /> {w.reason}
@@ -399,5 +382,47 @@ export function RuleBuilderModal({ open, onOpenChange, initial, backends, allMod
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * "Handles" in the form: the request types this rule routes, as toggle chips of what its servers can serve (every
+ * type while no server is picked). All of them = every request type (no applies_to, as rules always were); another
+ * rule of the same name may handle the other types (the server refuses an overlap and says which rule has it).
+ */
+function HandlesField({ flow, byId, onChange }: { flow: Flow; byId: Map<number, Backend>; onChange: (appliesTo: Capability[] | null) => void }) {
+  const serves = cardCapabilities(flow, byId);
+  const options = canonicalCapabilities([...(serves.length ? serves : CAPABILITIES), ...(flow.appliesTo ?? [])]);
+  // no list: every request type; an emptied list: none yet (it has to name one)
+  const on = new Set(flow.appliesTo == null ? options : flow.appliesTo);
+  const toggle = (capability: Capability) => {
+    const next = options.filter((c) => (c === capability ? !on.has(c) : on.has(c)));
+    onChange(next.length === options.length ? null : next);
+  };
+  return (
+    <div className="grid gap-1.5 text-sm" title="The request types this rule routes; a name can have one rule per request type">
+      <div className="flex items-center justify-between gap-3">
+        <span>Handles</span>
+        <span className="text-[11px] text-muted-foreground" data-testid="handles-mode">
+          {flow.appliesTo == null ? "every request type" : `${flow.appliesTo.length} request type${flow.appliesTo.length === 1 ? "" : "s"}`}
+        </span>
+      </div>
+      <div className="flex flex-wrap gap-1" role="group" aria-label="Request types this rule handles">
+        {options.map((c) => (
+          <button
+            key={c}
+            type="button"
+            aria-pressed={on.has(c)}
+            title={CAPABILITY_META[c].endpoints}
+            onClick={() => toggle(c)}
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors ${on.has(c) ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "border-dashed border-border text-muted-foreground hover:text-foreground"}`}
+          >
+            <span aria-hidden>{CAPABILITY_META[c].icon}</span>
+            {CAPABILITY_META[c].label}
+          </button>
+        ))}
+      </div>
+      {flow.appliesTo?.length === 0 && <p className="text-[11px] text-red-500">Pick at least one request type.</p>}
+    </div>
   );
 }

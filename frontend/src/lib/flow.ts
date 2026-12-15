@@ -14,7 +14,7 @@
  */
 import { normalizeSettings, scrubHeaderValues, settingsProblems } from "./advanced";
 import { modelNamesOf, type Backend, type Capability, type RaceStrategy, type Route, type RouteInput, type TargetSettings } from "./api";
-import { canonicalCapabilities, scopeFit, scopeFitReason, scopeLabel } from "./media";
+import { canonicalCapabilities, capabilitiesOf, CAPABILITY_META, scopeFit, scopeFitReason, scopeLabel } from "./media";
 
 /** Trigger value meaning "any model": the rule catches every request without a more specific rule. */
 export const CATCH_ALL = "*";
@@ -149,11 +149,17 @@ export interface Flow {
   /** Load Balancer block (in use when `kind === "balancer"`; its backends are `race`). */
   balancer?: BalancerBlock | null;
   /**
-   * "Applies to": the endpoint kinds the rule routes. undefined = every endpoint and never set (the rule's payload
-   * carries no `applies_to` at all, as before it existed); null = every endpoint, set explicitly (sent as null, so a
-   * scope is cleared on the server).
+   * "Handles": the request types this card (rule) routes. undefined = every request type and never set (the rule's
+   * payload carries no `applies_to` at all, as before it existed); null = the same, set explicitly (sent as null, so a
+   * scope is cleared on the server). With other cards on the same trigger, "every request type" means every type no
+   * other card handles. [] = not chosen yet (a new card without a server).
    */
   appliesTo?: Capability[] | null;
+  /**
+   * The flow whose Incoming Model Request block this card hangs off: one model name, several cards, one rule each
+   * (`cardsOf`). Undefined = the flow has its own trigger (it may be the host of other cards).
+   */
+  trigger?: string;
 }
 
 let counter = 0;
@@ -599,6 +605,197 @@ function detach(flow: Flow, kind: FlowEdgeKind, stepKey?: string): Flow {
   }
 }
 
+// ------------------------------------------------------------------ cards: several rules of one model name
+/** The flow whose trigger block a flow's card hangs off (itself, unless it is another card of a trigger). */
+export const hostKeyOf = (flow: Pick<Flow, "key" | "trigger">): string => flow.trigger ?? flow.key;
+
+/** The cards of the trigger `flow` belongs to: its host first, then the other cards in order. */
+export function cardsOf(flows: Flow[], flow: Flow): Flow[] {
+  const host = hostKeyOf(flow);
+  const cards = flows.filter((f) => hostKeyOf(f) === host);
+  return cards.length ? [...cards.filter((f) => f.key === host), ...cards.filter((f) => f.key !== host)] : [flow];
+}
+
+/** A card is wired to the trigger: a server, race, load balancer or group block, or a Timeout block in front. */
+export function hasCard(flow: Flow): boolean {
+  if (flow.standalone) return false;
+  if (flow.kind !== "direct") return true;
+  return Boolean(flow.primary) || flow.timeout?.placement === "gate";
+}
+
+/** The servers of a card (not its fallback): the primary, or the race / load balancer / group members. */
+export function cardSteps(flow: Flow): FlowStep[] {
+  if (flow.kind === "group") return flow.group?.members ?? [];
+  if (flow.kind === "race" || flow.kind === "balancer") return flow.race;
+  return flow.primary ? [flow.primary] : [];
+}
+
+/** What a card's servers can serve together, in CAPABILITIES order ([] while no server is picked). */
+export function cardCapabilities(flow: Flow, backendsById: Map<number, Backend>): Capability[] {
+  const caps = cardSteps(flow).flatMap((s) => (s.backend_id !== null && backendsById.get(s.backend_id) ? capabilitiesOf(backendsById.get(s.backend_id)!) : []));
+  return canonicalCapabilities(caps);
+}
+
+/** How a card reads in other cards' notes: its server ("the Piper card"), else its kind of block. */
+export function cardName(flow: Flow, backendsById: Map<number, Backend>): string {
+  const names = cardSteps(flow).map((s) => (s.backend_id !== null ? backendsById.get(s.backend_id)?.name : undefined)).filter((n): n is string => Boolean(n));
+  if (flow.kind === "direct" && names[0]) return names[0];
+  const kind = flow.kind === "race" ? "race" : flow.kind === "balancer" ? "load balancer" : flow.kind === "group" ? "group" : "server";
+  return names.length ? `${kind} (${names.join(", ")})` : `${kind} card`;
+}
+
+/** What a card handles, as the builder shows it. */
+export interface CardHandles {
+  /** The card's own list, or null for "every (other) request type" (no applies_to). [] = not chosen yet. */
+  explicit: Capability[] | null;
+  /** The chips offered: what the card's servers can serve (with anything its list names that they cannot). */
+  options: Capability[];
+  /** What it handles now: its list, or without one what its servers serve minus what other cards handle. */
+  handles: Capability[];
+  /** Request type -> the other card that handles it (a chip shown off). */
+  claimedBy: Partial<Record<Capability, string>>;
+  /** Why this card cannot be saved with the others (two cards for one request type), or null. */
+  conflict: string | null;
+  /** The only card of its trigger. */
+  single: boolean;
+  /** No other card handles "every other request type": this one may (its list can be cleared). */
+  openFree: boolean;
+}
+
+const explicitOf = (flow: Flow): Capability[] | null => (flow.appliesTo == null ? null : canonicalCapabilities(flow.appliesTo));
+
+export function cardHandles(cards: Flow[], flow: Flow, backendsById: Map<number, Backend>): CardHandles {
+  const others = cards.filter((f) => f.key !== flow.key && hasCard(f));
+  const explicit = explicitOf(flow);
+  const options = canonicalCapabilities([...cardCapabilities(flow, backendsById), ...(explicit ?? [])]);
+  const claimedBy: Partial<Record<Capability, string>> = {};
+  for (const other of others) for (const c of explicitOf(other) ?? []) claimedBy[c] ??= cardName(other, backendsById);
+  const handles = explicit ?? options.filter((c) => !claimedBy[c]);
+  let conflict: string | null = null;
+  if (explicit !== null && explicit.length === 0) conflict = "Pick at least one request type this card handles.";
+  else if (explicit === null && others.some((o) => explicitOf(o) === null)) {
+    const twin = others.find((o) => explicitOf(o) === null)!;
+    conflict = `The ${cardName(twin, backendsById)} card also handles every other request type: pick what this card handles.`;
+  } else if (explicit) {
+    const shared = explicit.filter((c) => claimedBy[c]);
+    if (shared.length) conflict = `${shared.map((c) => CAPABILITY_META[c].label).join(", ")} ${shared.length === 1 ? "is" : "are"} also handled by the ${claimedBy[shared[0]]} card: each request type goes to one card.`;
+  }
+  return { explicit, options, handles, claimedBy, conflict, single: others.length === 0, openFree: !others.some((o) => explicitOf(o) === null) };
+}
+
+/** What a new card handles at first: what its servers serve and no other card handles (all of it if every type is
+ * taken, so the conflict shows); [] while it has no server yet. */
+export function defaultHandles(cards: Flow[], flow: Flow, backendsById: Map<number, Backend>): Capability[] {
+  const caps = cardCapabilities(flow, backendsById);
+  const claimed = new Set(cards.filter((f) => f.key !== flow.key && hasCard(f)).flatMap((f) => explicitOf(f) ?? []));
+  const free = caps.filter((c) => !claimed.has(c));
+  return free.length ? free : caps;
+}
+
+/** The problems that keep a trigger's cards from being saved together (each card's own come from compileFlow). */
+export function cardsProblems(cards: Flow[], backendsById: Map<number, Backend>): string[] {
+  const out: string[] = [];
+  for (const card of cards) {
+    if (!hasCard(card) && cards.length > 1) continue; // its own compile problem says so
+    const conflict = cardHandles(cards, card, backendsById).conflict;
+    if (conflict && !out.includes(conflict)) out.push(conflict);
+  }
+  return out;
+}
+
+/**
+ * Saved rules of one name come back as one trigger with a card each: within a workspace, the rules of a name hang
+ * off one host (the rule for every other request type, else the oldest). A draft keeps the trigger it was wired to
+ * while that card exists; a draft with a trigger of its own stays on its own until it is saved.
+ */
+export function groupCards(flows: Flow[]): Flow[] {
+  const keys = new Set(flows.map((f) => f.key));
+  const byName = new Map<string, Flow[]>();
+  for (const f of flows) {
+    if (f.standalone || f.routeId === null || (f.trigger && keys.has(f.trigger))) continue;
+    const name = f.model.trim();
+    if (!name) continue;
+    const id = `${workspaceOf(f)}\u0000${name}`;
+    byName.set(id, [...(byName.get(id) ?? []), f]);
+  }
+  const hostOf = new Map<string, string>();
+  for (const members of byName.values()) {
+    if (members.length < 2) continue;
+    const sorted = [...members].sort((a, b) => (a.routeId ?? 0) - (b.routeId ?? 0));
+    const host = sorted.find((f) => f.appliesTo == null) ?? sorted[0];
+    for (const f of members) if (f !== host) hostOf.set(f.key, host.key);
+  }
+  return flows.map((f) => {
+    const wanted = f.trigger && keys.has(f.trigger) && f.trigger !== f.key ? f.trigger : hostOf.get(f.key);
+    if (wanted === f.trigger) return f;
+    if (wanted) return { ...f, trigger: wanted };
+    const { trigger: _gone, ...rest } = f;
+    return rest;
+  });
+}
+
+/** A new card of `host`'s trigger, made of `card` (a block dropped on its own, or a block moved out of a rule). */
+export function branchFrom(cards: Flow[], card: Flow, backendsById: Map<number, Backend>): Flow {
+  const host = cards[0];
+  const next: Flow = { ...card, standalone: undefined, trigger: host.key, model: host.model, workspace: workspaceOf(host), enabled: host.enabled, triggerPos: undefined };
+  return { ...next, appliesTo: defaultHandles(cards, next, backendsById) };
+}
+
+/**
+ * A trigger that already has a card, wired into another block (`target`, a node of the canvas): that block becomes
+ * another card of the trigger, for the request types it handles (`defaultHandles`). Never a race, and never merged into
+ * the cards there are. Returns the flows to store (`changes`, in order), or why nothing happens (`refused`).
+ * `positionOf` is where a node is on screen: a block moved out of a card keeps its spot.
+ */
+export function wireCard(
+  flows: Flow[],
+  host: Flow,
+  target: { nodeId: string; flowKey: string; kind: "trigger" | "race" | "timeout" | "group" | "balancer" | "step"; stepKey?: string },
+  backendsById: Map<number, Backend>,
+  positionOf: (nodeId: string) => Position | undefined = () => undefined,
+): { changes: Flow[]; card: Flow } | { refused: string } {
+  const cards = cardsOf(flows, host);
+  const other = flows.find((f) => f.key === target.flowKey);
+  if (!other) return { refused: "That block is not on this canvas any more." };
+  if (other.standalone) {
+    // a block dropped on its own (with whatever is wired behind it): a card as it stands, same key, same spots
+    const card = branchFrom(cards, other, backendsById);
+    return { changes: [card], card };
+  }
+  const own = cards.some((c) => c.key === other.key);
+  const found = target.kind === "step" ? findStep(other, target.stepKey!) : null;
+  if (own) {
+    if (found?.slot !== "loose") return { refused: "This block is already part of a card of this trigger." };
+    // a block of these cards that is not wired: a card of its own, where it stands
+    const card = branchFrom(cards, newFlow({ workspace: workspaceOf(host), primary: { ...found.step, pos: positionOf(target.nodeId) ?? found.step.pos } }), backendsById);
+    return { changes: [removeStep(other, found.step.key), card], card };
+  }
+  if (!found || found.slot === "loose") return { refused: `That block belongs to the rule for ${other.model.trim() || "another model"}: wire a Route to Server block of it, or drop a new block.` };
+  // a server block of another rule: a new card drawn as that very block (a shared block)
+  const step = newStep({ backend_id: found.step.backend_id, upstream_model: found.step.upstream_model, wake: found.step.wake, settings: found.step.settings ?? null, link: target.nodeId });
+  const card = branchFrom(cards, newFlow({ workspace: workspaceOf(host), primary: step }), backendsById);
+  return { changes: [card], card };
+}
+
+/**
+ * A draft card of a trigger whose card was unwired or removed: what is left of it stands on its own again (a
+ * standalone block, nothing lost), or null when nothing is left.
+ */
+export function looseCard(flow: Flow): Flow | null {
+  const left = [...flow.loose, ...(flow.fallback ? [flow.fallback] : [])];
+  if (!left.length && !flow.timeout && !flow.group) return null;
+  const [primary, ...rest] = left;
+  const { trigger: _trigger, appliesTo: _scope, ...own } = flow;
+  return { ...own, standalone: true, kind: "direct", primary: primary ?? null, fallback: null, race: [], loose: rest };
+}
+
+/** Every card of a trigger compiled (the trigger's own problems first), or the problems in the way. */
+export function compileCards(cards: Flow[], backendsById: Map<number, Backend>): { inputs: RouteInput[] | null; problems: string[] } {
+  const compiled = cards.map((f) => compileFlow(f, backendsById));
+  const problems = [...compiled.flatMap((c) => c.problems), ...cardsProblems(cards, backendsById)].filter((p, i, all) => all.indexOf(p) === i);
+  return problems.length ? { inputs: null, problems } : { inputs: compiled.map((c) => c.input!), problems: [] };
+}
+
 // ------------------------------------------------------------------ shared blocks (several rules, one block)
 /** A shared step that lost its wire is not a block of its own: it is dropped instead of left loose. */
 export function dropLooseLinks(flow: Flow): Flow {
@@ -743,6 +940,7 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
   };
   if (flow.standalone) return { input: null, problems: ["This block has no trigger yet: add an Incoming Model Request block and drag its Route to ➔ port onto this block."] };
   if (!model) problems.push("Choose which requested model this rule applies to.");
+  if (flow.appliesTo && flow.appliesTo.length === 0) problems.push("Pick at least one request type this card handles.");
   if (flow.loose.length) problems.push(`${flow.loose.length} server block${flow.loose.length === 1 ? " is" : "s are"} not connected yet (wire or remove ${flow.loose.length === 1 ? "it" : "them"}).`);
   const timeout = flow.timeout ?? null;
   if (timeout) {
@@ -1011,6 +1209,8 @@ export const RACE_STEP_H = 300;
 export const FALLBACK_DROP = 120;
 /** Extra height of an expanded Group block per server inside it. */
 export const GROUP_MEMBER_H = 96;
+/** Vertical space between two cards of one trigger, stacked below each other. */
+export const CARD_GAP = 60;
 
 export const nodeId = {
   trigger: (flowKey: string) => `${flowKey}:trigger`,
@@ -1058,10 +1258,11 @@ export function layoutFlow(flow: Flow, originY: number, positions: PositionMap =
   const oy = options.origin?.y ?? originY;
   const at = (column: number, dy = 0): Position => ({ x: ox + COLUMN_X[column], y: oy + dy });
   const place = (id: string, fallback: Position, explicit?: Position): Position => positions[id] ?? (options.ignoreExplicit ? undefined : explicit) ?? fallback;
-  const t = nodeId.trigger(flow.key);
+  // Another card of a trigger has no trigger block of its own: its wire comes from its host's.
+  const t = nodeId.trigger(hostKeyOf(flow));
   // A standalone flow has no trigger block and therefore no wire coming from one.
   const triggered = !flow.standalone;
-  if (triggered) nodes.push({ id: t, type: "trigger", position: place(t, at(0), flow.triggerPos), flowKey: flow.key });
+  if (triggered && !flow.trigger) nodes.push({ id: t, type: "trigger", position: place(t, at(0), flow.triggerPos), flowKey: flow.key });
   const timeout = flow.kind === "direct" ? (flow.timeout ?? null) : null;
   const tid = nodeId.timeout(flow.key);
   const gid = nodeId.group(flow.key);
@@ -1183,7 +1384,10 @@ export interface FlowsLayout {
  * WORKSPACE_GAP between them: blocks placed independently on two workspace tabs never land on top of each other.
  * Positions stay stored per workspace (a drag in All Flows stores `position - offsetByFlow[flow]`).
  */
-export function layoutFlows(flows: Flow[], positions: PositionMap = {}, options: { ignoreExplicit?: boolean; bands?: boolean } = {}): FlowsLayout {
+export function layoutFlows(input: Flow[], positions: PositionMap = {}, options: { ignoreExplicit?: boolean; bands?: boolean } = {}): FlowsLayout {
+  // A card whose trigger is not in this view (another workspace tab) is drawn with a trigger of its own.
+  const keys = new Set(input.map((f) => f.key));
+  const flows = input.map((f) => (f.trigger && !keys.has(f.trigger) ? { ...f, trigger: undefined } : f));
   if (!options.bands) {
     const laid = layoutBand(flows, positions, options);
     return { ...shareBlocks(flows, laid.nodes, laid.edges), originYByFlow: laid.originYByFlow, offsetByFlow: {}, bands: [] };
@@ -1218,27 +1422,44 @@ function layoutBand(flows: Flow[], positions: PositionMap = {}, options: { ignor
   const nodes: FlowNodeSpec[] = [];
   const edges: FlowEdgeSpec[] = [];
   const originYByFlow: Record<string, number> = {};
-  const arranged = options.ignoreExplicit ? [] : flows.filter((f) => isArranged(f, positions));
-  const automatic = flows.filter((f) => !arranged.includes(f));
+  // The cards of one trigger are laid out together: the host's blocks first, every other card stacked below them.
+  const groups = new Map<string, Flow[]>();
+  for (const f of flows) groups.set(hostKeyOf(f), [...(groups.get(hostKeyOf(f)) ?? []), f]);
+  const ordered = [...groups.entries()].map(([host, members]) => [...members.filter((f) => f.key === host), ...members.filter((f) => f.key !== host)]);
+  const arranged = options.ignoreExplicit ? [] : ordered.filter((members) => members.some((f) => isArranged(f, positions)));
+  const automatic = ordered.filter((members) => !arranged.includes(members));
+  const cardHeight = (f: Flow) => flowHeight(f) - ROW_GAP + CARD_GAP;
   let bottom = -Infinity;
-  for (const flow of arranged) {
-    // Blocks of this flow that were never placed (just wired in) appear next to its trigger, or its topmost block.
-    const pinned = explicitPositions(flow).map(([id, pos]) => positions[id] ?? pos).filter((p): p is Position => Boolean(p));
-    const trigger = positions[nodeId.trigger(flow.key)] ?? flow.triggerPos;
-    const origin = trigger ?? { x: Math.min(...pinned.map((p) => p.x)) - (flow.standalone ? 0 : COLUMN_X[1]), y: Math.min(...pinned.map((p) => p.y)) };
-    const laid = layoutFlow(flow, origin.y, positions, { origin });
-    originYByFlow[flow.key] = origin.y;
-    nodes.push(...laid.nodes);
-    edges.push(...laid.edges);
-    bottom = Math.max(bottom, ...laid.nodes.map((n) => n.position.y + NODE_H));
+  for (const members of arranged) {
+    // Blocks of these flows that were never placed (just wired in) appear next to the trigger, or the topmost block.
+    const host = members[0];
+    const pinned = members.flatMap((f) => explicitPositions(f).map(([id, pos]) => positions[id] ?? pos)).filter((p): p is Position => Boolean(p));
+    const trigger = positions[nodeId.trigger(host.key)] ?? host.triggerPos;
+    const origin = trigger ?? { x: Math.min(...pinned.map((p) => p.x)) - (host.standalone ? 0 : COLUMN_X[1]), y: Math.min(...pinned.map((p) => p.y)) };
+    let dy = 0;
+    for (const flow of members) {
+      const at = { x: origin.x, y: origin.y + dy };
+      const laid = layoutFlow(flow, at.y, positions, { origin: at });
+      originYByFlow[flow.key] = at.y;
+      nodes.push(...laid.nodes);
+      edges.push(...laid.edges);
+      bottom = Math.max(bottom, ...laid.nodes.map((n) => n.position.y + NODE_H));
+      dy += cardHeight(flow);
+    }
   }
   let y = Number.isFinite(bottom) ? bottom + ROW_GAP : 0;
-  for (const flow of automatic) {
-    const laid = layoutFlow(flow, y, options.ignoreExplicit ? {} : positions, { ignoreExplicit: options.ignoreExplicit });
-    originYByFlow[flow.key] = y;
-    nodes.push(...laid.nodes);
-    edges.push(...laid.edges);
-    y = Math.max(y + flowHeight(flow), Math.max(...laid.nodes.map((n) => n.position.y)) + NODE_H + ROW_GAP);
+  for (const members of automatic) {
+    let lowest = y;
+    let dy = 0;
+    for (const flow of members) {
+      const laid = layoutFlow(flow, y + dy, options.ignoreExplicit ? {} : positions, { ignoreExplicit: options.ignoreExplicit });
+      originYByFlow[flow.key] = y + dy;
+      nodes.push(...laid.nodes);
+      edges.push(...laid.edges);
+      lowest = Math.max(lowest, y + dy + flowHeight(flow), Math.max(...laid.nodes.map((n) => n.position.y)) + NODE_H + ROW_GAP);
+      dy += cardHeight(flow);
+    }
+    y = lowest;
   }
   return { nodes, edges, originYByFlow };
 }
@@ -1350,11 +1571,19 @@ export function isDirty(flow: Flow, original: Flow | undefined, backendsById: Ma
 }
 
 // ------------------------------------------------------------------ live test request (flow simulator)
-/** The rule a request for `model` follows: its own enabled rule, else the catch-all, else none (auto-routing). */
-export function matchFlow(flows: Flow[], model: string): Flow | null {
+/** The card of a trigger a request of `capability` follows: the one that names it, else the one for every other
+ * request type (as the engine picks a rule of a name). */
+export function cardFor(cards: Flow[], capability: Capability | null): Flow | null {
+  const named = capability ? cards.find((f) => f.appliesTo?.includes(capability)) : undefined;
+  return named ?? cards.find((f) => f.appliesTo == null) ?? (capability ? null : (cards[0] ?? null));
+}
+
+/** The rule a request for `model` follows: its own enabled rule (for that request type), else the catch-all, else
+ * none (auto-routing). */
+export function matchFlow(flows: Flow[], model: string, capability: Capability | null = null): Flow | null {
   const name = model.trim();
   const usable = flows.filter((f) => f.enabled && f.routeId !== null);
-  return usable.find((f) => f.model.trim() === name) ?? usable.find((f) => f.model.trim() === CATCH_ALL) ?? null;
+  return cardFor(usable.filter((f) => f.model.trim() === name), capability) ?? cardFor(usable.filter((f) => f.model.trim() === CATCH_ALL), capability);
 }
 
 /** Model a Test Request block asks for: the connected trigger's model, or the typed one for an Any Model (*) / unwired block. */
@@ -1377,9 +1606,15 @@ export interface TestPlan {
  * What "Run Test" sends. Wired to an Incoming Model Request block: that flow exactly as it is on the canvas (saved
  * or still a draft) with the trigger's model. Not wired: a plain request that follows the saved rules.
  */
-export function planTestRun(connected: Flow | null, typed: string, flows: Flow[], backendsById: Map<number, Backend>): TestPlan {
-  const { model } = testModelFor(connected, typed);
-  if (!connected) return { model, flow: model ? matchFlow(flows, model) : null, route: null, error: model ? null : "Pick or type the model to request first." };
+export function planTestRun(wired: Flow | null, typed: string, flows: Flow[], backendsById: Map<number, Backend>, capability: Capability | null = null): TestPlan {
+  const { model } = testModelFor(wired, typed);
+  if (!wired) return { model, flow: model ? matchFlow(flows, model, capability) : null, route: null, error: model ? null : "Pick or type the model to request first." };
+  // A trigger with several cards: the request goes through the card for its request type.
+  const cards = cardsOf(flows, wired);
+  const connected = cards.length > 1 ? (cardFor(cards, capability) ?? wired) : wired;
+  if (cards.length > 1 && !cardFor(cards, capability) && capability) {
+    return { model, flow: wired, route: null, error: `No card of this trigger handles ${CAPABILITY_META[capability].label} requests.` };
+  }
   const plan = { model, flow: connected, route: null };
   if (!connected.model.trim()) return { ...plan, error: "Give the connected Incoming Model Request block a model first." };
   if (!model) return { ...plan, error: "The connected block accepts Any Model (*): pick the model to test with." };
@@ -1422,7 +1657,7 @@ export function settleSimulation(sim: FlowSimulation): FlowSimulation {
 export function simulateFlow(flow: Flow, events: SimEvent[]): FlowSimulation {
   const graph = layoutFlow(flow, 0);
   let sim: FlowSimulation = { flowKey: flow.key, nodes: {}, edges: {}, live: true };
-  const trigger = nodeId.trigger(flow.key);
+  const trigger = nodeId.trigger(hostKeyOf(flow)); // another card of a trigger lights its host's trigger block
   const stepNode = (step: FlowStep | null | undefined) => (step ? nodeId.step(flow.key, step.key) : null);
   const edgeInto = (node: string) => graph.edges.filter((e) => e.target === node);
   let current: string | null = null;

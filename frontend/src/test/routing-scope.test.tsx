@@ -6,7 +6,7 @@ import { FlowCanvas, testKindFor } from "@/components/FlowCanvas";
 import { RuleBuilderModal } from "@/components/RuleBuilderModal";
 import { api, routeToInput, type Backend, type Route } from "@/lib/api";
 import { compileFlow, describeFlow, flowFromRoute, newFlow, newStep, scopeWarnings, type Flow } from "@/lib/flow";
-import { appliesToCapabilities, appliesToOf, modelKind, modelTags, scopeFit, scopeFitReason, scopeLabel } from "@/lib/media";
+import { modelKind, modelTags, scopeFit, scopeFitReason, scopeLabel } from "@/lib/media";
 
 const server = (id: number, name: string, over: Partial<Backend> = {}): Backend => ({
   id, name, provider_type: "openai_compat", base_url: `http://${name}:8000`, health_check_path: "/v1/models", status: "ONLINE", last_latency_ms: 10,
@@ -53,13 +53,9 @@ describe("what a rule applies to", () => {
     expect(routeToInput(route({ applies_to: ["classify"] })).applies_to).toEqual(["classify"]);
   });
 
-  it("maps the choices to capabilities and keeps a custom one as it is", () => {
-    expect(appliesToCapabilities("text")).toEqual(["chat", "completions"]);
-    expect(appliesToCapabilities("all")).toBeNull();
-    expect(appliesToOf(["completions", "chat"])).toBe("text");
-    expect(appliesToOf(null)).toBe("all");
-    expect(appliesToOf(["chat", "tts"])).toBe("custom");
-    expect(scopeLabel(["chat", "tts"])).toBe("Chat, Text to speech");
+  it("names what a card handles and tests it with the matching request type", () => {
+    expect(scopeLabel(null)).toBe("All request types");
+    expect(scopeLabel(["tts", "chat"])).toBe("Chat, Text to speech");
     expect(scopeLabel(["classify"])).toBe("Classification");
     expect(testKindFor(["tts"])).toBe("tts");
     expect(testKindFor(["chat", "completions"])).toBe("chat");
@@ -94,21 +90,25 @@ describe("what a rule applies to", () => {
 });
 
 describe("the visual builder for media and classification", () => {
-  it("offers Applies to on the trigger, defaulting to all requests", () => {
-    const flow = flowFromRoute(route());
+  it("offers Handles on the card, not on the trigger: what its server serves, every request type at first", () => {
+    const flow = flowFromRoute(route({ primary_backend_id: 4, primary_upstream_model: "omni" }));
     const onChange = renderCanvas([flow]);
-    const select = screen.getByLabelText("Applies to") as HTMLSelectElement;
-    expect(select).toHaveValue("all");
-    expect([...select.options].map((o) => o.textContent)).toEqual(["All requests", "Chat & completions", "Embeddings", "Classification", "Speech to text", "Text to speech", "Images", "Video (experimental)"]);
-    fireEvent.change(select, { target: { value: "tts" } });
+    expect(screen.queryByLabelText("Applies to")).toBeNull();
+    // unmeasured React Flow nodes are hidden in jsdom (no accessible names there): queried by test id
+    const group = screen.getByTestId("card-handles").querySelector("[role=group]")!;
+    expect(group).toHaveAttribute("aria-label", "Request types this card handles");
+    expect([...group.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["💬Chat", "true"], ["🔊Text to speech", "true"]]);
+    expect(screen.getByTestId("card-handles-mode")).toHaveTextContent("every request type");
+    fireEvent.click(screen.getByTestId("handles-chat"));
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ appliesTo: ["tts"] }));
   });
 
-  it("warns on a server block that cannot serve what the rule applies to, without blocking it", () => {
+  it("warns on a server block that cannot serve what its card handles, without blocking it", () => {
     const flow = { ...flowFromRoute(route({ applies_to: ["tts"], primary_backend_id: 1 })) };
     renderCanvas([flow]);
-    expect(screen.getByLabelText("Applies to")).toHaveValue("tts");
-    expect(screen.getByTestId("applies-to-hint")).toHaveTextContent("Other requests for this name skip this rule");
+    // what the card names stays offered (pressed) next to what the server serves
+    expect(screen.getByTestId("handles-tts")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("handles-chat")).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByTestId("scope-warning")).toHaveTextContent("gpu-box cannot serve Text to speech");
   });
 
@@ -159,7 +159,7 @@ describe("the live test's request types", () => {
       classification: [{ index: 0, label: "positive", probs: [0.1, 0.9], num_classes: 2, labels: ["negative", "positive"] }],
     });
     const node = await testNode(flowFromRoute(route({ public_model_name: "verdict", primary_backend_id: 3, primary_upstream_model: "sentiment", applies_to: ["classify"] })));
-    expect(node.getByTestId("test-mode-hint")).toHaveTextContent("The wired rule applies to Classification");
+    expect(node.getByTestId("test-mode-hint")).toHaveTextContent("The wired card handles Classification");
     fireEvent.change(node.getByLabelText("Request type"), { target: { value: "classify" } });
     expect(node.queryByTestId("test-mode-hint")).toBeNull();
     expect(node.getByText("Text to Classify")).toBeInTheDocument();
@@ -249,15 +249,22 @@ describe("Advanced Settings of a media or classification target", () => {
 });
 
 describe("the rule form", () => {
-  it("sets what the rule applies to and warns about servers that cannot serve it", () => {
+  it("sets what the rule handles and warns about servers that cannot serve it", () => {
     render(
       <MemoryRouter>
-        <RuleBuilderModal open onOpenChange={() => {}} initial={flowFromRoute(route({ primary_backend_id: 1 }))} backends={backends} allModels={[]} onSaved={() => {}} />
+        <RuleBuilderModal open onOpenChange={() => {}} initial={flowFromRoute(route({ primary_backend_id: 1, applies_to: ["tts"] }))} backends={backends} allModels={[]} onSaved={() => {}} />
       </MemoryRouter>,
     );
-    fireEvent.change(screen.getByLabelText("Applies to"), { target: { value: "tts" } });
+    // a saved rule for text to speech on a server that cannot speak: offered next to what it serves, and warned about
+    const chips = within(screen.getByRole("group", { name: "Request types this rule handles" }));
+    expect(chips.getAllByRole("button").map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["💬Chat", "false"], ["📝Completions", "false"], ["🧮Embeddings", "false"], ["🔊Text to speech", "true"]]);
+    expect(screen.getByTestId("handles-mode")).toHaveTextContent("1 request type");
     expect(screen.getByTestId("scope-warning")).toHaveTextContent("gpu-box cannot serve Text to speech");
     expect(screen.getByTestId("rule-sentence")).toHaveTextContent("If a Text to speech request asks for narrator");
+    fireEvent.click(chips.getByRole("button", { name: /Text to speech/ }));
+    fireEvent.click(chips.getByRole("button", { name: /Chat/ }));
+    expect(screen.queryByTestId("scope-warning")).toBeNull();
+    expect(screen.getByTestId("rule-sentence")).toHaveTextContent("If a Chat request asks for narrator");
   });
 });
 

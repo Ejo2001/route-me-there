@@ -145,36 +145,11 @@ export function endpointLabel(endpoint: string | null | undefined): string {
   return (endpoint && ENDPOINT_LABEL[endpoint]) ?? "";
 }
 
-// ---------------------------------------------------------------------------- what a rule applies to
-/** The routing UI's "Applies to" choices: a rule may route every endpoint (as before) or one kind of request. */
-export type AppliesTo = "all" | "text" | "embeddings" | "classify" | "stt" | "tts" | "image" | "video";
-
-export const APPLIES_TO: Array<{ value: AppliesTo; label: string; capabilities: Capability[] | null }> = [
-  { value: "all", label: "All requests", capabilities: null },
-  { value: "text", label: "Chat & completions", capabilities: ["chat", "completions"] },
-  { value: "embeddings", label: "Embeddings", capabilities: ["embeddings"] },
-  { value: "classify", label: "Classification", capabilities: ["classify"] },
-  { value: "stt", label: "Speech to text", capabilities: ["stt"] },
-  { value: "tts", label: "Text to speech", capabilities: ["tts"] },
-  { value: "image", label: "Images", capabilities: ["image"] },
-  { value: "video", label: "Video (experimental)", capabilities: ["video"] },
-];
-
-/** The choice a stored scope is; "custom" for a combination only the API can set (kept as it is). */
-export function appliesToOf(scope: readonly Capability[] | null | undefined): AppliesTo | "custom" {
-  if (!scope?.length) return "all";
-  return APPLIES_TO.find((o) => o.capabilities && sameCapabilities(o.capabilities, scope))?.value ?? "custom";
-}
-
-export function appliesToCapabilities(value: AppliesTo): Capability[] | null {
-  return APPLIES_TO.find((o) => o.value === value)?.capabilities ?? null;
-}
-
-/** "All requests", "Text to speech", or the capabilities of a custom scope. */
+// ---------------------------------------------------------------------------- what a rule handles
+/** "Chat, Text to speech": the request types a rule (a card) handles; "All request types" for none (NULL). */
 export function scopeLabel(scope: readonly Capability[] | null | undefined): string {
-  const choice = appliesToOf(scope);
-  if (choice === "custom") return canonicalCapabilities(scope ?? []).map((c) => CAPABILITY_META[c].label).join(", ");
-  return APPLIES_TO.find((o) => o.value === choice)!.label;
+  if (!scope?.length) return "All request types";
+  return canonicalCapabilities(scope).map((c) => CAPABILITY_META[c].label).join(", ");
 }
 
 /** How a server fits a rule's scope: `missing` = what of the scope it cannot serve; `none` = it serves none of it (a

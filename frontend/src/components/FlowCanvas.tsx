@@ -42,9 +42,18 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { hasSettings, settingsSummary } from "@/lib/advanced";
 import { api, ApiError, modelNamesOf, RACE_STRATEGIES, type Backend, type Capability, type RaceStrategy, type Route, type RouteTestEvent, type RouteTestResult, type TargetSettings } from "@/lib/api";
-import { APPLIES_TO, appliesToCapabilities, appliesToOf, capabilitiesOf, modelTags, scopeFit, scopeFitReason, scopeLabel, type AppliesTo } from "@/lib/media";
+import { capabilitiesOf, CAPABILITY_META, modelTags, scopeFit, scopeFitReason, scopeLabel } from "@/lib/media";
 import {
   addGroupMember,
+  allSteps,
+  cardHandles,
+  cardsOf,
+  compileCards,
+  defaultHandles,
+  hasCard,
+  looseCard,
+  wireCard,
+  type CardHandles,
   autoArrange,
   copySettingsToMembers,
   findAnyStep,
@@ -144,10 +153,16 @@ export const TEST_KINDS: Array<{ value: TestKind; label: string; input: string; 
   { value: "image", label: "Images", input: "Image Prompt", placeholder: "What to draw" },
   { value: "video", label: "Video (experimental)", input: "", placeholder: "" },
 ];
-/** The test kind that matches what a rule applies to (a rule for every endpoint is tested with chat). */
+/** The test kind that matches what a card handles: one media / classification type is tested as that, anything
+ * with chat, completions or embeddings (or every request type) with chat. */
 export function testKindFor(scope: readonly Capability[] | null | undefined): TestKind {
-  const choice = appliesToOf(scope);
-  return choice === "text" || choice === "all" || choice === "custom" || choice === "embeddings" ? "chat" : choice;
+  const only = scope?.length === 1 ? scope[0] : null;
+  return only === "classify" || only === "tts" || only === "stt" || only === "image" || only === "video" ? only : "chat";
+}
+
+/** The request type (capability) a test kind goes through. */
+export function testCapability(kind: TestKind): Capability {
+  return kind;
 }
 
 /** State of the Test Request block: what to send and what came back so far. */
@@ -194,6 +209,10 @@ interface Shared {
   onRemoveFlow: (flow: Flow) => void;
   /** Open the Advanced Settings drawer of step `stepKey` (a group member too). */
   onTune: (flow: Flow, stepKey: string) => void;
+  /** The block is a card of a trigger (the first block after it): what it handles, and its conflict if any. */
+  handles?: CardHandles;
+  /** Trigger blocks: how many cards hang off it. */
+  cardCount?: number;
 }
 interface TriggerData extends Record<string, unknown>, Shared {}
 interface ServerData extends Record<string, unknown>, Shared {
@@ -239,6 +258,9 @@ type WireKind = FlowEdgeKind | "test";
 interface WireData extends Record<string, unknown> {
   kind: WireKind;
   sim?: SimTone;
+  /** A trigger's wire into a card: the request types that card handles (shown on the cable). */
+  handles?: Capability[];
+  conflict?: boolean;
   /** The × on the wire's midpoint: removes this connection. */
   onDelete?: (edgeId: string) => void;
 }
@@ -273,9 +295,9 @@ const TEST_COLOR = "#818cf8";
 /** Vertical centre of the first row inside a block (below the header), where the test ports sit. */
 const PORT_ROW_TOP = 60;
 
-function Frame({ accent, active, sim, children, title, step, kind, icon: Icon, badge, actions, onRemove, removeLabel, width = NODE_W, bodyClassName }: { accent: string; active: boolean; sim?: SimTone; children: React.ReactNode; title: string; step: number | string; kind: string; icon: typeof Play; badge?: React.ReactNode; actions?: React.ReactNode; onRemove?: () => void; removeLabel?: string; width?: number; bodyClassName?: string }) {
+function Frame({ accent, active, sim, conflict, children, title, step, kind, icon: Icon, badge, actions, onRemove, removeLabel, width = NODE_W, bodyClassName }: { accent: string; active: boolean; sim?: SimTone; conflict?: boolean; children: React.ReactNode; title: string; step: number | string; kind: string; icon: typeof Play; badge?: React.ReactNode; actions?: React.ReactNode; onRemove?: () => void; removeLabel?: string; width?: number; bodyClassName?: string }) {
   return (
-    <div className={cn("rounded-xl border-2 bg-card shadow-lg transition-shadow", accent, sim ? SIM_RING[sim] : active && "ring-2 ring-emerald-400 ring-offset-2 ring-offset-background")} style={{ width }} data-sim={sim}>
+    <div className={cn("rounded-xl border-2 bg-card shadow-lg transition-shadow", accent, sim ? SIM_RING[sim] : conflict ? "ring-2 ring-red-500 ring-offset-2 ring-offset-background" : active && "ring-2 ring-emerald-400 ring-offset-2 ring-offset-background")} style={{ width }} data-sim={sim} data-conflict={conflict || undefined}>
       <div className="flex items-center gap-2 rounded-t-[10px] border-b border-border/60 bg-muted/40 px-3 py-2">
         <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-current font-mono text-[10px] font-bold" aria-label={`Step ${step}`}>
           {step}
@@ -375,41 +397,75 @@ function ServerItem({ backend, flow, current, taken }: { backend: Backend; flow:
   );
 }
 
-/** "Applies to" of a rule: every endpoint (as rules always were) or one kind of request. */
-function AppliesToSelect({ flow, onChange }: { flow: Flow; onChange: (flow: Flow) => void }) {
-  const choice = appliesToOf(flow.appliesTo);
+/**
+ * "Handles" of a card (the first block after a trigger): the request types it routes, as toggle chips of what its
+ * servers can serve. A card without a list handles every request type (every other one, next to other cards); a chip
+ * another card handles is shown off, with that card in its tooltip. Two cards for one request type are a conflict:
+ * the card says so and the rule cannot be saved until it is resolved.
+ */
+function HandlesChips({ flow, handles, onChange }: { flow: Flow; handles: CardHandles; onChange: (flow: Flow) => void }) {
+  const { explicit, options, claimedBy, conflict, single, openFree } = handles;
+  const on = new Set(handles.handles);
+  const toggle = (capability: Capability) => {
+    const next = options.filter((c) => (c === capability ? !on.has(c) : on.has(c)));
+    // the only card handling everything its servers serve again: every request type, as rules always were
+    onChange({ ...flow, appliesTo: single && next.length === options.length ? null : next });
+  };
+  const mode = explicit === null ? (single ? "every request type" : "every other request type") : "";
   return (
-    <label className="nodrag grid gap-1 text-xs text-foreground">
-      <span className="flex items-center gap-1.5">
-        Applies to:
-        {flow.appliesTo?.length ? <CapabilityIcons capabilities={flow.appliesTo} /> : null}
-      </span>
-      <select
-        aria-label="Applies to"
-        value={choice}
-        onChange={(e) => {
-          if (e.target.value !== "custom") onChange({ ...flow, appliesTo: appliesToCapabilities(e.target.value as AppliesTo) });
-        }}
-        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-      >
-        {APPLIES_TO.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-        {choice === "custom" && <option value="custom">{scopeLabel(flow.appliesTo)}</option>}
-      </select>
-      {choice !== "all" && (
-        <span className="text-[10px] leading-snug text-muted-foreground" data-testid="applies-to-hint">
-          Other requests for this name skip this rule: they go to the Any Model (*) rule or Smart Auto-Routing.
-        </span>
+    <div className="nodrag grid gap-1 rounded-md border border-border/60 px-2 py-1.5" data-testid="card-handles">
+      <div className="flex items-center justify-between gap-2 text-[11px]">
+        <span className="font-medium text-foreground">Handles</span>
+        {mode && (
+          <span className="text-[10px] text-muted-foreground" data-testid="card-handles-mode">
+            {mode}
+          </span>
+        )}
+      </div>
+      {options.length ? (
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Request types this card handles">
+          {options.map((c) => {
+            const pressed = on.has(c);
+            const owner = pressed ? undefined : claimedBy[c];
+            return (
+              <button
+                key={c}
+                type="button"
+                aria-pressed={pressed}
+                title={owner ? `Handled by the ${owner} card` : CAPABILITY_META[c].endpoints}
+                onClick={() => toggle(c)}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors",
+                  pressed ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "border-dashed border-border text-muted-foreground hover:text-foreground",
+                )}
+                data-testid={`handles-${c}`}
+              >
+                <span aria-hidden>{CAPABILITY_META[c].icon}</span>
+                {CAPABILITY_META[c].label}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="text-[10px] text-muted-foreground">Pick a server: what it can serve shows up here.</p>
       )}
-    </label>
+      {explicit !== null && openFree && options.length > 0 && (
+        <button type="button" className="justify-self-start text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" onClick={() => onChange({ ...flow, appliesTo: null })}>
+          {single ? "Handle every request type" : "Handle every other request type"}
+        </button>
+      )}
+      {conflict && (
+        <p role="alert" className="flex items-start gap-1 text-[10px] leading-snug text-red-600 dark:text-red-400" data-testid="card-conflict">
+          <AlertTriangle className="mt-px h-3 w-3 shrink-0" aria-hidden />
+          {conflict}
+        </p>
+      )}
+    </div>
   );
 }
 
 function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
-  const { flow, allModels, active, dirty, workspaces, sim, onChange, onRemoveFlow } = data;
+  const { flow, allModels, active, dirty, workspaces, sim, onChange, onRemoveFlow, cardCount = 1 } = data;
   const options = useMemo(() => [CATCH_ALL, ...allModels.filter((m) => m !== CATCH_ALL)], [allModels]);
   return (
     <div className="relative">
@@ -425,7 +481,7 @@ function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
         icon={Play}
         badge={dirty ? <Badge variant="warning">unsaved</Badge> : flow.routeId === null ? <Badge variant="info">new</Badge> : !flow.enabled ? <Badge variant="muted">disabled</Badge> : null}
         onRemove={() => onRemoveFlow(flow)}
-        removeLabel={flow.routeId === null ? "Discard this rule" : "Delete this rule"}
+        removeLabel={cardCount > 1 ? (flow.routeId === null ? "Discard these rules" : "Delete the rules of this name") : flow.routeId === null ? "Discard this rule" : "Delete this rule"}
       >
         <div className="flex">
           <PortLabel className="border-indigo-400/50 text-indigo-500 dark:text-indigo-300" title="Input port: wire a Test Request block here to try this flow">⬅ Test Input</PortLabel>
@@ -435,10 +491,14 @@ function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
         </label>
         <ModelCombobox id={`trigger-${flow.key}`} value={flow.model} onChange={(v) => onChange({ ...flow, model: v })} options={options} labels={{ [CATCH_ALL]: CATCH_ALL_LABEL }} placeholder="Pick Any Model (*) or a discovered model, or type your own alias" aria-label="Requested model" />
         {flow.model.trim() === CATCH_ALL && <p className="text-[11px] text-cyan-600 dark:text-cyan-300">Catch-all: every request without a more specific rule follows this flow. The requested name is passed through to the server.</p>}
-        <AppliesToSelect flow={flow} onChange={onChange} />
+        {cardCount > 1 && (
+          <p className="text-[11px] leading-snug text-muted-foreground" data-testid="trigger-cards">
+            {cardCount} cards: each request type goes through the card that handles it.
+          </p>
+        )}
         <div className="flex items-center justify-between gap-2">
           <WorkspaceSelect flow={flow} workspaces={workspaces} onChange={onChange} />
-          <PortLabel className="border-cyan-500/50 text-cyan-600 dark:text-cyan-500" title="Output port: drag it onto a Route to Server or Race Servers block">Route to ➔</PortLabel>
+          <PortLabel className="border-cyan-500/50 text-cyan-600 dark:text-cyan-500" title="Output port: drag it onto a Route to Server, Race, Load Balancer or Group block; a second block becomes a second card, for other request types">Route to ➔</PortLabel>
         </div>
       </Frame>
       <Handle id="out" type="source" position={Position.Right} style={{ ...handleStyle("#22d3ee"), top: "auto", bottom: 20 }} />
@@ -447,7 +507,7 @@ function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
 }
 
 function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
-  const { flow, step, slot, backends, active, sim, onChange, onTune, sharedWith } = data;
+  const { flow, step, slot, backends, active, sim, onChange, onTune, sharedWith, handles } = data;
   const backend = step.backend_id !== null ? backends.find((b) => b.id === step.backend_id) : undefined;
   const patch = (p: Partial<FlowStep>) => onChange(updateStep(flow, step.key, p));
   const slotBadge = sharedWith?.length ? (
@@ -465,7 +525,7 @@ function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
   return (
     <div className="relative">
       <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
-      <Frame accent={cn("border-emerald-500/50 text-emerald-600 dark:text-emerald-300", slot === "loose" && "border-dashed")} active={active} sim={sim} title="Route to Server" step={2} kind="Action" icon={Server} badge={slotBadge} actions={<TuneButton settings={step.settings} label="Advanced settings" onClick={() => onTune(flow, step.key)} />} onRemove={() => onChange(removeStep(flow, step.key))}>
+      <Frame accent={cn("border-emerald-500/50 text-emerald-600 dark:text-emerald-300", slot === "loose" && "border-dashed")} active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Route to Server" step={2} kind="Action" icon={Server} badge={slotBadge} actions={<TuneButton settings={step.settings} label="Advanced settings" onClick={() => onTune(flow, step.key)} />} onRemove={() => onChange(removeStep(flow, step.key))}>
         <label className="text-xs text-foreground">Use Server:</label>
         <Select value={step.backend_id === null ? "" : String(step.backend_id)} onValueChange={(v) => patch({ backend_id: Number(v), upstream_model: "" })}>
           <SelectTrigger className="nodrag h-8 text-xs" aria-label="Server">
@@ -477,7 +537,8 @@ function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
             ))}
           </SelectContent>
         </Select>
-        {backend && <CapabilityIcons capabilities={capabilitiesOf(backend)} srLabel="Serves: " className="-mt-1 text-muted-foreground" />}
+        {backend && !handles && <CapabilityIcons capabilities={capabilitiesOf(backend)} srLabel="Serves: " className="-mt-1 text-muted-foreground" />}
+        {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
         <ScopeWarning reason={scopeFitReason(backend?.name ?? "", scopeFit(backend, flow.appliesTo))} />
         <label className="text-xs text-foreground">Model on Server:</label>
         <div className="flex items-center gap-2">
@@ -509,13 +570,14 @@ function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
 }
 
 function RaceNodeComponent({ data }: NodeProps<RaceNode>) {
-  const { flow, active, sim, onChange } = data;
+  const { flow, active, sim, onChange, handles } = data;
   return (
     <div className="relative">
       <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
-      <Frame accent="border-violet-500/50 text-violet-600 dark:text-violet-300" active={active} sim={sim} title="Race Multiple Servers" step={3} kind="Fastest Wins" icon={Trophy} badge={flow.standalone ? <Badge variant="warning" title="Drag the Route to ➔ port of an Incoming Model Request block onto this block">no trigger yet</Badge> : <Badge variant="violet">{flow.race.length} connected</Badge>} onRemove={() => onChange(removeRaceBlock(flow))}>
+      <Frame accent="border-violet-500/50 text-violet-600 dark:text-violet-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Race Multiple Servers" step={3} kind="Fastest Wins" icon={Trophy} badge={flow.standalone ? <Badge variant="warning" title="Drag the Route to ➔ port of an Incoming Model Request block onto this block">no trigger yet</Badge> : <Badge variant="violet">{flow.race.length} connected</Badge>} onRemove={() => onChange(removeRaceBlock(flow))}>
         <p className="text-xs text-muted-foreground">Connect 2 or more Route to Server blocks to the right. Every server gets the request at the same time; the winner answers, the others are cancelled.</p>
         <p className="text-[11px] leading-snug text-violet-700 dark:text-violet-300" data-testid="race-balances-media">Speech, image, video and classification requests are not raced: the race acts as a load balancer for them and one server (the least busy) answers.</p>
+        {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
         <label className="nodrag grid gap-1 text-xs text-foreground">
           <span className="font-medium">Win Condition</span>
           <select aria-label="Win condition" value={flow.raceStrategy ?? "complete"} onChange={(e) => onChange({ ...flow, raceStrategy: e.target.value as RaceStrategy })} className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground">
@@ -546,7 +608,7 @@ function RaceNodeComponent({ data }: NodeProps<RaceNode>) {
  * one-line summary.
  */
 function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
-  const { flow, backends, active, sim, onChange, onTune } = data;
+  const { flow, backends, active, sim, onChange, onTune, handles } = data;
   const group = flow.group;
   if (!group) return null;
   const collapsed = Boolean(group.collapsed);
@@ -557,11 +619,12 @@ function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
   return (
     <div className="relative" data-testid="group-node">
       <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
-      <Frame accent="border-purple-500/60 text-purple-600 dark:text-purple-300" active={active} sim={sim} title="Group (Backup Servers)" step={6} kind="Least busy wins" icon={Boxes} badge={badge} onRemove={() => onChange(removeGroupBlock(flow))} removeLabel="Remove Group block">
+      <Frame accent="border-purple-500/60 text-purple-600 dark:text-purple-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Group (Backup Servers)" step={6} kind="Least busy wins" icon={Boxes} badge={badge} onRemove={() => onChange(removeGroupBlock(flow))} removeLabel="Remove Group block">
         <button type="button" className="nodrag flex min-w-0 items-center gap-1.5 text-left text-xs font-medium text-foreground" aria-expanded={!collapsed} aria-label={collapsed ? "Expand group" : "Collapse group"} onClick={() => onChange(updateGroup(flow, { collapsed: !collapsed }))}>
           <ChevronRight className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform", !collapsed && "rotate-90")} />
           {collapsed ? <span className="min-w-0 truncate" data-testid="group-summary">{named.length ? named.join(" · ") : "no servers yet"}</span> : <span>Servers in this group</span>}
         </button>
+        {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
         {!collapsed && (
           <>
             <p className="text-[11px] leading-snug text-muted-foreground">Each request goes to the least busy, most responsive server hosting the model (fewest requests in flight, fastest recent first token). Busy or failing servers hand over to the next one.</p>
@@ -622,7 +685,7 @@ function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
  * fastest recent first token and lowest ping answers; the others take over if it fails.
  */
 function BalancerNodeComponent({ data }: NodeProps<BalancerNode>) {
-  const { flow, backends, active, sim, onChange } = data;
+  const { flow, backends, active, sim, onChange, handles } = data;
   const members = flow.race.map((s) => backends.find((b) => b.id === s.backend_id));
   const named = members.map((b) => b?.name ?? "pick a server");
   const gaps = members.map((b) => scopeFitReason(b?.name ?? "", scopeFit(b, flow.appliesTo))).filter(Boolean);
@@ -636,7 +699,7 @@ function BalancerNodeComponent({ data }: NodeProps<BalancerNode>) {
   return (
     <div className="relative" data-testid="balancer-node">
       <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
-      <Frame accent="border-teal-500/60 text-teal-600 dark:text-teal-300" active={active} sim={sim} title="Load Balancer" step={7} kind="Least busy wins" icon={Scale} badge={badge} onRemove={() => onChange(removeBalancerBlock(flow))} removeLabel="Remove Load Balancer block">
+      <Frame accent="border-teal-500/60 text-teal-600 dark:text-teal-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Load Balancer" step={7} kind="Least busy wins" icon={Scale} badge={badge} onRemove={() => onChange(removeBalancerBlock(flow))} removeLabel="Remove Load Balancer block">
         <p className="text-xs text-muted-foreground">Wire any number of Route to Server blocks into BACKENDS ➔. Each request goes to the backend with the fewest requests in flight, then the fastest recent first token, then the lowest ping; the others take over if it fails.</p>
         {named.length > 0 ? (
           <ul className="flex flex-wrap gap-1" aria-label="Load balancer backends">
@@ -650,6 +713,7 @@ function BalancerNodeComponent({ data }: NodeProps<BalancerNode>) {
         ) : (
           <Badge variant="warning">wire 1+ Route to Server blocks</Badge>
         )}
+        {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
         {gaps.map((reason) => (
           <ScopeWarning key={reason} reason={reason} />
         ))}
@@ -668,7 +732,7 @@ function BalancerNodeComponent({ data }: NodeProps<BalancerNode>) {
  * If Offline / Timeout ➔ here): only the If No Response ➔ port is used.
  */
 function TimeoutNodeComponent({ data }: NodeProps<TimeoutNode>) {
-  const { flow, active, sim, onChange } = data;
+  const { flow, active, sim, onChange, handles } = data;
   const timeout = flow.timeout;
   if (!timeout) return null;
   const gate = timeout.placement === "gate";
@@ -676,8 +740,9 @@ function TimeoutNodeComponent({ data }: NodeProps<TimeoutNode>) {
   return (
     <div className="relative" data-testid="timeout-node">
       <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
-      <Frame accent="border-amber-500/60 text-amber-600 dark:text-amber-300" active={active} sim={sim} title="Timeout Switch" step={5} kind="If Slow ➔ Reroute" icon={Timer} badge={badge} onRemove={() => onChange(removeTimeoutBlock(flow))} removeLabel="Remove Timeout block">
+      <Frame accent="border-amber-500/60 text-amber-600 dark:text-amber-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Timeout Switch" step={5} kind="If Slow ➔ Reroute" icon={Timer} badge={badge} onRemove={() => onChange(removeTimeoutBlock(flow))} removeLabel="Remove Timeout block">
         <p className="text-xs text-muted-foreground">Connect to server 1. If it does not respond within the time below, cancel it and connect to server 2 instead.</p>
+        {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
         <label className="nodrag flex items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 px-2 py-1.5 text-xs text-foreground">
           <span>No response within</span>
           <span className="flex items-center gap-1">
@@ -752,8 +817,27 @@ function WireEdgeComponent({ id, sourceX, sourceY, targetX, targetY, sourcePosit
   const glow = sim && sim !== "done";
   const [path, midX, midY] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, curvature: 0.35 });
   const onDelete = data?.onDelete;
+  const handles = data?.handles;
   return (
     <>
+      {handles && handles.length > 0 && (
+        <EdgeLabelRenderer>
+          {/* what the card at the end of this wire handles, near that card (the × sits on the midpoint) */}
+          <span
+            className={cn("wire-handles nodrag nopan inline-flex items-center gap-0.5 rounded-full border bg-card px-1.5 py-0.5 text-[10px] shadow-sm", data?.conflict ? "border-red-500 text-red-600 dark:text-red-400" : "border-cyan-500/60 text-foreground")}
+            style={{ position: "absolute", transform: `translate(-50%, -50%) translate(${midX + (targetX - midX) * 0.55}px, ${midY + (targetY - midY) * 0.55}px)`, pointerEvents: "all" }}
+            title={`Handles: ${handles.map((c) => CAPABILITY_META[c].label).join(", ")}`}
+            data-testid="wire-handles"
+          >
+            {handles.map((c) => (
+              <span key={c} aria-hidden>
+                {CAPABILITY_META[c].icon}
+              </span>
+            ))}
+            <span className="sr-only">Handles: {handles.map((c) => CAPABILITY_META[c].label).join(", ")}</span>
+          </span>
+        </EdgeLabelRenderer>
+      )}
       <BaseEdge
         id={id}
         path={path}
@@ -1015,7 +1099,7 @@ const testFieldClass = "nodrag nowheel w-full rounded-md border border-input bg-
 function TestInputs({ test, connected, onChange }: { test: TestRun; connected: Flow | null; onChange: (patch: Partial<TestRun>) => void }) {
   const mode = test.mode ?? "chat";
   const kind = TEST_KINDS.find((k) => k.value === mode)!;
-  const suggested = connected?.appliesTo?.length ? testKindFor(connected.appliesTo) : null;
+  const suggested = connected?.appliesTo?.length && !connected.trigger ? testKindFor(connected.appliesTo) : null;
   return (
     <>
       <section className="grid gap-1.5">
@@ -1029,7 +1113,7 @@ function TestInputs({ test, connected, onChange }: { test: TestRun; connected: F
         </select>
         {suggested && suggested !== mode && (
           <p className="text-[11px] text-amber-600 dark:text-amber-400" data-testid="test-mode-hint">
-            The wired rule applies to {scopeLabel(connected!.appliesTo)}: pick “{TEST_KINDS.find((k) => k.value === suggested)?.label}” to try it.
+            The wired card handles {scopeLabel(connected!.appliesTo)}: pick “{TEST_KINDS.find((k) => k.value === suggested)?.label}” to try it.
           </p>
         )}
       </section>
@@ -1324,8 +1408,11 @@ export interface FlowCanvasProps {
   onActivate: (key: string | null) => void;
   /** Save a flow; resolves with the stored rule so the canvas can keep the blocks where the user put them. */
   onSave: (flow: Flow) => void | Promise<Route | null | void>;
+  /** Save every card of one trigger in one go (one rule each); resolves with the stored rules in the same order. */
+  onSaveCards?: (cards: Flow[]) => Promise<Route[] | null>;
   onDiscard: (flow: Flow) => void;
-  onDelete: (flow: Flow) => void;
+  /** Delete a saved rule: "card" = this one; "trigger" = every card of its trigger (after a confirmation). */
+  onDelete: (flow: Flow, scope?: "card" | "trigger") => void;
   /** Open the form-based builder; gets the workspace new rules should be filed under. */
   onOpenBuilder: (workspace: string) => void;
   /** The open workspace tab changed (null = All Flows), and which tabs exist. */
@@ -1381,7 +1468,7 @@ function EmptyCanvasCard({ workspace, strict }: { workspace: string | null; stri
   );
 }
 
-function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModels, savingKey, onChange, onActivate, onSave, onDiscard, onDelete, onOpenBuilder, onWorkspaceChange, onDeleteWorkspace, autoRouting, fullscreen, onToggleFullscreen }: FlowCanvasProps & { fullscreen: boolean; onToggleFullscreen: () => void }) {
+function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModels, savingKey, onChange, onActivate, onSave, onSaveCards, onDiscard, onDelete, onOpenBuilder, onWorkspaceChange, onDeleteWorkspace, autoRouting, fullscreen, onToggleFullscreen }: FlowCanvasProps & { fullscreen: boolean; onToggleFullscreen: () => void }) {
   const { screenToFlowPosition, fitView } = useReactFlow();
   const theme = useAppTheme();
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -1559,7 +1646,8 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     async (id: string) => {
       const block = testsRef.current.find((t) => t.id === id);
       if (!block) return;
-      const plan = planTestRun(connectedOf(block), block.run.model, allFlows, byId);
+      const kind = block.run.mode ?? "chat";
+      const plan = planTestRun(connectedOf(block), block.run.model, allFlows, byId, kind === "video" ? null : testCapability(kind));
       aborts.current.get(id)?.abort();
       if (plan.error) {
         patchRun(id, { status: "done", requested: plan.model, flowKey: plan.flow?.key ?? null, events: [], text: "", reasoning: "", result: null, error: plan.error });
@@ -1618,17 +1706,46 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     return () => clearTimeout(timer);
   }, [fullscreen, workspace, fitView]);
 
-  const removeFlow = useCallback((flow: Flow) => (flow.routeId === null ? onDiscard(flow) : onDelete(flow)), [onDiscard, onDelete]);
+  // A trigger goes with every card hanging off it: drafts are discarded, saved rules deleted after a confirmation.
+  const removeFlow = useCallback(
+    (flow: Flow) => {
+      const cards = cardsOf(allFlows, flow);
+      if (cards.every((c) => c.routeId === null)) cards.forEach((c) => onDiscard(c));
+      else onDelete(flow, "trigger");
+    },
+    [allFlows, onDiscard, onDelete],
+  );
   // A standalone block that was removed leaves nothing behind: its trigger-less flow goes with it.
   // A shared block keeps every rule wired into it in step: new server settings are copied to them, and when the
   // block itself goes, their wires into it go too.
   const change = useCallback(
     (raw: Flow) => {
-      const flow = dropLooseLinks(raw);
+      let flow = dropLooseLinks(raw);
       const before = allFlows.find((f) => f.key === flow.key);
+      const cards = before ? cardsOf(allFlows, before) : [flow];
+      // a new card got its server: it handles what that serves and no other card handles
+      if (flow.appliesTo?.length === 0 && cards.length > 1) {
+        const handles = defaultHandles(cards, flow, byId);
+        if (handles.length) flow = { ...flow, appliesTo: handles };
+      }
+      if (flow.trigger && !hasCard(flow)) {
+        // a card unwired or removed: a draft's blocks stand on their own again; a saved rule is deleted (confirmed)
+        if (flow.routeId !== null) {
+          if (!allSteps(flow).length && !flow.group && !flow.timeout) onDelete(flow, "card");
+          else onChange(flow);
+          return;
+        }
+        const rest = looseCard(flow);
+        if (rest) onChange(rest);
+        else onDiscard(flow);
+        return;
+      }
       if (isEmptyStandalone(flow)) onDiscard(flow);
       else onChange(flow);
       if (!before) return;
+      // the trigger's model and workspace belong to every card hanging off it
+      if (flow.model !== before.model || workspaceOf(flow) !== workspaceOf(before))
+        for (const other of cards) if (other.key !== flow.key) onChange({ ...other, model: flow.model, workspace: flow.workspace });
       for (const old of [before.primary, before.fallback, ...before.race, ...before.loose]) {
         if (!old) continue;
         const hostId = nodeId.step(flow.key, old.key);
@@ -1640,7 +1757,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         }
       }
     },
-    [allFlows, onChange, onDiscard],
+    [allFlows, onChange, onDiscard, onDelete, byId],
   );
 
   // ---- Advanced Settings drawer of one target (a Route to Server block or a group member)
@@ -1676,7 +1793,8 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   const simTone = useCallback(
     (spec: { id: string; flowKey: string }): SimTone | undefined => {
       for (const sim of sims) {
-        const own = sim.flowKey === spec.flowKey ? sim.nodes[spec.id] : undefined;
+        // a card of a trigger lights its host's trigger block too
+        const own = sim.flowKey === spec.flowKey || spec.id.endsWith(":trigger") ? sim.nodes[spec.id] : undefined;
         if (own) return own;
         // a shared block lights up for a test of any rule wired into it
         const via = sharers.get(spec.id)?.find((s) => s.flow.key === sim.flowKey);
@@ -1688,10 +1806,27 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     [sims, sharers],
   );
 
+  // Cards of a trigger: what each one handles (the first block after the trigger shows it), and its conflict.
+  const handlesByFlow = useMemo(() => {
+    const out = new Map<string, CardHandles>();
+    for (const f of flows) if (hasCard(f)) out.set(f.key, cardHandles(cardsOf(allFlows, f), f, byId));
+    return out;
+  }, [flows, allFlows, byId]);
+  /** The block of a flow the trigger's wire lands on: the one that shows the card's "Handles". */
+  const isCardBlock = (spec: (typeof laid.nodes)[number], flow: Flow) =>
+    !flow.standalone &&
+    ((spec.type === "server" && spec.slot === "primary" && flow.kind === "direct" && flow.timeout?.placement !== "gate") ||
+      (spec.type === "race" && flow.kind === "race") ||
+      (spec.type === "balancer" && flow.kind === "balancer") ||
+      (spec.type === "group" && flow.kind === "group") ||
+      (spec.type === "timeout" && flow.kind === "direct" && flow.timeout?.placement === "gate"));
+
   const layoutNodes = useMemo<CanvasNode[]>(() => {
     const list: CanvasNode[] = laid.nodes.map((spec) => {
       const flow = flowsByKey.get(spec.flowKey)!;
-      const shared: Shared = { flow, backends, allModels, active: activeKey === flow.key || Boolean(sharers.get(spec.id)?.some((s) => s.flow.key === activeKey)), dirty: dirtyKeys.has(flow.key), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow, onTune: openTuning };
+      const cards = cardsOf(allFlows, flow);
+      const active = activeKey === flow.key || Boolean(sharers.get(spec.id)?.some((s) => s.flow.key === activeKey)) || (spec.type === "trigger" && cards.some((c) => c.key === activeKey));
+      const shared: Shared = { flow, backends, allModels, active, dirty: cards.some((c) => dirtyKeys.has(c.key)), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow, onTune: openTuning, handles: isCardBlock(spec, flow) ? handlesByFlow.get(flow.key) : undefined, cardCount: cards.length };
       if (spec.type === "trigger") return { id: spec.id, type: "trigger", position: spec.position, data: shared, draggable: true, deletable: false } as TriggerNode;
       if (spec.type === "race") return { id: spec.id, type: "race", position: spec.position, data: shared, draggable: true } as RaceNode;
       if (spec.type === "timeout") return { id: spec.id, type: "timeout", position: spec.position, data: shared, draggable: true } as TimeoutNode;
@@ -1709,7 +1844,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       list.push({ id: testNodeId(t.id), type: "test", position: { x: t.x, y: t.y }, data: { test: t.run, models: allModels, connected, draft, routeLabel: routeLabelOf(t), onChange: (patch) => patchRun(t.id, patch), onSend: () => void sendTest(t.id), onRemove: () => removeTest(t.id) }, draggable: true } as TestNode);
     }
     return list;
-  }, [laid, flowsByKey, backends, allModels, activeKey, dirtyKeys, workspaces, simTone, sharers, change, removeFlow, openTuning, showAuto, autoRouting, positions, autoHome, tests, connectedOf, routeLabelOf, patchRun, sendTest, removeTest]);
+  }, [laid, flowsByKey, allFlows, backends, allModels, activeKey, dirtyKeys, workspaces, simTone, sharers, change, removeFlow, openTuning, handlesByFlow, showAuto, autoRouting, positions, autoHome, tests, connectedOf, routeLabelOf, patchRun, sendTest, removeTest]);
 
   // React Flow owns the node objects (measured size, selection, the position while dragging). Every new layout
   // is merged into them instead of replacing them, so a health check, a WebSocket event or a reload of the rules
@@ -1766,7 +1901,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         targetHandle: e.targetHandle,
         type: "wire",
         zIndex: tone ? 1 : 0,
-        data: { kind: e.kind, sim: tone, onDelete: deleteEdge },
+        data: { kind: e.kind, sim: tone, onDelete: deleteEdge, ...(e.kind.startsWith("trigger->") && handlesByFlow.get(e.flowKey) ? { handles: handlesByFlow.get(e.flowKey)!.handles, conflict: Boolean(handlesByFlow.get(e.flowKey)!.conflict) } : {}) },
         markerEnd: { type: MarkerType.ArrowClosed, color: tone ? SIM_COLOR[tone] : WIRE_STYLE[e.kind].stroke },
       };
     });
@@ -1778,7 +1913,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       list.push({ id: testWireId(t.id), source: testNodeId(t.id), sourceHandle: "out", target: `${t.target}:trigger`, targetHandle: "test", type: "wire", zIndex: tone ? 1 : 0, data: { kind: "test", sim: tone, onDelete: deleteEdge }, markerEnd: { type: MarkerType.ArrowClosed, color: tone ? SIM_COLOR[tone] : TEST_COLOR } });
     }
     return list.map((edge) => (selectedEdges.has(edge.id) ? { ...edge, selected: true } : edge));
-  }, [laid, sims, tests, flowsByKey, selectedEdges, deleteEdge]);
+  }, [laid, sims, tests, flowsByKey, selectedEdges, deleteEdge, handlesByFlow]);
 
   const onConnect = useCallback(
     (c: Connection) => {
@@ -1804,6 +1939,19 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         : c.sourceHandle === "unavailable" ? "server:unavailable" : null;
       if (!handle) return;
       const source = { handle, stepKey: src.stepKey };
+      const cards = cardsOf(allFlows, flow);
+      if (handle === "trigger:out" && cards.some(hasCard)) {
+        // The trigger already has a card: the block it is wired into becomes another card (one rule for the request
+        // types that card handles). Never a race and never merged into the cards there are.
+        const result = wireCard(allFlows, flow, { nodeId: c.target!, flowKey: dst.flowKey, kind: dst.kind, stepKey: dst.stepKey }, byId, (id) => nodes.find((n) => n.id === id)?.position);
+        if ("refused" in result) return;
+        const [first, ...rest] = result.changes;
+        if (rest.length) change(first);
+        else onChange(first);
+        rest.forEach((f) => onChange(f));
+        onActivate(result.card.key);
+        return;
+      }
       if (src.flowKey !== dst.flowKey) {
         // A wire into a standalone block (dropped without a trigger): its blocks join this flow where they stand.
         const other = flowsByKey.get(dst.flowKey);
@@ -1830,7 +1978,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       if (next !== flow) onChange(next);
       onActivate(flow.key);
     },
-    [flowsByKey, laid, nodes, onChange, onDiscard, onActivate, connectTest],
+    [flowsByKey, allFlows, byId, laid, nodes, change, onChange, onDiscard, onActivate, connectTest],
   );
 
   const onEdgesDelete: OnEdgesDelete = useCallback((deleted) => deleted.forEach((edge) => deleteEdge(edge.id)), [deleteEdge]);
@@ -1895,6 +2043,26 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     setTimeout(() => void fitView({ padding: 0.2, maxZoom: 1, duration: 250 }), 30);
   }, [flows, showAuto, storePositions, fitView]);
 
+  /** Every card of a trigger saved in one go: each keeps its blocks' spots, and the trigger block stays where it was
+   * whichever rule hosts it now (the one for every other request type, else the oldest). */
+  const saveCards = useCallback(
+    async (cards: Flow[]) => {
+      const saved = await onSaveCards?.(cards);
+      if (!saved) return;
+      storePositions((p) => {
+        const trigger = p[nodeId.trigger(cards[0].key)] ?? cards[0].triggerPos;
+        let next = p;
+        cards.forEach((card, i) => {
+          if (saved[i]) next = migratePositions(next, card, flowFromRoute(saved[i], timeoutStyleOf(card) ?? undefined));
+        });
+        const byAge = [...saved].sort((a, b) => a.id - b.id);
+        const host = byAge.find((r) => !r.applies_to?.length) ?? byAge[0];
+        return trigger && host ? { ...next, [nodeId.trigger(`route-${host.id}`)]: trigger } : next;
+      });
+    },
+    [onSaveCards, storePositions],
+  );
+
   /** Saving gives a draft new keys (route-N): its blocks keep the spots the user gave them. */
   const save = useCallback(
     async (flow: Flow) => {
@@ -1917,7 +2085,13 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   );
 
   const active = activeKey ? flowsByKey.get(activeKey) : undefined;
-  const compiled = active ? compileFlow(active, byId) : null;
+  // Every card of the active trigger is saved together (one rule each, in one transaction).
+  const activeCards = active ? cardsOf(allFlows, active) : [];
+  const several = activeCards.length > 1;
+  const compiled = active ? (several ? compileCards(activeCards, byId) : compileFlow(active, byId)) : null;
+  const savable = Boolean(compiled && ("inputs" in compiled ? compiled.inputs : compiled.input));
+  const activeDirty = activeCards.some((c) => dirtyKeys.has(c.key));
+  const activeSaving = activeCards.some((c) => c.key === savingKey);
   const sentence = active ? describeFlow(active, byId) : null;
   // Tabs count rules; a block that is still waiting for its trigger is not one yet.
   const countIn = (name: string | null) => flowsInWorkspace(allFlows, name).filter((f) => !f.standalone).length;
@@ -2094,23 +2268,30 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="min-w-0 flex-1">
                     <RuleSentence sentence={sentence} />
+                    {several && <p className="mt-0.5 text-[11px] text-muted-foreground" data-testid="readout-cards">One of {activeCards.length} cards of this trigger: they are saved together.</p>}
                     {compiled && compiled.problems.length > 0 && <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">{compiled.problems[0]}</p>}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <WorkspaceSelect flow={active} workspaces={workspaces} onChange={onChange} />
-                    {dirtyKeys.has(active.key) ? (
+                    {activeDirty ? (
                       <>
-                        <Button size="sm" variant="ghost" onClick={() => onDiscard(active)} disabled={savingKey === active.key}>
-                          {active.routeId === null ? "Discard" : "Revert"}
-                        </Button>
-                        <Button size="sm" onClick={() => void save(active.workspace ? active : { ...active, workspace: targetWorkspace })} disabled={!compiled?.input || savingKey === active.key}>
-                          {savingKey === active.key ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} {active.routeId === null ? "Save rule" : "Save changes"}
+                        {dirtyKeys.has(active.key) && (
+                          <Button size="sm" variant="ghost" onClick={() => onDiscard(active)} disabled={activeSaving}>
+                            {active.routeId === null ? "Discard" : "Revert"}
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          onClick={() => void (several ? saveCards(activeCards.map((c) => (c.workspace ? c : { ...c, workspace: targetWorkspace }))) : save(active.workspace ? active : { ...active, workspace: targetWorkspace }))}
+                          disabled={!savable || activeSaving}
+                        >
+                          {activeSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} {several ? "Save cards" : active.routeId === null ? "Save rule" : "Save changes"}
                         </Button>
                       </>
                     ) : (
                       <>
                         <Badge variant="success">saved</Badge>
-                        <Button size="sm" variant="ghost" className="text-red-600 dark:text-red-500 hover:text-red-500" aria-label="Delete rule" onClick={() => onDelete(active)}>
+                        <Button size="sm" variant="ghost" className="text-red-600 dark:text-red-500 hover:text-red-500" aria-label="Delete rule" onClick={() => onDelete(active, "card")}>
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </>

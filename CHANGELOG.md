@@ -35,10 +35,10 @@ the database, environment variables, ports or established UI features
   load balancers, Wake-on-LAN and the queue work as for every endpoint; a race rule balances classification. Tokens
   count from the server's usage or are estimated from the input; the input and the labels are stored only while
   *Log chat prompts & responses* is on.
-- Routing rules can apply to one kind of request ("Applies to": all requests, chat & completions, embeddings,
-  classification, speech to text, text to speech, images or video), so a name can route speech one way and chat
-  another (the rest goes on to the `*` rule or Smart Auto-Routing). Migration 0019 adds `applies_to`; existing rules
-  apply to every endpoint, exactly as before, and the API only returns the field when it is set.
+- Routing rules can handle some request types only ("Handles": chat, completions, embeddings, classification, speech
+  to text, text to speech, images, video), so a name can route speech one way and chat another. Migration 0019 adds
+  `applies_to`; existing rules handle every request type, exactly as before, and the API only returns the field when
+  it is set.
 - One model name can have several rules, one per request type: e.g. "assistant" chat to one server and text to
   speech to another, each with its own fallback. Their `applies_to` must not overlap and at most one of them may
   leave it out ("every other request type"); a request follows the rule that names its type, else that one, else the
@@ -50,8 +50,17 @@ the database, environment variables, ports or established UI features
   alone: every existing rule stays valid and routes exactly as before.
 - The visual builder treats every capability as first-class: server pickers show what each server serves and grey
   out those that cannot serve the rule, model pickers label voices and classifiers, blocks warn when a server would
-  be skipped, rule cards show the scope, and the Advanced Settings drawer switches parameters and thinking off for
-  media targets (and suggests `b64_json` for image targets).
+  be skipped, and the Advanced Settings drawer switches parameters and thinking off for media targets (and suggests
+  `b64_json` for image targets).
+- Every card of the visual builder (a Route to Server, Race, Load Balancer, Group or Timeout block wired to an
+  Incoming Model Request) has a **Handles** selector: toggle chips of what its servers can serve, all of them by
+  default (exactly as before). Wiring a trigger that already has a card into another block makes it a second card
+  of the same name, e.g. "assistant": Ollama for chat, Piper for text to speech, each with its own fallback; a Piper
+  card starts on "Text to speech" and the first card hands that type over. The handled types show as chips on the
+  card and on its wire; two cards for one request type are both marked and the rules cannot be saved until that is
+  resolved. *Save cards* saves every card of a trigger in one request. The rule cards list a name with several rules
+  as one card with a row per rule, and the rule form has the same Handles chips. The trigger's "Applies to" select is
+  gone: Handles replaces it.
 - The live Test Request block can send classification, text to speech, speech to text (file upload) and image
   requests through the real endpoints, showing labels, playable audio, the image or the transcript. Their content is
   never logged or stored.

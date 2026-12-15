@@ -247,6 +247,19 @@ export interface Route {
   updated_at: string;
 }
 
+/** PUT /api/admin/routes/group: every rule of `public_model_name`, saved together (or nothing is). */
+export interface RouteGroupInput {
+  public_model_name: string;
+  rules: Array<RouteInput & { id?: number }>;
+  delete?: number[];
+}
+export interface RouteGroupResult {
+  public_model_name: string;
+  /** The saved rules, in the order of the request's `rules`. */
+  rules: Route[];
+  deleted: number[];
+}
+
 export interface RouteInput {
   public_model_name: string;
   routing_mode: RoutingMode;
@@ -879,6 +892,8 @@ export const api = {
     create: (input: RouteInput) => request<Route>("/api/admin/routes", { method: "POST", json: input }),
     update: (id: number, input: RouteInput) => request<Route>(`/api/admin/routes/${id}`, { method: "PUT", json: input }),
     remove: (id: number) => request<void>(`/api/admin/routes/${id}`, { method: "DELETE" }),
+    /** Every rule of one model name (the cards of one trigger) in one transaction: no id = create, id = update. */
+    saveGroup: (body: RouteGroupInput) => request<RouteGroupResult>("/api/admin/routes/group", { method: "PUT", json: body }),
     test: runRouteTest,
     testTranscribe: runTranscribeTest,
   },
