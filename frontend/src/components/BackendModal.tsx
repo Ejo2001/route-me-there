@@ -1,13 +1,12 @@
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Eye, EyeOff, Lightbulb, Loader2, Lock, Radar, Unlock, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AvatarUpload } from "@/components/Avatar";
-import { CapabilityIcons } from "@/components/CapabilityIcons";
-import { CUSTOM_PROVIDER, PROVIDER_GROUPS, PROVIDER_META, ProviderIcon } from "@/components/ProviderIcon";
+import { CUSTOM_PROVIDER, PROVIDER_META, ProviderIcon } from "@/components/ProviderIcon";
+import { ProviderPicker } from "@/components/ProviderPicker";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api, ApiError, type Backend, type BackendInput, type BackendTestConfigResult, type Capability, type ProviderType } from "@/lib/api";
 import { CAPABILITIES, CAPABILITY_META, capabilitiesForSave, capabilitiesOf, capabilityProblems, capabilityReason, defaultCapabilities, parseModelList, providerCapabilities, TEXT_CAPABILITIES } from "@/lib/media";
@@ -421,34 +420,8 @@ export function BackendModal({
                     <Input id="b-name" value={form.name} onChange={(e) => update("name", e.target.value)} placeholder="gpu-box-01" />
                   </div>
                   <div className="grid gap-1.5">
-                    <Label>Provider</Label>
-                    <Select value={form.provider_type} onValueChange={(v) => onProviderChange(v as ProviderType)}>
-                      <SelectTrigger aria-label="Provider">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent className="max-h-[min(28rem,var(--radix-select-content-available-height))]">
-                        {/* Grouped by what the servers do; under each name the capabilities it may be given (the matrix). */}
-                        {PROVIDER_GROUPS.map((group) => (
-                          <SelectGroup key={group.label}>
-                            <SelectLabel>{group.label}</SelectLabel>
-                            {group.providers.map((p) => {
-                              const caps = matrix ? providerCapabilities(p, matrix) : [];
-                              return (
-                                <SelectItem
-                                  key={p}
-                                  value={p}
-                                  data-testid={`provider-option-${p}`}
-                                  aria-describedby={caps.length ? `provider-caps-${p}` : undefined}
-                                  description={caps.length ? <CapabilityIcons id={`provider-caps-${p}`} capabilities={caps} srLabel="Can serve: " className="text-muted-foreground" /> : undefined}
-                                >
-                                  {PROVIDER_META[p].label}
-                                </SelectItem>
-                              );
-                            })}
-                          </SelectGroup>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <Label htmlFor="b-provider">Provider</Label>
+                    <ProviderPicker id="b-provider" value={form.provider_type} onChange={onProviderChange} matrix={matrix} />
                   </div>
                   {meta.hint && (
                     <p className="text-[11px] text-muted-foreground sm:col-span-2" data-testid="provider-hint">

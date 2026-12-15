@@ -22,8 +22,10 @@ the database, environment variables, ports or established UI features
   Image edits are not served there: a rule's next server answers them. The key is sent the way each endpoint wants it
   and never appears in a URL or an error.
 - The provider picker of the backend form is grouped by what the servers do (self-hosted language models, cloud
-  APIs, speech, embeddings & classification, generic), with the icons of what each provider can serve under its
-  name.
+  APIs, speech, embeddings & classification, generic) in collapsible groups: only the chosen provider's group is open
+  at first, a filter box at the top narrows the list as you type, and each row is just the provider's name with what
+  it can serve as small, muted icons at the right. Closed, it shows only the chosen provider. Keyboard: arrows (into
+  a closed group too), Home / End, Enter, Escape, and a letter on the closed picker opens it filtered.
 - Classification: `POST /v1/classify` routes sequence classifiers (models that answer with one of their labels,
   such as yes / no or safe / unsafe) with vLLM's request and answer shape: `model` plus `input` (a text or a list of
   texts) → `data[]` with `index`, `label`, `probs` and `num_classes`, and `usage`. Servers need the new 🏷️
