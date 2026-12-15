@@ -44,7 +44,7 @@ describe("step 2: the models the server reports", () => {
     fireEvent.change(screen.getByLabelText(/^API key/), { target: { value: "sk-typed" } });
     showCapabilities();
     expect(state()).toHaveTextContent("Asking the server for its models…"); // loading
-    expect(calls).toEqual([{ provider: "piper", base_url: "http://server.lan:8080", health_check_path: "/health", api_key: "sk-typed", backend_id: null }]);
+    expect(calls).toEqual([{ provider: "piper", base_url: "http://server.lan:8080", health_check_path: "/health", health_check_path_custom: false, api_key: "sk-typed", backend_id: null }]);
     answer(json(online(["en_US-lessac-medium", "de_DE-thorsten-high"])));
     await waitFor(() => expect(listed()).toEqual(["en_US-lessac-mediumvoice", "de_DE-thorsten-highvoice"]));
     expect(screen.getAllByTestId("model-kind").map((t) => t.textContent)).toEqual(["voice", "voice"]);

@@ -97,6 +97,17 @@ export function droppedSecrets(
   };
 }
 
+/**
+ * The edited server's health path is one of the admin's own: saved through the unlocked field
+ * (`health_check_path_custom`), or a path set before that flag existed that is really probed (every provider but
+ * Ollama and Gemini, which always checked their fixed URL).
+ */
+export function healthPathWasSet(backend: Pick<Backend, "provider_type" | "health_check_path" | "health_check_path_custom">): boolean {
+  if (backend.provider_type === CUSTOM_PROVIDER) return false;
+  if (backend.health_check_path_custom) return true;
+  return backend.provider_type !== "ollama" && backend.provider_type !== "gemini" && backend.health_check_path !== PROVIDER_META[backend.provider_type].healthPath;
+}
+
 /** Health path is editable only for the Custom provider, or when the admin explicitly unlocks it. */
 export function healthPathLocked(provider: ProviderType, overridden: boolean): boolean {
   return provider !== CUSTOM_PROVIDER && !overridden;
@@ -214,8 +225,10 @@ export function BackendModal({
       setAdvanced(hasCustomWol(initial));
       setTouchedUrl(Boolean(backend));
       setTestResult(null);
-      // An existing backend whose path differs from its provider's default was customised deliberately: keep it unlocked.
-      setOverrideHealth(Boolean(backend) && backend!.provider_type !== CUSTOM_PROVIDER && backend!.health_check_path !== PROVIDER_META[backend!.provider_type].healthPath);
+      const custom = Boolean(backend) && healthPathWasSet(backend!);
+      setOverrideHealth(custom);
+      // Locked, the field shows what is really probed: the provider's own path (Ollama and Gemini ignored an old one).
+      if (backend && !custom && backend.provider_type !== CUSTOM_PROVIDER) setForm((f) => ({ ...f, health_check_path: PROVIDER_META[backend.provider_type].healthPath }));
       setErrors([]);
       setClearKey(false);
       setClearToken(false);
@@ -284,6 +297,7 @@ export function BackendModal({
           provider: form.provider_type,
           base_url: form.base_url.trim(),
           health_check_path: form.health_check_path.trim() || null,
+          health_check_path_custom: overrideHealth,
           api_key: form.api_key || null,
           backend_id: backend?.id ?? null,
         }),
@@ -301,7 +315,7 @@ export function BackendModal({
   const keyNote = backend?.has_api_key && !form.api_key && (moved || clearKey) ? "The stored API key is not used to ask this server (its address or provider changed, or it is being removed): enter the key above to list models with it." : undefined;
   const validUrl = /^https?:\/\/\S+/.test(form.base_url.trim());
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
-  const discoveryKey = JSON.stringify([form.provider_type, form.base_url.trim(), form.api_key, form.health_check_path.trim(), reuseKey ? backend?.id : null]);
+  const discoveryKey = JSON.stringify([form.provider_type, form.base_url.trim(), form.api_key, form.health_check_path.trim(), overrideHealth, reuseKey ? backend?.id : null]);
   const latestKey = useRef(discoveryKey);
   latestKey.current = discoveryKey;
   const discover = useCallback(
@@ -311,20 +325,24 @@ export function BackendModal({
       const key = discoveryKey;
       setDiscovery({ key, status: "loading" });
       api.backends
-        .testConfig({ provider: form.provider_type, base_url: form.base_url.trim(), health_check_path: form.health_check_path.trim() || null, api_key: form.api_key || null, backend_id: reuseKey ? backend!.id : null })
+        .testConfig({ provider: form.provider_type, base_url: form.base_url.trim(), health_check_path: form.health_check_path.trim() || null, health_check_path_custom: overrideHealth, api_key: form.api_key || null, backend_id: reuseKey ? backend!.id : null })
         .then((result) => latestKey.current === key && setDiscovery({ key, status: "done", result }))
         .catch((err) => latestKey.current === key && setDiscovery({ key, status: "failed", error: err instanceof ApiError ? err.message : "the request failed" }));
     },
-    [discovery, discoveryKey, form.provider_type, form.base_url, form.health_check_path, form.api_key, reuseKey, backend],
+    [discovery, discoveryKey, form.provider_type, form.base_url, form.health_check_path, form.api_key, overrideHealth, reuseKey, backend],
   );
 
   const locked = healthPathLocked(form.provider_type, overrideHealth);
-  const toggleOverride = () => {
-    if (locked) setOverrideHealth(true);
-    else {
-      setOverrideHealth(false);
-      setForm((f) => ({ ...f, health_check_path: PROVIDER_META[f.provider_type].healthPath }));
-    }
+  const healthInput = useRef<HTMLInputElement>(null);
+  /** The lock: the field opens for a path of the admin's own, which is then probed for every provider. */
+  const unlockHealth = () => {
+    setOverrideHealth(true);
+    window.setTimeout(() => healthInput.current?.focus(), 0);
+  };
+  /** "Reset to provider default": the provider's own path, locked again (the flag is cleared on save). */
+  const resetHealth = () => {
+    setOverrideHealth(false);
+    setForm((f) => ({ ...f, health_check_path: PROVIDER_META[f.provider_type].healthPath }));
   };
 
   /** Next: only step 1's own problems keep the admin on it. */
@@ -356,7 +374,9 @@ export function BackendModal({
         name: form.name.trim(),
         provider_type: form.provider_type,
         base_url: form.base_url.trim(),
-        health_check_path: form.health_check_path.trim() || "/v1/models",
+        // an unlocked field left empty means the provider's own path
+        health_check_path: form.health_check_path.trim() || meta.healthPath,
+        health_check_path_custom: overrideHealth && Boolean(form.health_check_path.trim()),
         wol_enabled: form.wol_enabled,
         mac_address: form.mac_address.trim() || null,
         broadcast_ip: form.broadcast_ip.trim() || "255.255.255.255",
@@ -492,33 +512,45 @@ export function BackendModal({
                     </div>
                   </div>
                   <div className="grid gap-1.5">
-                    <div className="flex items-center justify-between">
-                      <Label htmlFor="b-health">Health check path</Label>
-                      {form.provider_type !== CUSTOM_PROVIDER && (
-                        <button
-                          type="button"
-                          onClick={toggleOverride}
-                          className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
-                          aria-label={locked ? "Override default health path" : "Restore default health path"}
-                          aria-pressed={!locked}
-                        >
-                          {locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-                          {locked ? "Provider default" : "Custom"}
-                        </button>
-                      )}
-                    </div>
+                    <Label htmlFor="b-health">Health check path</Label>
                     <div className="relative">
                       <Input
+                        ref={healthInput}
                         id="b-health"
                         value={form.health_check_path}
                         onChange={(e) => update("health_check_path", e.target.value)}
                         readOnly={locked}
                         disabled={locked}
                         aria-readonly={locked}
-                        className={locked ? "pr-8 font-mono bg-muted/50 text-muted-foreground cursor-not-allowed" : "font-mono"}
-                        title={locked ? `Locked to the ${meta.label} default. Switch to Custom (OpenAI-compatible) or click the lock to override.` : undefined}
+                        aria-describedby="b-health-note"
+                        className={cn("font-mono", form.provider_type !== CUSTOM_PROVIDER && "pr-9", locked && "bg-muted/50 text-muted-foreground cursor-not-allowed")}
                       />
-                      {locked && <Lock className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />}
+                      {form.provider_type !== CUSTOM_PROVIDER && (
+                        <button
+                          type="button"
+                          onClick={locked ? unlockHealth : undefined}
+                          disabled={!locked}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground enabled:hover:text-foreground disabled:cursor-default"
+                          aria-label={locked ? "Unlock health check path" : "Health check path unlocked"}
+                          title={locked ? `Locked to the ${meta.label} default: click to set a path of your own` : "A path of your own: it is probed instead of the provider's"}
+                        >
+                          {locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />}
+                        </button>
+                      )}
+                    </div>
+                    <div id="b-health-note" className="flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+                      {form.provider_type === CUSTOM_PROVIDER ? (
+                        <span>The path RMT checks to see the server is up.</span>
+                      ) : locked ? (
+                        <span>{meta.label} default</span>
+                      ) : (
+                        <>
+                          <span>Custom path: probed instead of the {meta.label} default ({meta.healthPath}).</span>
+                          <button type="button" className="font-medium text-foreground underline-offset-2 hover:underline" onClick={resetHealth}>
+                            Reset to provider default
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                   <div className="grid gap-1.5">

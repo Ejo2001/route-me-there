@@ -437,11 +437,19 @@ class BackendBase(BaseModel):
     capabilities: list[str] | None = None
     # Model / voice names for servers without a model list (whisper.cpp) or names the list misses.
     manual_models: list[str] | None = None
+    # True: `health_check_path` was set by hand and is probed for every provider (Ollama and Gemini too). Omitted, null
+    # or false: the provider's own health check, as before (stored as NULL).
+    health_check_path_custom: bool | None = None
 
     @field_validator("max_concurrent_requests")
     @classmethod
     def _unlimited(cls, value):
         return value or None
+
+    @field_validator("health_check_path_custom")
+    @classmethod
+    def _custom_path(cls, value):
+        return True if value else None
 
     @field_validator("capabilities", mode="before")
     @classmethod
@@ -514,6 +522,8 @@ class BackendUpdate(BaseModel):
     # Omitted -> keep; null -> the provider's default (capabilities) / none (manual_models).
     capabilities: list[str] | None = None
     manual_models: list[str] | None = None
+    # Omitted -> keep; true -> the health check path was set by hand; null / false -> the provider's own check.
+    health_check_path_custom: bool | None = None
     # Secrets: omitted -> keep; "" -> clear; value -> replace
     api_key: str | None = None
     wol_webhook_token: str | None = None
@@ -575,6 +585,8 @@ class BackendOut(BaseModel):
     # What the server is sent: its stored capabilities, or its provider's default when none are stored.
     capabilities: list[str] = Field(default_factory=list, validation_alias="effective_capabilities")
     manual_models: list[str] | None = None
+    # Only present (true) when the health check path was set by hand; left out otherwise, as before it existed.
+    health_check_path_custom: bool | None = None
     has_api_key: bool = False
     has_webhook_token: bool = False
     created_at: datetime
@@ -585,6 +597,13 @@ class BackendOut(BaseModel):
     @property
     def avatar_url(self) -> str | None:
         return avatars.avatar_url(self.avatar_path)
+
+    @model_serializer(mode="wrap")
+    def _without_default_health_check(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("health_check_path_custom"):
+            data.pop("health_check_path_custom", None)
+        return data
 
     @classmethod
     def from_model(cls, backend) -> "BackendOut":
@@ -609,6 +628,8 @@ class BackendTestConfig(BaseModel):
     provider: ProviderType = Field(validation_alias=AliasChoices("provider", "provider_type"))
     base_url: str = Field(min_length=1, max_length=1024)
     health_check_path: str | None = None
+    # The path was set by hand: probe it for every provider (as a saved server with health_check_path_custom).
+    health_check_path_custom: bool | None = None
     api_key: str | None = None
     # When editing an existing server with a stored key, leave api_key blank and pass its id to reuse the key.
     backend_id: int | None = None

@@ -109,6 +109,7 @@ async def test_backend_config(
         path = "/" + path
     candidate = BackendServer(
         name="(unsaved)", provider_type=body.provider, base_url=body.base_url, health_check_path=path,
+        health_check_path_custom=True if body.health_check_path_custom else None,
         encrypted_api_key=box.encrypt(api_key) if api_key else None,
     )
     settings = request.app.state.settings
@@ -214,6 +215,8 @@ async def update_backend(
             value = value.strip() or "/v1/models"
             if not value.startswith("/"):
                 value = "/" + value
+        if field == "health_check_path_custom":
+            value = True if value else None  # only True is stored: NULL is the provider's own check, as before 0020
         setattr(backend, field, value)
     problem = capabilities_problem(backend.provider_type, backend.capabilities, kept if backend.provider_type == previous_provider else ())
     if problem:

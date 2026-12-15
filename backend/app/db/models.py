@@ -271,6 +271,10 @@ class BackendServer(Base):
     # Model / voice names the admin lists by hand, for servers without a model list (whisper.cpp) or to add names
     # the list misses. Routed and listed on /v1/models like discovered ones. NULL = none.
     manual_models: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # The health check path was set by hand (the unlocked field of the backend form, migration 0020): it is probed for
+    # every provider, Ollama and Gemini too. NULL = as before 0020: Ollama and Gemini are checked at their fixed URL,
+    # every other provider at `health_check_path`. Only True is ever stored.
+    health_check_path_custom: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

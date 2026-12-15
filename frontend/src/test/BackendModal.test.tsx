@@ -31,12 +31,12 @@ describe("health path locking", () => {
     expect(screen.queryByLabelText("Sleep-safe check (s)")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
     expect(screen.getByLabelText("Sleep-safe check (s)")).toHaveValue("60");
-    expect(screen.getByRole("button", { name: "Override default health path" })).toHaveTextContent("Provider default");
+    expect(screen.getByText("Ollama default")).toBeInTheDocument();
     expect(screen.queryByText("Preset")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Override default health path" }));
+    fireEvent.click(screen.getByRole("button", { name: "Unlock health check path" }));
     expect(screen.getByLabelText("Health check path")).not.toBeDisabled();
-    expect(screen.getByRole("button", { name: "Restore default health path" })).toHaveTextContent("Custom");
-    fireEvent.click(screen.getByRole("button", { name: "Restore default health path" }));
+    expect(screen.getByText(/Custom path: probed instead of the Ollama default/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reset to provider default" }));
     expect(screen.getByLabelText("Health check path")).toBeDisabled();
   });
 

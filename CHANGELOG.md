@@ -75,6 +75,12 @@ the database, environment variables, ports or established UI features
   "Manual models / voices" field to a folded *Custom models* list (one name per row, *Add model*, a remove button per
   row); they are still the server's `manual_models`. `POST /api/admin/backends/test-config` answers with an
   additional `discovery_error` (why listing the models failed while the server answered).
+- The health check path's lock: clicking it opens the field for a path of your own, *Reset to provider default*
+  restores the provider's path and locks it again. A path saved that way is now probed for every provider, Ollama
+  and Gemini included (they were always checked at `/api/tags` and `/v1beta/models`, whatever was stored). Migration
+  0020 adds `backend_servers.health_check_path_custom`: NULL for every existing server, which keeps probing exactly
+  what it probed before. The API takes `health_check_path_custom` on create, update and test-config, and returns it
+  only while it is true.
 
 ### Fixed
 

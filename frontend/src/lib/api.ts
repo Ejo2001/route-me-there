@@ -121,6 +121,8 @@ export interface Backend {
   capabilities?: Capability[];
   /** Model / voice names listed by hand (servers without a model list, e.g. whisper.cpp); routed like discovered ones. */
   manual_models?: string[] | null;
+  /** True when the health check path was set by hand (it is then probed for every provider); absent otherwise. */
+  health_check_path_custom?: boolean;
   has_api_key: boolean;
   has_webhook_token: boolean;
   created_at: string;
@@ -146,6 +148,8 @@ export interface BackendInput {
   /** null = the provider's default capabilities. */
   capabilities?: Capability[] | null;
   manual_models?: string[] | null;
+  /** The health check path was set by hand (probed for every provider); false = the provider's own check. */
+  health_check_path_custom?: boolean;
   api_key?: string | null;
   wol_webhook_token?: string | null;
 }
@@ -154,6 +158,7 @@ export interface BackendTestConfig {
   provider: ProviderType;
   base_url: string;
   health_check_path?: string | null;
+  health_check_path_custom?: boolean;
   api_key?: string | null;
   backend_id?: number | null;
 }

@@ -207,6 +207,12 @@ def apply_0019(conn: Connection) -> None:
     _add_columns(conn, "model_routes", [sa.Column("applies_to", sa.JSON(), nullable=True)])
 
 
+def apply_0020(conn: Connection) -> None:
+    """Revision 0020: a health check path set by hand (`health_check_path_custom`) is probed for every provider. NULL
+    for every existing server, which keeps probing exactly what it probed before (Ollama and Gemini their fixed URL)."""
+    _add_columns(conn, "backend_servers", [sa.Column("health_check_path_custom", sa.Boolean(), nullable=True)])
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -223,3 +229,4 @@ def sync_schema(conn: Connection) -> None:
     apply_0017(conn)
     apply_0018(conn)
     apply_0019(conn)
+    apply_0020(conn)
