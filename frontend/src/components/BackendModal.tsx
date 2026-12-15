@@ -1,7 +1,8 @@
-import { AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Eye, EyeOff, Lightbulb, Loader2, Lock, Radar, Unlock, XCircle } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, Eye, EyeOff, Lightbulb, Loader2, Lock, Radar, Unlock, XCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AvatarUpload } from "@/components/Avatar";
-import { BackendModels, cleanModelRows, customModelProblems, type Discovery } from "@/components/BackendModels";
+import { BackendModels, cleanModelRows, customModelProblems, MAX_MODEL_NAME, type Discovery } from "@/components/BackendModels";
+import type { FormProblem } from "@/components/FormHints";
 import { CUSTOM_PROVIDER, PROVIDER_META, ProviderIcon } from "@/components/ProviderIcon";
 import { ProviderPicker } from "@/components/ProviderPicker";
 import { Button } from "@/components/ui/button";
@@ -114,19 +115,20 @@ export function healthPathLocked(provider: ProviderType, overridden: boolean): b
 }
 
 /**
- * Problems in the Wake-on-LAN "Advanced" fields. The toggle alone is a complete setup: magic packets go to
- * 255.255.255.255:9 and a blank MAC is detected by the server from its ARP table when the backend is saved.
+ * Problems in the Wake-on-LAN "Advanced" fields, each with the id of its field. The toggle alone is a complete setup:
+ * magic packets go to 255.255.255.255:9 and a blank MAC is detected by the server from its ARP table when the backend
+ * is saved.
  */
-export function advancedWolProblems(form: FormState): string[] {
-  const errors: string[] = [];
-  if (form.mac_address.trim() && !/^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$|^[0-9A-Fa-f]{12}$/.test(form.mac_address.trim())) errors.push("MAC address must look like AA:BB:CC:DD:EE:FF.");
+export function advancedWolProblems(form: FormState): FormProblem[] {
+  const problems: FormProblem[] = [];
+  if (form.mac_address.trim() && !/^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$|^[0-9A-Fa-f]{12}$/.test(form.mac_address.trim())) problems.push({ field: "b-mac", message: "MAC address must look like AA:BB:CC:DD:EE:FF." });
   const port = Number(form.wol_port);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) errors.push("WoL port must be between 1 and 65535.");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) problems.push({ field: "b-port", message: "WoL port must be between 1 and 65535." });
   const timeout = Number(form.wol_timeout_seconds);
-  if (!Number.isInteger(timeout) || timeout < 1) errors.push("WoL timeout must be a positive number of seconds.");
+  if (!Number.isInteger(timeout) || timeout < 1) problems.push({ field: "b-timeout", message: "WoL timeout must be a positive number of seconds." });
   const interval = Number(form.wol_check_interval_seconds);
-  if (form.wol_enabled && (!Number.isInteger(interval) || interval < 5)) errors.push("Sleep-safe check interval must be at least 5 seconds.");
-  return errors;
+  if (form.wol_enabled && (!Number.isInteger(interval) || interval < 5)) problems.push({ field: "b-interval", message: "Sleep-safe check interval must be at least 5 seconds." });
+  return problems;
 }
 
 /** The Advanced panel holds something other than the out-of-the-box defaults. */
@@ -140,30 +142,42 @@ export function concurrencyLimit(text: string): number | null {
   return text.trim() && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-/** The two steps of the backend dialog: a new server walks through them with Next / Back, an existing one has tabs. */
-export const BACKEND_STEPS = ["Connection", "Capabilities & models"] as const;
-export type BackendStep = 0 | 1;
+/** The two tabs of the backend dialog, both always reachable, whether a server is added or edited. */
+export const BACKEND_TABS = ["Connection", "Capabilities & models"] as const;
+export type BackendTab = 0 | 1;
 
-/** Problems of step 1 "Connection": name, address, concurrency limit and the Wake-on-LAN fields. */
-export function connectionProblems(form: FormState): string[] {
-  const errors: string[] = [];
-  if (!form.name.trim()) errors.push("Name is required.");
-  if (!/^https?:\/\//.test(form.base_url.trim())) errors.push("Base URL must start with http:// or https://.");
+/** Problems of the "Connection" tab (name, address, concurrency limit, Wake-on-LAN), each with the id of its field. */
+export function connectionProblems(form: FormState): FormProblem[] {
+  const problems: FormProblem[] = [];
+  if (!form.name.trim()) problems.push({ field: "b-name", message: "Name is required." });
+  if (!/^https?:\/\//.test(form.base_url.trim())) problems.push({ field: "b-url", message: "Base URL must start with http:// or https://." });
   const limit = form.max_concurrent.trim();
-  if (limit && (!/^\d+$/.test(limit) || Number(limit) > 10000)) errors.push("Max Concurrent Requests must be a whole number from 0 to 10000 (empty or 0 = unlimited).");
-  return [...errors, ...advancedWolProblems(form)];
+  if (limit && (!/^\d+$/.test(limit) || Number(limit) > 10000)) problems.push({ field: "b-concurrency", message: "Max Concurrent Requests must be a whole number from 0 to 10000 (empty or 0 = unlimited)." });
+  return [...problems, ...advancedWolProblems(form)];
 }
 
-/** Problems of step 2 "Capabilities & models". `kept`: what the server being edited is sent now (it may keep that
- * even where the capability matrix no longer offers it). */
-export function capabilityStepProblems(form: FormState, matrix: ProviderMatrix | null = null, kept: readonly Capability[] = []): string[] {
-  const errors = [...capabilityProblems(form.provider_type, form.capabilities, matrix, PROVIDER_META[form.provider_type].label, kept)];
-  return [...errors, ...customModelProblems(form.manual_models)];
+/** Problems of the "Capabilities & models" tab, each with the id of the field to fix. `kept`: what the server being
+ * edited is sent now (it may keep that even where the capability matrix no longer offers it). */
+export function capabilityTabProblems(form: FormState, matrix: ProviderMatrix | null = null, kept: readonly Capability[] = []): FormProblem[] {
+  // a capability problem points at the first capability that can be ticked, a custom model one at its first long row
+  const allowed = providerCapabilities(form.provider_type, matrix);
+  const capabilityField = `b-cap-${CAPABILITIES.find((c) => allowed.includes(c) || kept.includes(c)) ?? CAPABILITIES[0]}`;
+  const longRow = form.manual_models.findIndex((row) => row.trim().length > MAX_MODEL_NAME);
+  const modelsField = longRow >= 0 ? `b-model-${longRow}` : "b-custom-models-toggle";
+  return [
+    ...capabilityProblems(form.provider_type, form.capabilities, matrix, PROVIDER_META[form.provider_type].label, kept).map((message) => ({ field: capabilityField, message })),
+    ...customModelProblems(form.manual_models).map((message) => ({ field: modelsField, message })),
+  ];
 }
 
-/** Every problem of the form, step 1 first. */
+/** Every problem of the form, tab by tab (in `BACKEND_TABS` order). */
+export function tabProblems(form: FormState, matrix: ProviderMatrix | null = null, kept: readonly Capability[] = []): FormProblem[][] {
+  return [connectionProblems(form), capabilityTabProblems(form, matrix, kept)];
+}
+
+/** Every problem of the form, "Connection" first. */
 export function validateBackend(form: FormState, matrix: ProviderMatrix | null = null, kept: readonly Capability[] = []): string[] {
-  return [...connectionProblems(form), ...capabilityStepProblems(form, matrix, kept)];
+  return tabProblems(form, matrix, kept).flat().map((p) => p.message);
 }
 
 /** Path segments RMT's adapters add themselves (OpenAI's /v1/..., Gemini's /v1beta, Ollama's /api/..., Piper's
@@ -213,9 +227,13 @@ export function BackendModal({
   const [advanced, setAdvanced] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [capsTouched, setCapsTouched] = useState(false);
-  const [step, setStep] = useState<BackendStep>(0);
+  const [tab, setTab] = useState<BackendTab>(0);
+  /** A save was tried: from then on the problems and the tabs' markers follow every change. */
+  const [triedSaving, setTriedSaving] = useState(false);
+  /** The field a failed save points at (focused once its tab shows); null = the tab's first field. */
+  const [focusField, setFocusField] = useState<{ id: string } | null>(null);
   const matrix = useProviderMatrix();
-  const stepPanel = useRef<HTMLDivElement>(null);
+  const tabPanel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -234,21 +252,23 @@ export function BackendModal({
       setClearToken(false);
       setShowKey(false);
       setCapsTouched(false);
-      setStep(0);
+      setTab(0);
+      setTriedSaving(false);
+      setFocusField(null);
       setDiscovery(null);
     }
     // the matrix is read when the form opens; a late one is folded in below
   }, [open, backend]);
 
-  // Each step starts at its first field (Name; the first capability that can be ticked).
+  // Each tab starts at its first field (Name; the first capability that can be ticked), a failed save at the field to fix.
   useEffect(() => {
     if (!open) return;
     const timer = window.setTimeout(() => {
-      const first = stepPanel.current?.querySelector<HTMLElement>(step === 0 ? "#b-name" : "input:not([disabled]), button:not([disabled])");
-      first?.focus();
+      const target = focusField ? document.getElementById(focusField.id) : tabPanel.current?.querySelector<HTMLElement>(tab === 0 ? "#b-name" : "input:not([disabled]), button:not([disabled])");
+      target?.focus();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [open, step]);
+  }, [open, tab, focusField]);
 
   // The capability matrix arrived after the form opened: a new server's untouched ticks follow its provider's default.
   useEffect(() => {
@@ -260,6 +280,8 @@ export function BackendModal({
   // What the edited server is sent now: it may keep that while its provider stays, even what the matrix no longer offers.
   const kept = useMemo(() => (backend && form.provider_type === backend.provider_type ? capabilitiesOf(backend, matrix) : []), [backend, form.provider_type, matrix]);
   const allowed = providerCapabilities(form.provider_type, matrix);
+  const problems = triedSaving ? tabProblems(form, matrix, kept) : [[], []];
+  const messages = [...problems.flat().map((p) => p.message), ...errors];
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
 
   // The provider drives what presets used to: its address placeholder, its health path and its default capabilities.
@@ -308,7 +330,7 @@ export function BackendModal({
       setTesting(false);
     }
   };
-  // ---- step 2's Models: asked for with step 1's settings through the Test Connection probe (nothing is saved).
+  // ---- the Models section: asked for with the Connection tab's settings through the Test Connection probe (nothing is saved).
   // A stored API key goes along only while the address and provider are the saved ones (the server checks it too).
   const moved = Boolean(backend) && (form.base_url.trim().replace(/\/+$/, "") !== backend!.base_url || form.provider_type !== backend!.provider_type);
   const reuseKey = Boolean(backend) && !moved && !clearKey;
@@ -345,29 +367,23 @@ export function BackendModal({
     setForm((f) => ({ ...f, health_check_path: PROVIDER_META[f.provider_type].healthPath }));
   };
 
-  /** Next: only step 1's own problems keep the admin on it. */
-  const next = () => {
-    const problems = connectionProblems(form);
-    setErrors(problems);
-    if (advancedWolProblems(form).length) setAdvanced(true); // never hide the field that needs fixing
-    if (!problems.length) setStep(1);
-  };
-  const goTo = (target: BackendStep) => {
-    setErrors([]);
-    setStep(target);
+  const showTab = (target: BackendTab) => {
+    setFocusField(null);
+    setTab(target);
   };
 
   const submit = async () => {
-    // Every step is checked; the first one with a problem is shown with its list.
-    const first = connectionProblems(form);
-    const second = capabilityStepProblems(form, matrix, kept);
+    // Both tabs are checked: the first one with a problem is shown, at the field to fix.
+    const found = tabProblems(form, matrix, kept);
+    setTriedSaving(true);
+    setErrors([]);
     if (advancedWolProblems(form).length) setAdvanced(true); // never hide the field that needs fixing
-    if (first.length || second.length) {
-      setStep(first.length ? 0 : 1);
-      setErrors(first.length ? first : second);
+    const first = found.findIndex((p) => p.length > 0);
+    if (first >= 0) {
+      setTab(first as BackendTab);
+      setFocusField({ id: found[first][0].field });
       return;
     }
-    setErrors([]);
     setSaving(true);
     try {
       const base: BackendInput = {
@@ -417,25 +433,24 @@ export function BackendModal({
           <DialogTitle>{backend ? `Edit ${backend.name}` : "Add backend server"}</DialogTitle>
           <DialogDescription>Inference servers and cloud providers RMT can route to. Credentials are encrypted at rest.</DialogDescription>
         </DialogHeader>
-        <StepNav step={step} editing={Boolean(backend)} onSelect={goTo} />
+        <BackendTabs tab={tab} invalid={problems.map((p) => p.length > 0)} onSelect={showTab} />
         <form
           className="grid gap-5"
           onSubmit={(e) => {
+            // the primary button, or Enter in a field: both tabs are checked before anything is saved
             e.preventDefault();
-            // Enter on step 1 of a new server goes on to step 2; everywhere else it saves.
-            if (!backend && step === 0) next();
-            else void submit();
+            void submit();
           }}
         >
           <div
-            ref={stepPanel}
-            id={`backend-step-${step}`}
-            role={backend ? "tabpanel" : "group"}
-            aria-labelledby={`backend-step-tab-${step}`}
+            ref={tabPanel}
+            id={`backend-tab-panel-${tab}`}
+            role="tabpanel"
+            aria-labelledby={`backend-tab-${tab}`}
             className="grid gap-5"
-            data-testid={`backend-step-${step === 0 ? "connection" : "capabilities"}`}
+            data-testid={`backend-tab-${tab === 0 ? "connection" : "capabilities"}`}
           >
-            {step === 0 ? (
+            {tab === 0 ? (
               <>
                 {backend && (
                   <div className="grid gap-1.5">
@@ -705,6 +720,7 @@ export function BackendModal({
                           data-testid={`capability-option-${capability}`}
                         >
                           <input
+                            id={`b-cap-${capability}`}
                             type="checkbox"
                             className="mt-0.5 accent-emerald-500"
                             checked={form.capabilities.includes(capability)}
@@ -749,37 +765,23 @@ export function BackendModal({
             )}
           </div>
 
-          {errors.length > 0 && (
+          {messages.length > 0 && (
             <ul className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-500" role="alert">
-              {errors.map((e) => (
+              {messages.map((e) => (
                 <li key={e}>{e}</li>
               ))}
             </ul>
           )}
 
-          <DialogFooter className="gap-2 sm:justify-between">
-            <div className="flex gap-2">
-              {!backend && step === 1 && (
-                <Button type="button" variant="outline" onClick={() => goTo(0)} disabled={saving}>
-                  <ChevronLeft className="h-4 w-4" /> Back
-                </Button>
-              )}
-            </div>
-            <div className="flex gap-2">
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
-                Cancel
-              </Button>
-              {!backend && step === 0 ? (
-                <Button type="button" onClick={next}>
-                  Next <ChevronRight className="h-4 w-4" />
-                </Button>
-              ) : (
-                <Button type="submit" disabled={saving}>
-                  {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {backend ? "Save changes" : "Add backend"}
-                </Button>
-              )}
-            </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+              Cancel
+            </Button>
+            {/* The form's only submit button, the same element on both tabs: no other click can turn into a save. */}
+            <Button type="submit" disabled={saving}>
+              {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+              {backend ? "Save changes" : "Add backend"}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -787,62 +789,38 @@ export function BackendModal({
   );
 }
 
-/**
- * The steps of the dialog. A new server: an indicator ("1 Connection · 2 Capabilities & models", the current one
- * marked) whose finished step can be clicked to go back; going on is Next. An existing server: tabs, both reachable.
- */
-function StepNav({ step, editing, onSelect }: { step: BackendStep; editing: boolean; onSelect: (step: BackendStep) => void }) {
-  if (editing)
-    return (
-      <div role="tablist" aria-label="Backend settings" className="flex gap-1 rounded-lg border border-border bg-muted/40 p-1" data-testid="backend-steps">
-        {BACKEND_STEPS.map((label, i) => (
-          <button
-            key={label}
-            id={`backend-step-tab-${i}`}
-            type="button"
-            role="tab"
-            aria-selected={step === i}
-            aria-controls={`backend-step-${i}`}
-            tabIndex={step === i ? 0 : -1}
-            onClick={() => onSelect(i as BackendStep)}
-            onKeyDown={(e) => {
-              if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-              e.preventDefault();
-              const other = (step === 0 ? 1 : 0) as BackendStep;
-              onSelect(other);
-              document.getElementById(`backend-step-tab-${other}`)?.focus();
-            }}
-            className={cn("flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors", step === i ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-    );
+/** The tabs of the dialog, both always reachable; after a failed save, a tab with something to fix is marked. */
+function BackendTabs({ tab, invalid, onSelect }: { tab: BackendTab; invalid: boolean[]; onSelect: (tab: BackendTab) => void }) {
   return (
-    <ol aria-label="Steps" className="flex flex-wrap items-center gap-2 text-sm" data-testid="backend-steps">
-      {BACKEND_STEPS.map((label, i) => {
-        const done = i < step;
-        const current = i === step;
-        return (
-          <li key={label} className="flex items-center gap-2">
-            {i > 0 && <span className="h-px w-6 bg-border" aria-hidden />}
-            <button
-              id={`backend-step-tab-${i}`}
-              type="button"
-              aria-current={current ? "step" : undefined}
-              disabled={!done}
-              onClick={() => onSelect(i as BackendStep)}
-              className={cn("flex items-center gap-2 rounded-md px-1.5 py-0.5", current ? "font-semibold text-foreground" : done ? "text-muted-foreground hover:text-foreground" : "text-muted-foreground disabled:cursor-default")}
-            >
-              <span className={cn("flex h-6 w-6 items-center justify-center rounded-full border text-xs", current ? "border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : done ? "border-emerald-500/60 text-emerald-600 dark:text-emerald-400" : "border-border")}>
-                {done ? <Check className="h-3.5 w-3.5" aria-hidden /> : i + 1}
-              </span>
-              {label}
-            </button>
-          </li>
-        );
-      })}
-    </ol>
+    <div role="tablist" aria-label="Backend settings" className="flex gap-1 rounded-lg border border-border bg-muted/40 p-1" data-testid="backend-tabs">
+      {BACKEND_TABS.map((label, i) => (
+        <button
+          key={label}
+          id={`backend-tab-${i}`}
+          type="button"
+          role="tab"
+          aria-selected={tab === i}
+          aria-controls={`backend-tab-panel-${i}`}
+          tabIndex={tab === i ? 0 : -1}
+          onClick={() => onSelect(i as BackendTab)}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+            e.preventDefault();
+            const other = (tab === 0 ? 1 : 0) as BackendTab;
+            onSelect(other);
+            document.getElementById(`backend-tab-${other}`)?.focus();
+          }}
+          className={cn("flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors", tab === i ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
+        >
+          {label}
+          {invalid[i] && (
+            <>
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-500" aria-hidden data-testid={`backend-tab-problem-${i}`} />
+              <span className="sr-only"> (needs fixing)</span>
+            </>
+          )}
+        </button>
+      ))}
+    </div>
   );
 }

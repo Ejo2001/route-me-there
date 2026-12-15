@@ -85,19 +85,20 @@ the database, environment variables, ports or established UI features
 - *Add backend server* has no "Preset" picker any more: the provider you pick fills in what the presets did (its
   usual address as a placeholder, its health path and the capabilities it serves, plus a short hint for media
   servers). The lock on the health check path now reads "Provider default".
-- The backend form is a two-step dialog: *Connection* (name, provider, address, Test Connection, health path, API
-  key, concurrency limit, Wake-on-LAN) and *Capabilities & models*. Adding a server walks through both with Back /
-  Next (Next only waits for step 1's own problems, Enter goes on); editing one shows both as tabs, with Save on
-  each. A Base URL that names a path RMT adds itself (`/v1`, `/api`, `/synthesize`, `/inference`, ...) gets a
-  warning; it is still saved as typed.
-- Step 2 of the backend dialog lists the models the server reports (read-only, with a kind tag: model, voice,
-  classifier, ...), asked for when the step opens with step 1's settings, through the same probe as Test Connection,
-  so it works for a server that is not saved yet and saves nothing. *Refresh* asks again; loading, "Server not
-  reachable: save anyway", "no models" and "listing failed" each have their own message. A stored API key is used to
-  ask only while the address and provider are the saved ones. Names listed by hand moved from the comma-separated
-  "Manual models / voices" field to a folded *Custom models* list (one name per row, *Add model*, a remove button per
-  row); they are still the server's `manual_models`. `POST /api/admin/backends/test-config` answers with an
-  additional `discovery_error` (why listing the models failed while the server answered).
+- The backend form has two tabs, for adding a server and for editing one: *Connection* (name, provider, address,
+  Test Connection, health path, API key, concurrency limit, Wake-on-LAN) and *Capabilities & models*. Both are always
+  reachable, and only *Add backend* / *Save changes* (or Enter in a field) saves: both tabs are checked first, and a
+  problem opens its tab at the field to fix and marks every tab that has one. A new server can be added from the
+  first tab alone; it gets its provider's usual capabilities. A Base URL that names a path RMT adds itself (`/v1`,
+  `/api`, `/synthesize`, `/inference`, ...) gets a warning; it is still saved as typed.
+- The *Capabilities & models* tab lists the models the server reports (read-only, with a kind tag: model, voice,
+  classifier, ...), asked for when the tab opens with the *Connection* tab's settings, through the same probe as Test
+  Connection, so it works for a server that is not saved yet and saves nothing. *Refresh* asks again; loading,
+  "Server not reachable: save anyway", "no models" and "listing failed" each have their own message. A stored API key
+  is used to ask only while the address and provider are the saved ones. Names listed by hand moved from the
+  comma-separated "Manual models / voices" field to a folded *Custom models* list (one name per row, *Add model*, a
+  remove button per row); they are still the server's `manual_models`. `POST /api/admin/backends/test-config` answers
+  with an additional `discovery_error` (why listing the models failed while the server answered).
 - The health check path's lock: clicking it opens the field for a path of your own, *Reset to provider default*
   restores the provider's path and locks it again. A path saved that way is now probed for every provider, Ollama
   and Gemini included (they were always checked at `/api/tags` and `/v1beta/models`, whatever was stored). Migration

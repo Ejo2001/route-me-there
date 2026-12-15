@@ -1,24 +1,17 @@
 import { fireEvent, screen } from "@testing-library/react";
 
-/**
- * Show step 2 "Capabilities & models" of the backend dialog: its tab for an existing server, Next for a new one
- * (step 1 needs a name and an address before it lets you on, so blank ones are filled in).
- */
+/** Show the "Capabilities & models" tab of the backend dialog (a marker for problems may follow the name). */
 export function showCapabilities(): void {
-  const tab = screen.queryByRole("tab", { name: "Capabilities & models" });
-  if (tab) {
-    fireEvent.click(tab);
-    return;
-  }
-  const name = screen.getByLabelText("Name") as HTMLInputElement;
-  if (!name.value) fireEvent.change(name, { target: { value: "server" } });
-  const url = screen.getByLabelText("Base URL") as HTMLInputElement;
-  if (!url.value) fireEvent.change(url, { target: { value: "http://server.lan:8080" } });
-  fireEvent.click(screen.getByRole("button", { name: /^Next/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /^Capabilities & models/ }));
 }
 
-/** Back to step 1 "Connection". */
+/** Back to the "Connection" tab. */
 export function showConnection(): void {
-  const tab = screen.queryByRole("tab", { name: "Connection" });
-  fireEvent.click(tab ?? screen.getByRole("button", { name: /Back/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /^Connection/ }));
+}
+
+/** Give a new server a name and an address it can be asked at (the Connection tab must be showing). */
+export function fillConnection(name = "server", url = "http://server.lan:8080"): void {
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: name } });
+  fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: url } });
 }

@@ -494,7 +494,7 @@ on the same rules, keys, quotas, queue and topology, the **media** and **classif
   faster-whisper-server, openedai-speech, Kokoro-FastAPI, LocalAI, OpenAI itself. **Piper** (piper1-gpl HTTP server),
   **Voicebox** and the **whisper.cpp** server have provider types of their own: picking one fills in its health path,
   shows its usual address and ticks what it serves. A Piper voice is a model: the requested model (or the rule) picks the voice, and a request's `voice`
-  is ignored. Step 2 of the backend dialog lists the models the server reports (before you save it); for servers
+  is ignored. The backend dialog's *Capabilities & models* tab lists the models the server reports (before you save it); for servers
   without a model list (whisper.cpp) add the names under *Custom models*.
 - **One name, a rule per request type.** In the visual builder, wire an Incoming Model Request into a second block and
   it becomes a second *card* of that name: e.g. "assistant" → Ollama handles chat, → Piper handles text to speech,

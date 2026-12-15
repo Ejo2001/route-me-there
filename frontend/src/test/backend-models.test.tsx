@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendModal } from "@/components/BackendModal";
 import { cleanModelRows, customModelProblems, duplicateRows } from "@/components/BackendModels";
 import type { Backend, BackendTestConfigResult } from "@/lib/api";
-import { showCapabilities, showConnection } from "@/test/backend-modal-helpers";
+import { fillConnection, showCapabilities, showConnection } from "@/test/backend-modal-helpers";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const online = (models: string[], extra: Partial<BackendTestConfigResult> = {}): BackendTestConfigResult => ({ ok: true, status: "ONLINE", latency_ms: 4, detail: "Connected", discovered_models: models, ...extra });
@@ -34,14 +34,15 @@ const listed = () => within(screen.getByRole("list", { name: "Discovered models"
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("step 2: the models the server reports", () => {
-  it("asks an unsaved server with step 1's settings when the step opens, and labels what each name is", async () => {
+describe("the Capabilities & models tab: the models the server reports", () => {
+  it("asks an unsaved server with the Connection tab's settings when the tab opens, and labels what each name is", async () => {
     let answer!: (r: Response) => void;
     const { calls } = stub(() => new Promise<Response>((resolve) => (answer = resolve)));
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Provider" }), { key: "p" });
     fireEvent.click(screen.getByRole("option", { name: "Piper (text to speech)" }));
     fireEvent.change(screen.getByLabelText(/^API key/), { target: { value: "sk-typed" } });
+    fillConnection();
     showCapabilities();
     expect(state()).toHaveTextContent("Asking the server for its models…"); // loading
     expect(calls).toEqual([{ provider: "piper", base_url: "http://server.lan:8080", health_check_path: "/health", health_check_path_custom: false, api_key: "sk-typed", backend_id: null }]);
@@ -50,9 +51,11 @@ describe("step 2: the models the server reports", () => {
     expect(screen.getAllByTestId("model-kind").map((t) => t.textContent)).toEqual(["voice", "voice"]);
   });
 
-  it("asks once per set of settings: Refresh asks again, a changed address on step 1 too", async () => {
+  it("asks once per set of settings: Refresh asks again, a changed address on the Connection tab too", async () => {
     const { calls } = stub(() => json(online(["m1"])));
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
+    expect(calls).toHaveLength(0); // nothing is asked until the tab opens
+    fillConnection();
     showCapabilities();
     await waitFor(() => expect(listed()).toEqual(["m1model"]));
     showConnection();
@@ -81,6 +84,7 @@ describe("step 2: the models the server reports", () => {
   it("says why listing failed while the server answers, and when it lists nothing", async () => {
     stub(() => json(online([], { discovery_error: "HTTP 500 from /v1/models" })));
     const { unmount } = render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
+    fillConnection();
     showCapabilities();
     await waitFor(() => expect(state()).toHaveTextContent("listing its models failed: HTTP 500 from /v1/models"));
     unmount();
@@ -89,22 +93,23 @@ describe("step 2: the models the server reports", () => {
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Provider" }), { key: "w" });
     fireEvent.click(screen.getByRole("option", { name: "whisper.cpp (speech to text)" }));
+    fillConnection();
     showCapabilities();
     await waitFor(() => expect(state()).toHaveTextContent("whisper.cpp does not list its models: add the names clients ask for under Custom models below."));
     expect(screen.getByTestId("custom-models")).toBeInTheDocument(); // open by itself for whisper.cpp
   });
 
-  it("does not ask while step 1 has no usable address", () => {
+  it("does not ask while the Connection tab has no usable address", () => {
     const { calls } = stub(() => json(online([])));
     render(<BackendModal open onOpenChange={() => {}} backend={{ ...saved, base_url: "piper.lan" }} onSaved={() => {}} />);
     showCapabilities();
-    expect(state()).toHaveTextContent("Enter a valid Base URL in step 1");
+    expect(state()).toHaveTextContent("Enter a valid Base URL on the Connection tab");
     expect(screen.getByRole("button", { name: "Refresh models" })).toBeDisabled();
     expect(calls).toHaveLength(0);
   });
 });
 
-describe("step 2: a stored API key is used to ask only for its own address and provider", () => {
+describe("the Models section: a stored API key is used to ask only for its own address and provider", () => {
   it("reuses it while both are unchanged, never once either changed, and sends a newly typed key", async () => {
     const { calls } = stub(() => json(online(["v"])));
     render(<BackendModal open onOpenChange={() => {}} backend={saved} onSaved={() => {}} />);
@@ -136,7 +141,7 @@ describe("step 2: a stored API key is used to ask only for its own address and p
   });
 });
 
-describe("step 2: custom models", () => {
+describe("the Capabilities & models tab: custom models", () => {
   it("cleans, checks and flags the rows", () => {
     expect(cleanModelRows([" a ", "", "b", "a", "  "])).toEqual(["a", "b"]);
     expect(duplicateRows(["a", "b", " a"])).toEqual(new Set(["a"]));
@@ -172,12 +177,14 @@ describe("step 2: custom models", () => {
     expect(JSON.parse(String(savesMock.mock.calls[0][1]?.body))).toMatchObject({ manual_models: ["tts-1"] });
   });
 
-  it("refuses a name longer than the API allows", () => {
+  it("refuses a name longer than the API allows, at that row", async () => {
     stub(() => json(online([])));
     render(<BackendModal open onOpenChange={() => {}} backend={{ ...saved, manual_models: ["x".repeat(300)] }} onSaved={() => {}} />);
     showCapabilities();
     expect(screen.getByTestId("custom-models")).toBeInTheDocument(); // open: it has names
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Custom model names may be at most 255 characters.");
+    expect(screen.getByTestId("backend-tab-problem-1")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("Custom model 1")).toHaveFocus());
   });
 });

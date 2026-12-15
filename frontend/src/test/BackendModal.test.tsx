@@ -94,8 +94,8 @@ describe("Wake-on-LAN: one toggle, details under Advanced", () => {
 
   it("keeps the custom fields collapsed until Advanced is clicked and saves the defaults", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ...JSON.parse(String(init?.body)), id: 1 }), { status: 201, headers: { "Content-Type": "application/json" } }));
-    // step 2 asks the server for its models (test-config); only the save is checked here
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => (String(input).endsWith("/test-config") ? new Response(JSON.stringify({ ok: false, status: "OFFLINE", latency_ms: null, detail: "offline", discovered_models: [] }), { status: 200, headers: { "Content-Type": "application/json" } }) : fetchMock(input, init))));
+    // saved straight from the Connection tab: the save is the only request (no model discovery)
+    vi.stubGlobal("fetch", fetchMock);
     const onSaved = vi.fn();
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={onSaved} />);
     expect(screen.queryByRole("button", { name: "Advanced" })).toBeNull(); // nothing to tune while WoL is off
@@ -112,9 +112,9 @@ describe("Wake-on-LAN: one toggle, details under Advanced", () => {
     for (const label of ["MAC address", "Broadcast IP", "UDP port", "Webhook / relay URL (Kubernetes-friendly, optional)", "Wake timeout (s)", "Sleep-safe check (s)"]) expect(screen.getByLabelText(label)).toBeInTheDocument();
     fireEvent.click(advanced);
     expect(screen.queryByLabelText("MAC address")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^Next/ }));
     fireEvent.click(screen.getByRole("button", { name: "Add backend" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ wol_enabled: true, mac_address: null, broadcast_ip: "255.255.255.255", wol_port: 9 });
   });
 

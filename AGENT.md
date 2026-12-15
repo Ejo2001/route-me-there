@@ -323,11 +323,14 @@ when models are hidden. **UI:** `lib/media.ts` (capabilities, `capabilitiesForSa
 provider default, `endpointIcon`), `BackendModal` (the provider fills in the address placeholder, the health path
 (locked to the provider default; the lock button unlocks it and sets `health_check_path_custom`, migration 0020, which
 `health_worker.health_url` honours for every provider incl. Ollama / Gemini; *Reset to provider default* clears it),
-its default capabilities and a hint (`PROVIDER_META.hint`). Two steps (`BACKEND_STEPS`: *Connection*,
-*Capabilities & models*; Next / Back for a new server, tabs for an existing one; `connectionProblems` /
-`capabilityStepProblems`; `baseUrlPathWarning`). The provider picker is `ProviderPicker` (no Radix Select: a
+its default capabilities and a hint (`PROVIDER_META.hint`). Two tabs, adding and editing alike (`BACKEND_TABS`:
+*Connection*, *Capabilities & models*, only the shown one mounted), one submit button (*Add backend* / *Save changes*;
+the guard `test/form-buttons.test.ts` fails on any button that flips its type in place or lacks one in a form);
+saving checks both (`tabProblems`: `connectionProblems` / `capabilityTabProblems` as `FormProblem`s whose `field` is
+the input's id), opens the first tab with a problem at that field and marks every such tab, live from then on;
+`baseUrlPathWarning`). The provider picker is `ProviderPicker` (no Radix Select: a
 select-only combobox opening a filter combobox over a grouped listbox, `PROVIDER_GROUPS`, collapsible groups, capability
-icons as option descriptions). Step 2: Capabilities fieldset, then `BackendModels` (discovered models through
+icons as option descriptions). *Capabilities & models*: Capabilities fieldset, then `BackendModels` (discovered models through
 test-config with the form's settings, cached per settings; `discovery_error`; a stored key only for the saved address
 and provider) and its *Custom models* rows (`manual_models`)), Backends cards (`capabilityBadges`: none for plain LLM servers), `InFlightStream.endpoint` → icon
 on the topology's legs and backend lines (gated by `showModels`), request log badge. Tests: `test_capabilities.py`,

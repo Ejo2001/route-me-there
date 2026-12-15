@@ -33,7 +33,7 @@ const llm: Backend = {
 };
 const whisper: Backend = { ...llm, id: 8, name: "whisper", provider_type: "whispercpp", base_url: "http://whisper:8080", health_check_path: "/health", discovered_models: [], capabilities: ["stt"], manual_models: ["whisper-1"] };
 
-/** Saves answer with what was sent; the Models section's discovery (step 2) answers with no models. Returns the save mock. */
+/** Saves answer with what was sent; the Models section's discovery (Capabilities & models tab) answers with no models. Returns the save mock. */
 function saving(): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ...llm, ...JSON.parse(String(init?.body)) }), { status: 200, headers: { "Content-Type": "application/json" } }));
   const discovery = () => new Response(JSON.stringify({ ok: true, status: "ONLINE", latency_ms: 3, detail: "Connected", discovered_models: [] }), { status: 200, headers: { "Content-Type": "application/json" } });

@@ -52,8 +52,8 @@ export interface Discovery {
 }
 
 /**
- * The Models section of step 2: what the server reports (read-only, asked for with the connection settings of
- * step 1 through the Test Connection probe, so nothing is saved), and the "Custom models" listed by hand.
+ * The Models section of the "Capabilities & models" tab: what the server reports (read-only, asked for with the
+ * Connection tab's settings through the Test Connection probe, so nothing is saved), and the "Custom models" listed by hand.
  */
 export function BackendModels({
   provider,
@@ -68,7 +68,7 @@ export function BackendModels({
 }: {
   provider: ProviderType;
   capabilities: Capability[];
-  /** Step 1 holds a usable Base URL: the server can be asked. */
+  /** The Connection tab holds a usable Base URL: the server can be asked. */
   validUrl: boolean;
   discovery: Discovery | null;
   /** Ask the server (again with `force`). */
@@ -80,7 +80,7 @@ export function BackendModels({
   rows: string[];
   onRowsChange: (rows: string[]) => void;
 }) {
-  // Asked when the step opens (a cached answer for the same settings is reused).
+  // Asked when the tab opens (a cached answer for the same settings is reused).
   useEffect(() => {
     if (validUrl) onDiscover(false);
   }, [validUrl, onDiscover]);
@@ -107,7 +107,7 @@ export function BackendModels({
       </div>
       <div aria-live="polite" data-testid="models-state">
         {!validUrl ? (
-          <p className="text-xs text-muted-foreground">Enter a valid Base URL in step 1 (Connection) to list the models this server reports.</p>
+          <p className="text-xs text-muted-foreground">Enter a valid Base URL on the Connection tab to list the models this server reports.</p>
         ) : loading || !discovery ? (
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin" /> Asking the server for its models…
@@ -176,7 +176,7 @@ function CustomModels({ rows, onChange, startOpen, kind }: { rows: string[]; onC
 
   return (
     <div className="grid gap-2 border-t border-border pt-3">
-      <button type="button" className="flex items-center justify-between gap-2 text-left text-sm font-medium" aria-expanded={open} aria-controls="b-custom-models" onClick={() => setOpen((o) => !o)}>
+      <button id="b-custom-models-toggle" type="button" className="flex items-center justify-between gap-2 text-left text-sm font-medium" aria-expanded={open} aria-controls="b-custom-models" onClick={() => setOpen((o) => !o)}>
         <span>
           Custom models <span className="font-mono text-xs text-muted-foreground">({count})</span>
         </span>
@@ -190,6 +190,7 @@ function CustomModels({ rows, onChange, startOpen, kind }: { rows: string[]; onC
               {rows.map((row, i) => (
                 <li key={i} className="flex items-center gap-1.5">
                   <Input
+                    id={`b-model-${i}`}
                     value={row}
                     aria-label={`Custom model ${i + 1}`}
                     placeholder="e.g. whisper-1"
