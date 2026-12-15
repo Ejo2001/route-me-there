@@ -18,7 +18,8 @@ backend/  FastAPI (async) + SQLAlchemy 2.0 async + httpx         frontend/  Reac
    app/services/ports.py InferenceApp: /v1-only ASGI wrapper        src/lib/api.ts        typed client + endpointUrls()
    app/services/alias.py /api/<slug>/v1 alias + admin-port guard    src/lib/events.ts     pure realtime reducer (in-flight streams)
    app/api/v1_proxy.py  authorize_request: keys, quotas, ACLs       src/lib/flow.ts       pure flow model + layout + compile
-   app/api/v1_media.py  /v1/audio/*, /v1/images/*, /v1/videos       src/lib/media.ts      capabilities, endpoint icons
+   app/api/v1_media.py  /v1/audio/*, /v1/images/*, /v1/videos       src/lib/media.ts      capabilities, scopes, endpoint icons
+   app/db/provider_matrix.py  capability matrix per provider        src/lib/providers.ts  the matrix, read from the API
    app/services/router_engine.py  routing / fallback / race         src/components/FlowCanvas.tsx   visual builder
    app/services/proxy_stream.py   httpx transport (passthrough)     src/components/TopologyGraph.tsx live topology
    app/services/translators.py    Anthropic / Gemini / Ollama       src/components/EndpointBanner.tsx URLs + Quick Connect
@@ -130,7 +131,15 @@ event of that `request_id`), `delta` (answer text), `reasoning` (`reasoning_cont
 reasoning models) and a final `result`. No `max_tokens` is sent unless the caller sets one: a small cap ended
 reasoning models before they wrote any answer. The block shows reasoning (and inline `<think>` blocks,
 `splitThinking`) in a collapsible "Reasoning / Thought" section above the "Answer". An optional `route` body (a `RouteCreate`) makes
-the request follow that unsaved rule instead of the stored ones.
+the request follow that unsaved rule instead of the stored ones. **Modes** (`RouteTestRequest.mode`, `TEST_MODES`):
+`chat` | `classify` (`result.classification`) | `tts` (`result.audio`, base64) | `image` (`result.image`, base64 only,
+type by magic bytes, a URL answer is `url_withheld` and never fetched); speech to text is the multipart
+`POST /api/admin/routes/test/transcribe` (`spool_upload` under `MAX_UPLOAD_MB`, `MultipartUpload.drop("route")`
+before routing, `result.transcript`). All share `_run_test` / `_check_test_access`; non-chat modes set
+`ProxyRequest.store_content = False` (never in the request log). UI: `FlowCanvas` `TestInputs` (Request Type select,
+`TEST_KINDS`, `testKindFor(scope)` hint), `MediaResult` (`ClassificationBars`, `<audio>` from an object URL, `<img>`
+only from a data URL of PNG / JPEG / GIF / WebP), `api.routes.test` / `testTranscribe`; the test block stores mode,
+voice, b64 and language, never the file.
 
 ### Versioning
 `backend/pyproject.toml` is the only place the version is written; `scripts/bump_version.py <semver>` changes it and
@@ -554,7 +563,20 @@ keeps dragged nodes in place and can never drop the gateway. The topology's came
 
 ### Visual builder
 `FlowCanvas` receives every flow and filters by the selected **workspace** tab (`ModelRoute.workspace`,
-`lib/flow.ts`: `workspaceOf`, `listWorkspaces`, `flowsInWorkspace`). Every save (canvas and `RuleBuilderModal`)
+`lib/flow.ts`: `workspaceOf`, `listWorkspaces`, `flowsInWorkspace`). **Applies to** (`ModelRoute.applies_to`, migration
+0019, JSON NULL = every endpoint; `ModelRoute.applies_to_capability`): `RouterEngine._load_route(model, allowed,
+capability)` skips a rule (exact or `*`) whose scope leaves the request's capability out; `_refuse_left_out` turns the
+final 404 into `400 capability_not_supported` naming the scope; a draft (`route_override`) out of scope is that 400.
+API: `RouteBase.applies_to` (canonical, every capability → NULL, `[]` → 422), kept when left out of an update
+(`_apply`), `RouteOut` drops the key while NULL (`model_serializer`), so `test_upgrade_no_regression` sees 1.2.0's
+JSON. UI: `Flow.appliesTo` (undefined = never set: `compileFlow` sends no `applies_to`, so 1.2.0 payloads stay
+byte-identical; null = cleared, sent as null), `lib/media` `APPLIES_TO` / `appliesToOf` / `scopeFit` /
+`scopeFitReason` / `modelTags`, `flow.scopeWarnings`, the trigger's `AppliesToSelect`, `ServerItem` (capability icons,
+greyed when the server serves none of the scope, never the server already picked), `ScopeWarning` on server blocks,
+group members and load balancer members, rule cards (`RuleScope`), `RuleBuilderModal`'s Applies to select, and the
+Advanced Settings drawer's `capabilities` prop (parameters / thinking disabled for targets without chat or
+completions, a `b64_json` suggestion for image targets). `describeFlow` reads "If a Text to speech request asks for …"
+for a scoped rule. Every save (canvas and `RuleBuilderModal`)
 sends `workspace` explicitly; the page-level "New Routing Rule" button and the form use the open tab
 (`onWorkspaceChange`), the form has its own Workspace select, and the Rule cards view has the same tab filter.
 **Palette blocks are independent**: Route to Server / Race Servers / Timeout Switch are dropped as a `standalone` flow

@@ -218,7 +218,11 @@ print(reply.choices[0].message.content)
 - 👥 **Multi-user RBAC & quotas.** Per-user and per-key model access, plus request and token limits.
 - 🔁 **Anthropic & Gemini without SDKs.** Small, auditable translators instead of vendor libraries.
 - 🎤 **Speech, images and video too.** Transcription, text to speech and image generation on the same rules, plus
-  native support for Piper, Voicebox and whisper.cpp.
+  native support for Piper, Voicebox, whisper.cpp and Gemini's speech and image models.
+- 🏷️ **Classifiers.** `POST /v1/classify` routes sequence classifiers (yes / no, safe / unsafe, sentiment) on vLLM,
+  Text Embeddings Inference and Infinity, with vLLM's request and answer shape.
+- 🧭 **Rules for each kind of request.** A rule can apply to chat, speech, images, classification ... only; the builder
+  shows what every server can serve, and its live test speaks, transcribes, draws and classifies too.
 - 📊 **Local hardware meters.** Live CPU and memory on the wall, plus `/metrics` and health probes for monitoring.
 - ☸️ **Docker & Kubernetes.** A zero-config Compose file and Kustomize bases for one replica or several.
 
@@ -448,7 +452,7 @@ Details: [Architecture §4.5](docs/ARCHITECTURE.md#45-client-identity-and-x-forw
 ### 🗺️ Endpoints and scope
 
 RMT routes the **text** endpoints (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`) and,
-on the same rules, keys, quotas, queue and topology, the **media** endpoints:
+on the same rules, keys, quotas, queue and topology, the **media** and **classification** endpoints:
 
 | Endpoint | What it does | Server capability |
 |---|---|---|
@@ -457,6 +461,29 @@ on the same rules, keys, quotas, queue and topology, the **media** endpoints:
 | `POST /v1/images/generations`, `/v1/images/edits` | image generation and editing | 🖼️ `image` |
 | `POST /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content` | video jobs (**experimental**) | 🎬 `video` |
 | `POST /v1/classify` | sequence classification (vLLM's shape, below) | 🏷️ `classify` |
+
+- **What each provider can serve.** RMT keeps one capability matrix, checked against each provider's current
+  documentation (the backend form reads it from `GET /api/admin/backends/providers`): ✅ ticked for a new server,
+  ➕ can be ticked, — not offered (the server does not serve it, or RMT cannot talk to it yet). A server added before
+  keeps what it had.
+
+<!-- capability-matrix:start -->
+| Provider | Chat | Completions | Embeddings | Classify | STT | TTS | Image | Video |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| llama.cpp | ✅ | ✅ | ✅ | — | — | ➕ | — | — |
+| vLLM | ✅ | ✅ | ✅ | ➕ | ➕ | — | — | — |
+| Ollama | ✅ | ✅ | ✅ | — | ➕ | ➕ | — | — |
+| Strata | ✅ | — | — | — | — | — | ➕ | — |
+| OpenAI | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — |
+| Anthropic Claude | ✅ | ✅ | — | — | — | — | — | — |
+| Google Gemini | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | — |
+| Piper | — | — | — | — | — | ✅ | — | — |
+| whisper.cpp | — | — | — | — | ✅ | — | — | — |
+| Voicebox | — | — | — | — | ✅ | ✅ | — | — |
+| Text Embeddings Inference | — | — | ✅ | ✅ | — | — | — | — |
+| Infinity | — | — | ✅ | ✅ | — | — | — | — |
+| Custom (OpenAI-compatible) | ✅ | ✅ | ✅ | ➕ | ➕ | ➕ | ➕ | ➕ |
+<!-- capability-matrix:end -->
 
 - **Servers only get what they serve.** Each server has *capabilities* (Backends → Edit). Existing servers keep chat,
   completions and embeddings, so an upgrade changes nothing: no media request ever reaches them. A rule whose servers

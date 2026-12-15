@@ -275,6 +275,15 @@ validated.
    sleeping Wake-on-LAN candidate is woken when none is online;
 4. nothing matches: `404 model_not_found` (`404 model_not_routed` when Smart Auto-Routing is switched off).
 
+**Applies to.** A rule may apply to some kinds of request only (`model_routes.applies_to`, migration 0019: capability
+names such as `["tts"]` or `["chat", "completions"]`; NULL = every endpoint, which every rule created before keeps).
+A rule that does not apply to the request's capability is not a match: steps 1 and 2 skip it, so the same name can
+be sent to a TTS server for speech and left to the `*` rule or Smart Auto-Routing for chat. When nothing else routes
+the request, the answer is `400 capability_not_supported` naming the rule's scope (instead of `404`). The API returns
+`applies_to` only while it is set, an update that leaves it out keeps it, and a list of every capability is stored as
+NULL. In the visual builder it is the trigger's "Applies to" selector; blocks then grey out servers in their pickers
+that serve none of it and warn about servers that would be skipped.
+
 | Routing mode | Visual block | Behaviour |
 |---|---|---|
 | `PRIMARY_FALLBACK` | Route to Server → If Offline / Fails | primary, then a fallback server or model; offline policies (error, wake and wait, route elsewhere); optional **timeout switch** (`timeout_seconds`) |
@@ -576,6 +585,20 @@ server's usage, else estimated from the input (~4 characters per token). The inp
 content: they are stored only while *Log chat prompts & responses* is on, exactly like chat prompts
 (`request_content` = the input, `response_content` = the labels). The topology marks a classification leg 🏷️.
 
+### 1.14 The live test for every kind of request
+
+The visual builder's Test Request block sends one real request through `RouterEngine.handle`, with the same rules,
+ACLs and events as a client's. `POST /api/admin/routes/test` takes a `mode`: `chat` (default, streamed as before),
+`classify`, `tts` or `image`, each built as the real `/v1` endpoint's request (`audio.speech` with a `voice`, `alloy`
+when none is given; `images.generations` with `n: 1` and, unless switched off, `response_format: "b64_json"`).
+Speech to text is `POST /api/admin/routes/test/transcribe`: a multipart upload (`file`, `model`, optional `language`
+and an unsaved draft as JSON in `route`), spooled under `MAX_UPLOAD_MB` like `/v1` uploads; the `route` field is
+dropped from the upload before it is sent upstream. Both answer the same SSE stream (`route` events, then a `result`):
+classification labels and probabilities, the audio as base64, the image as base64 (its type checked by its first
+bytes; an image the server hands out as a URL is never fetched or passed on) or the transcript. The permissions are the
+chat test's: the account's model ACL, and a draft needs *Manage Model Routes*. Only a chat test may leave content in
+the request log: every other mode sets `ProxyRequest.store_content = False`.
+
 ---
 
 ## 2. Concurrency & Queuing
@@ -873,7 +896,7 @@ revision 0008): dropping a column would break a rollback to an older RMT.
 | `users` | accounts, role (admin / user), feature permissions, allowed servers and models, quotas, avatar file name | passwords as Argon2 hashes |
 | `api_keys` | client keys: owner, ACL, limits (rpm, rpd, tokens per day / month, max uses), expiry, last and recent client IPs | only the SHA-256 of the key and an 8-character display prefix are stored |
 | `backend_servers` | upstream servers: provider type, base URL, encrypted upstream API key, health status and latency, discovered and hand-listed models, capabilities, Wake-on-LAN settings, `max_concurrent_requests`, avatar file name | upstream keys are Fernet-encrypted; NULL capabilities = the provider's default |
-| `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace, Advanced Settings of the primary and the fallback | `*` is the catch-all rule; custom header values encrypted |
+| `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace, Advanced Settings of the primary and the fallback, "Applies to" (`applies_to`, migration 0019) | `*` is the catch-all rule; custom header values encrypted; NULL `applies_to` = every endpoint |
 | `model_route_race_targets` | members of race, group and load-balancer rules, each with its own Advanced Settings | unique per (`route_id`, `backend_id`) |
 | `gateway_settings` | one row: API access mode, model emulation, chat-content logging, endpoint alias slug, Smart Auto-Routing, kiosk options, topology lane cap | mirrored in memory by `GatewayRuntime` |
 | `request_logs` | one row per request: endpoint, requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP | prompt and response text only when *Log chat prompts & responses* is on, for chat and completions only |

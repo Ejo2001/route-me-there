@@ -173,3 +173,36 @@ async def test_an_openai_server_without_stored_capabilities_still_gets_completio
     key = await make_api_key()
     resp = await client.post("/v1/completions", json={"model": "model-a", "prompt": "Once"}, headers=auth_header(key["raw_key"]))
     assert resp.status_code == 200 and fake.requests[-1]["path"] == "/v1/completions", resp.text
+
+
+# ------------------------------------------------------------------ the README's table
+README = Path(__file__).resolve().parents[2] / "README.md"
+README_START, README_END = "<!-- capability-matrix:start -->", "<!-- capability-matrix:end -->"
+README_LABELS = {
+    "llamacpp": "llama.cpp", "vllm": "vLLM", "ollama": "Ollama", "strata": "Strata", "openai": "OpenAI", "anthropic": "Anthropic Claude",
+    "gemini": "Google Gemini", "piper": "Piper", "whispercpp": "whisper.cpp", "voicebox": "Voicebox", "tei": "Text Embeddings Inference",
+    "infinity": "Infinity", "openai_compat": "Custom (OpenAI-compatible)",
+}
+README_COLUMNS = ("Chat", "Completions", "Embeddings", "Classify", "STT", "TTS", "Image", "Video")
+
+
+def readme_matrix_table() -> str:
+    """The README's capability table, written from the matrix: ✅ ticked for a new server, ➕ may be ticked, — not offered."""
+    lines = ["| Provider | " + " | ".join(README_COLUMNS) + " |", "|---|" + ":-:|" * len(README_COLUMNS)]
+    for name, label in README_LABELS.items():
+        support = PROVIDER_MATRIX[name]
+        cells = ["✅" if c in support.default else "➕" if c in support.allowed else "—" for c in CAPABILITIES]
+        lines.append(f"| {label} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def test_the_readme_table_is_the_matrix():
+    """README.md's capability table never drifts from the matrix (`RMT_UPDATE_FIXTURES=1` rewrites it)."""
+    assert set(README_LABELS) == set(PROVIDER_MATRIX)
+    text = README.read_text(encoding="utf-8")
+    start, end = text.index(README_START) + len(README_START), text.index(README_END)
+    if os.environ.get("RMT_UPDATE_FIXTURES") == "1":
+        text = text[:start] + "\n" + readme_matrix_table() + "\n" + text[end:]
+        README.write_text(text, encoding="utf-8")
+        start, end = text.index(README_START) + len(README_START), text.index(README_END)
+    assert text[start:end].strip() == readme_matrix_table()
