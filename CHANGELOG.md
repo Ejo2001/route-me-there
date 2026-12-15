@@ -55,15 +55,25 @@ the database, environment variables, ports or established UI features
 - Undo in the visual builder: Ctrl+Z (Cmd+Z on a Mac), or the toolbar's Undo, takes back the last canvas action
   (adding, wiring, unwiring, moving or removing blocks, Handles, Auto-Arrange, test blocks), up to 50 steps; a text
   field keeps its own Ctrl+Z. Saving or deleting rules is not undone (those are confirmed server writes).
-- Every card of the visual builder (a Route to Server, Race, Load Balancer, Group or Timeout block wired to an
-  Incoming Model Request) has a **Handles** selector: toggle chips of what its servers can serve, all of them by
-  default (exactly as before). Wiring a trigger that already has a card into another block makes it a second card
-  of the same name, e.g. "assistant": Ollama for chat, Piper for text to speech, each with its own fallback; a Piper
-  card starts on "Text to speech" and the first card hands that type over. The handled types show as chips on the
-  card and on its wire; two cards for one request type are both marked and the rules cannot be saved until that is
-  resolved. *Save cards* saves every card of a trigger in one request. The rule cards list a name with several rules
-  as one card with a row per rule, and the rule form has the same Handles chips. The trigger's "Applies to" select is
-  gone: Handles replaces it.
+- The Incoming Model Request block has **Request types** chips (Chat & completions, Embeddings, Classification,
+  Speech to text, Text to speech, Images, Video; *All* by default, exactly as before): which requests of its model
+  name the trigger takes. A trigger set to *Text to speech* with one card saves a rule for text to speech only, so
+  every other request type for that name goes on to the `*` rule, then Smart Auto-Routing, as for any scoped rule.
+  Nothing new is stored: the selection is what the trigger's rules handle together, so saved rules come back with it
+  (a rule without a scope is *All*). Taking types away from a card is never silent: the builder lists what each
+  card would stop handling (and a card that would handle nothing) and asks first. The suggestions of *When a client
+  asks for* list only the models, voices and classifiers of servers that serve the selected types, grouped by type
+  and labelled; *Model on Server* follows what its card handles; a name can still be typed. A Test Request block
+  wired to the trigger starts on its first request type (Embeddings, like Video, explains that it cannot be tested
+  there).
+- Wiring a trigger that already has a card into another block makes it a second card of the same name, e.g.
+  "assistant": Ollama for chat, Piper for text to speech, each with its own fallback. Each card then shows
+  **Handles** chips: which of the trigger's request types it routes. A Piper card starts on "Text to speech" and
+  the first card hands that type over. The chips share out what the trigger takes: they move a type from one card to
+  another, while adding or dropping a type is done on the trigger (such a chip is disabled and says so). The handled
+  types show as chips on the card and on its wire; two cards for one request type are both marked and the rules
+  cannot be saved until that is resolved. *Save cards* saves every card of a trigger in one request. The rule cards
+  list a name with several rules as one card with a row per rule, and the rule form has Handles chips.
 - The live Test Request block can send classification, text to speech, speech to text (file upload) and image
   requests through the real endpoints, showing labels, playable audio, the image or the transcript. Their content is
   never logged or stored.

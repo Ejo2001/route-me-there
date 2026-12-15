@@ -66,8 +66,11 @@ describe("cards: the rules of one model name hang off one trigger", () => {
   it("knows what each card handles: a list, or every other request type", () => {
     const cards = saved();
     const host = cardHandles(cards, cards[0], byId);
-    expect(host).toMatchObject({ explicit: null, handles: ["chat", "completions", "embeddings", "stt"], claimedBy: { tts: "piper" }, conflict: null, single: false, openFree: true });
-    expect(cardHandles(cards, cards[1], byId)).toMatchObject({ explicit: ["tts"], handles: ["tts"], conflict: null, openFree: false });
+    expect(host).toMatchObject({ explicit: null, handles: ["chat", "completions", "embeddings", "stt"], claimedBy: { tts: "piper" }, conflict: null, single: false, outside: [] });
+    // the card for every other type is what keeps the trigger on every request type: its chips cannot change that
+    expect(Object.keys(host.locked)).toEqual(["chat", "completions", "embeddings", "stt", "tts"]);
+    expect(host.locked.tts).toBe("Handled by the piper card: switch it off there and it comes back to this card.");
+    expect(cardHandles(cards, cards[1], byId)).toMatchObject({ explicit: ["tts"], handles: ["tts"], conflict: null, locked: {} });
     expect(cardHandles([cards[0]], cards[0], byId)).toMatchObject({ handles: ["chat", "completions", "embeddings", "stt", "tts"], single: true });
   });
 

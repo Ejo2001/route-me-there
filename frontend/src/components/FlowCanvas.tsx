@@ -42,11 +42,12 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { hasSettings, settingsSummary } from "@/lib/advanced";
-import { api, ApiError, modelNamesOf, RACE_STRATEGIES, type Backend, type Capability, type RaceStrategy, type Route, type RouteTestEvent, type RouteTestResult, type TargetSettings } from "@/lib/api";
-import { capabilitiesOf, CAPABILITY_META, modelTags, scopeFit, scopeFitReason, scopeLabel } from "@/lib/media";
+import { api, ApiError, RACE_STRATEGIES, type Backend, type Capability, type RaceStrategy, type Route, type RouteTestEvent, type RouteTestResult, type TargetSettings } from "@/lib/api";
+import { capabilitiesOf, CAPABILITY_META, modelSuggestions, REQUEST_TYPES, requestTypeState, requestTypesOf, scopeFit, scopeFitReason, scopeLabel, serverSuggestions } from "@/lib/media";
 import {
   addGroupMember,
   allSteps,
+  cardCapabilities,
   cardHandles,
   cardsOf,
   COLUMN_X,
@@ -59,8 +60,11 @@ import {
   defaultHandles,
   hasCard,
   looseCard,
+  setTriggerScope,
+  triggerScope,
   wireCard,
   type CardHandles,
+  type ScopeChange,
   autoArrange,
   copySettingsToMembers,
   findAnyStep,
@@ -148,21 +152,22 @@ const WORKSPACE_TAB_KEY = "rmt-flow-workspace";
 /** Tab value of "All Flows". */
 const ALL_FLOWS = "";
 
-/** What a Test Request block sends: the endpoints the live test can try ("video" only explains why it cannot). */
-export type TestKind = "chat" | "classify" | "tts" | "stt" | "image" | "video";
+/** What a Test Request block sends: the endpoints the live test can try ("embeddings" and "video" only explain why
+ * they cannot). */
+export type TestKind = "chat" | "embeddings" | "classify" | "tts" | "stt" | "image" | "video";
 export const TEST_KINDS: Array<{ value: TestKind; label: string; input: string; placeholder: string }> = [
   { value: "chat", label: "Chat", input: "Prompt Input", placeholder: "The user message sent to the model" },
+  { value: "embeddings", label: "Embeddings", input: "", placeholder: "" },
   { value: "classify", label: "Classify", input: "Text to Classify", placeholder: "The text the classifier labels" },
   { value: "tts", label: "Text to speech", input: "Text to Speak", placeholder: "The text the voice reads out" },
   { value: "stt", label: "Speech to text", input: "Audio File", placeholder: "" },
   { value: "image", label: "Images", input: "Image Prompt", placeholder: "What to draw" },
   { value: "video", label: "Video (experimental)", input: "", placeholder: "" },
 ];
-/** The test kind that matches what a card handles: one media / classification type is tested as that, anything
- * with chat, completions or embeddings (or every request type) with chat. */
+/** The test kind a trigger taking `scope` starts with: its first request type, in the order of its chips (chat for
+ * every request type). */
 export function testKindFor(scope: readonly Capability[] | null | undefined): TestKind {
-  const only = scope?.length === 1 ? scope[0] : null;
-  return only === "classify" || only === "tts" || only === "stt" || only === "image" || only === "video" ? only : "chat";
+  return scope?.length ? (requestTypesOf(scope)[0]?.id ?? "chat") : "chat";
 }
 
 /** The request type (capability) a test kind goes through. */
@@ -170,11 +175,17 @@ export function testCapability(kind: TestKind): Capability {
   return kind;
 }
 
+/** A test block's picked kind once it is wired to a trigger taking `selection`: kept while the trigger takes it, else
+ * dropped, so the block follows the trigger (its first request type). */
+export function modeOnWiring(mode: TestKind | undefined, selection: Capability[] | null): TestKind | undefined {
+  return mode && selection && !selection.includes(testCapability(mode)) ? undefined : mode;
+}
+
 /** State of the Test Request block: what to send and what came back so far. */
 export interface TestRun {
   model: string;
   prompt: string;
-  /** Which endpoint the test goes through (undefined = chat). */
+  /** Which endpoint the test goes through (undefined = the wired trigger's first request type, else chat). */
   mode?: TestKind;
   /** tts: the voice to ask for ("" = alloy). */
   voice?: string;
@@ -218,6 +229,10 @@ interface Shared {
   handles?: CardHandles;
   /** Trigger blocks: how many cards hang off it. */
   cardCount?: number;
+  /** The request types the flow's trigger takes (null = every type, and every block without a trigger). */
+  selection: Capability[] | null;
+  /** Trigger blocks: its Request types chips were changed (the canvas asks first when cards would lose types). */
+  onRequestTypes?: (flow: Flow, next: Capability[] | null) => void;
   /** "Race with…" / "Load-balance with…" on a card's server: puts a Race or Load Balancer block in front of it. */
   onConvert?: (flow: Flow, to: "race" | "balancer") => void;
 }
@@ -262,6 +277,9 @@ interface TestData extends Record<string, unknown> {
   connected: Flow | null;
   /** The connected flow has unsaved changes or was never saved: the draft itself is tested. */
   draft: boolean;
+  /** What the wired trigger takes (null = every request type, or not wired), and the test kind it starts with. */
+  selection: Capability[] | null;
+  defaultMode: TestKind;
   routeLabel: string | null;
   onChange: (patch: Partial<TestRun>) => void;
   onSend: () => void;
@@ -423,27 +441,26 @@ function ServerItem({ backend, flow, current, taken }: { backend: Backend; flow:
 }
 
 /**
- * "Handles" of a card (the first block after a trigger): the request types it routes, as toggle chips of what its
- * servers can serve. A card without a list handles every request type (every other one, next to other cards); a chip
- * another card handles is shown off, with that card in its tooltip. Two cards for one request type are a conflict:
- * the card says so and the rule cannot be saved until it is resolved.
+ * "Handles" of a card (the first block after a trigger), next to other cards of its trigger: the request types it
+ * routes, as toggle chips of what its servers serve within the trigger's Request types. A card without a list handles
+ * every other request type; a chip another card handles is shown off, with that card in its tooltip. The chips only
+ * move a type from one card to another: a chip that would add a type to the trigger or drop one from it is disabled
+ * and says so (the trigger decides). Two cards for one request type are a conflict: the card says so and the rules
+ * cannot be saved until it is resolved. The only card of a trigger has no chips: the trigger's are its Handles.
  */
 function HandlesChips({ flow, handles, onChange }: { flow: Flow; handles: CardHandles; onChange: (flow: Flow) => void }) {
-  const { explicit, options, claimedBy, conflict, single, openFree } = handles;
+  const { explicit, options, claimedBy, conflict, single, locked, outside } = handles;
+  if (single) return null;
   const on = new Set(handles.handles);
-  const toggle = (capability: Capability) => {
-    const next = options.filter((c) => (c === capability ? !on.has(c) : on.has(c)));
-    // the only card handling everything its servers serve again: every request type, as rules always were
-    onChange({ ...flow, appliesTo: single && next.length === options.length ? null : next });
-  };
-  const mode = explicit === null ? (single ? "every request type" : "every other request type") : "";
+  const toggle = (capability: Capability) => onChange({ ...flow, appliesTo: options.filter((c) => (c === capability ? !on.has(c) : on.has(c))) });
+  const notTaken = outside.map((c) => CAPABILITY_META[c].label).join(", ");
   return (
     <div className="nodrag grid gap-1 rounded-md border border-border/60 px-2 py-1.5" data-testid="card-handles">
       <div className="flex items-center justify-between gap-2 text-[11px]">
         <span className="font-medium text-foreground">Handles</span>
-        {mode && (
+        {explicit === null && (
           <span className="text-[10px] text-muted-foreground" data-testid="card-handles-mode">
-            {mode}
+            every other request type
           </span>
         )}
       </div>
@@ -452,16 +469,18 @@ function HandlesChips({ flow, handles, onChange }: { flow: Flow; handles: CardHa
           {options.map((c) => {
             const pressed = on.has(c);
             const owner = pressed ? undefined : claimedBy[c];
+            const why = locked[c];
             return (
               <button
                 key={c}
                 type="button"
                 aria-pressed={pressed}
-                title={owner ? `Handled by the ${owner} card` : CAPABILITY_META[c].endpoints}
+                disabled={Boolean(why)}
+                title={why ?? (owner ? `Handled by the ${owner} card` : CAPABILITY_META[c].endpoints)}
                 onClick={() => toggle(c)}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors",
-                  pressed ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "border-dashed border-border text-muted-foreground hover:text-foreground",
+                  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+                  pressed ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "border-dashed border-border text-muted-foreground enabled:hover:text-foreground",
                 )}
                 data-testid={`handles-${c}`}
               >
@@ -472,12 +491,14 @@ function HandlesChips({ flow, handles, onChange }: { flow: Flow; handles: CardHa
           })}
         </div>
       ) : (
-        <p className="text-[10px] text-muted-foreground">Pick a server: what it can serve shows up here.</p>
+        <p className="text-[10px] text-muted-foreground" data-testid="card-handles-empty">
+          {notTaken ? `The trigger takes none of what its servers serve: select ${notTaken} in the trigger's Request types.` : "Pick a server: what it can serve shows up here."}
+        </p>
       )}
-      {explicit !== null && openFree && options.length > 0 && (
-        <button type="button" className="justify-self-start text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" onClick={() => onChange({ ...flow, appliesTo: null })}>
-          {single ? "Handle every request type" : "Handle every other request type"}
-        </button>
+      {options.length > 0 && notTaken && (
+        <p className="text-[10px] leading-snug text-muted-foreground" data-testid="card-handles-outside">
+          Not taken by the trigger: {notTaken}
+        </p>
       )}
       {conflict && (
         <p role="alert" className="flex items-start gap-1 text-[10px] leading-snug text-red-600 dark:text-red-400" data-testid="card-conflict">
@@ -489,9 +510,54 @@ function HandlesChips({ flow, handles, onChange }: { flow: Flow; handles: CardHa
   );
 }
 
+/**
+ * The trigger's "Request types": the requests of its model name it takes, All (the default) or some types. Its cards
+ * share them out; what no card handles is not taken (those requests follow the * rule or Smart Auto-Routing). From
+ * All a type chip picks that type alone; after that the chips toggle, and clearing the last one (or picking every
+ * type) is All again.
+ */
+function RequestTypesChips({ flow, selection, onChange }: { flow: Flow; selection: Capability[] | null; onChange: (next: Capability[] | null) => void }) {
+  const click = (type: (typeof REQUEST_TYPES)[number]) => {
+    if (selection === null) return onChange(type.capabilities);
+    const state = requestTypeState(selection, type.id);
+    const next = state === true ? selection.filter((c) => !type.capabilities.includes(c)) : [...selection, ...type.capabilities.filter((c) => !selection.includes(c))];
+    onChange(next.length ? next : null);
+  };
+  const label = `trigger-types-${flow.key}`;
+  const chip = (pressed: boolean | "mixed") =>
+    cn(
+      "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors",
+      pressed === true ? "border-cyan-500/60 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300" : pressed === "mixed" ? "border-dashed border-cyan-500/60 bg-cyan-500/5 text-cyan-700 dark:text-cyan-300" : "border-dashed border-border text-muted-foreground hover:text-foreground",
+    );
+  return (
+    <div className="nodrag grid gap-1" data-testid="trigger-request-types">
+      <span id={label} className="text-xs text-foreground">
+        Request types:
+      </span>
+      <div className="flex flex-wrap gap-1" role="group" aria-labelledby={label}>
+        <button type="button" aria-pressed={selection === null} title="Every request type for this name (as rules always were)" onClick={() => selection !== null && onChange(null)} className={chip(selection === null)} data-testid="request-type-all">
+          All
+        </button>
+        {REQUEST_TYPES.map((t) => {
+          const state = selection === null ? false : requestTypeState(selection, t.id);
+          const mixed = state === "mixed" ? `${t.capabilities.filter((c) => selection!.includes(c)).map((c) => CAPABILITY_META[c].label).join(", ")} only: click to take ${t.label}` : undefined;
+          return (
+            <button key={t.id} type="button" aria-pressed={state} title={mixed ?? t.capabilities.map((c) => CAPABILITY_META[c].endpoints).join(", ")} onClick={() => click(t)} className={chip(state)} data-testid={`request-type-${t.id}`}>
+              <span aria-hidden>{t.icon}</span>
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
-  const { flow, allModels, active, dirty, workspaces, sim, onChange, onRemoveFlow, cardCount = 1 } = data;
-  const options = useMemo(() => [CATCH_ALL, ...allModels.filter((m) => m !== CATCH_ALL)], [allModels]);
+  const { flow, backends, allModels, active, dirty, workspaces, sim, onChange, onRemoveFlow, cardCount = 1, selection, onRequestTypes } = data;
+  // the models, voices and classifiers of servers that serve what the trigger takes, grouped by request type
+  const suggestions = useMemo(() => modelSuggestions(backends, selection, allModels.filter((m) => m !== CATCH_ALL)), [backends, selection, allModels]);
+  const options = useMemo(() => [CATCH_ALL, ...suggestions.options], [suggestions]);
   return (
     <div className="relative">
       {/* input port: drag the Test Request block's "Send Test ➔" here */}
@@ -514,8 +580,9 @@ function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
         <label className="text-xs text-foreground" htmlFor={`trigger-${flow.key}`}>
           When a client asks for:
         </label>
-        <ModelCombobox id={`trigger-${flow.key}`} value={flow.model} onChange={(v) => onChange({ ...flow, model: v })} options={options} labels={{ [CATCH_ALL]: CATCH_ALL_LABEL }} placeholder="Pick Any Model (*) or a discovered model, or type your own alias" aria-label="Requested model" />
+        <ModelCombobox id={`trigger-${flow.key}`} value={flow.model} onChange={(v) => onChange({ ...flow, model: v })} options={options} groups={suggestions.groups} tags={suggestions.tags} labels={{ [CATCH_ALL]: CATCH_ALL_LABEL }} placeholder="Pick Any Model (*) or a discovered model, or type your own alias" aria-label="Requested model" />
         {flow.model.trim() === CATCH_ALL && <p className="text-[11px] text-cyan-600 dark:text-cyan-300">Catch-all: every request without a more specific rule follows this flow. The requested name is passed through to the server.</p>}
+        {onRequestTypes && <RequestTypesChips flow={flow} selection={selection} onChange={(next) => onRequestTypes(flow, next)} />}
         {cardCount > 1 && (
           <p className="text-[11px] leading-snug text-muted-foreground" data-testid="trigger-cards">
             {cardCount} cards: each request type goes through the card that handles it.
@@ -531,8 +598,15 @@ function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
   );
 }
 
+/** "Model on Server" suggestions: the server's names when it serves what its card handles (or, for a card of every
+ * other type, what the trigger takes), grouped and tagged by request type. */
+function serverPickerProps(backend: Backend | undefined, flow: Flow, selection: Capability[] | null) {
+  const s = serverSuggestions(backend, flow.appliesTo?.length ? flow.appliesTo : selection);
+  return { options: s.options, groups: s.groups, tags: s.tags };
+}
+
 function ServerNodeComponent({ id, data }: NodeProps<ServerNode>) {
-  const { flow, step, slot, backends, active, sim, onChange, onTune, sharedWith, handles, onConvert } = data;
+  const { flow, step, slot, backends, active, sim, onChange, onTune, sharedWith, handles, onConvert, selection } = data;
   const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
   const backend = step.backend_id !== null ? backends.find((b) => b.id === step.backend_id) : undefined;
   const patch = (p: Partial<FlowStep>) => onChange(updateStep(flow, step.key, p));
@@ -563,13 +637,13 @@ function ServerNodeComponent({ id, data }: NodeProps<ServerNode>) {
             ))}
           </SelectContent>
         </Select>
-        {backend && !handles && <CapabilityIcons capabilities={capabilitiesOf(backend)} srLabel="Serves: " className="-mt-1 text-muted-foreground" />}
+        {backend && (!handles || handles.single) && <CapabilityIcons capabilities={capabilitiesOf(backend)} srLabel="Serves: " className="-mt-1 text-muted-foreground" />}
         {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
         <ScopeWarning reason={scopeFitReason(backend?.name ?? "", scopeFit(backend, flow.appliesTo))} />
         <label className="text-xs text-foreground">Model on Server:</label>
         <div className="flex items-center gap-2">
           {backend && <Avatar url={backend.avatar_url} label={`${backend.name} avatar`} fallback={<ProviderIcon provider={backend.provider_type} className="h-6 w-6 shrink-0 text-[10px]" />} className="h-6 w-6 rounded-md" />}
-          <ModelCombobox className="min-w-0 flex-1" value={step.upstream_model} onChange={(v) => patch({ upstream_model: v })} options={modelNamesOf(backend)} tags={modelTags(backend)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label="Model on this server" />
+          <ModelCombobox className="min-w-0 flex-1" value={step.upstream_model} onChange={(v) => patch({ upstream_model: v })} {...serverPickerProps(backend, flow, selection)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label="Model on this server" />
         </div>
         <label className={cn("nodrag flex items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-1.5 text-xs", !backend?.wol_enabled && "opacity-60")} title={backend && !backend.wol_enabled ? `${backend.name} has no Wake-on-LAN configured (Backends → Edit)` : undefined}>
           <span className="flex items-center gap-1.5">
@@ -645,7 +719,7 @@ function RaceNodeComponent({ id, data }: NodeProps<RaceNode>) {
  * one-line summary.
  */
 function GroupNodeComponent({ id, data }: NodeProps<GroupNode>) {
-  const { flow, backends, active, sim, onChange, onTune, handles } = data;
+  const { flow, backends, active, sim, onChange, onTune, handles, selection } = data;
   const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
   const group = flow.group;
   if (!group) return null;
@@ -690,7 +764,7 @@ function GroupNodeComponent({ id, data }: NodeProps<GroupNode>) {
                       </button>
                     </div>
                     <div className="flex items-center gap-1.5 pl-5">
-                      <ModelCombobox className="min-w-0 flex-1" value={m.upstream_model} onChange={(v) => onChange(updateGroupMember(flow, m.key, { upstream_model: v }))} options={modelNamesOf(backend)} tags={modelTags(backend)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label={`Model on group server ${i + 1}`} />
+                      <ModelCombobox className="min-w-0 flex-1" value={m.upstream_model} onChange={(v) => onChange(updateGroupMember(flow, m.key, { upstream_model: v }))} {...serverPickerProps(backend, flow, selection)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label={`Model on group server ${i + 1}`} />
                       <span title={backend?.wol_enabled ? "Wake this server via WoL when no group server is online" : "No Wake-on-LAN on this server"} className={cn("flex items-center", !backend?.wol_enabled && "opacity-50")}>
                         <Zap className="h-3 w-3 text-amber-600 dark:text-amber-400" />
                         <Switch checked={m.wake} disabled={!backend?.wol_enabled} onCheckedChange={(v) => onChange(updateGroupMember(flow, m.key, { wake: Boolean(v) }))} aria-label={`Wake group server ${i + 1} via WoL`} className="scale-75" />
@@ -1008,7 +1082,7 @@ function Metric({ label, value, testId }: { label: string; value: string; testId
  * Result of a test request, one labelled section each: status, the server and upstream model that really
  * answered, the performance metrics and the full response text.
  */
-export function TestResult({ test, routeLabel, className }: { test: TestRun; routeLabel?: string | null; className?: string }) {
+export function TestResult({ test, routeLabel, className, mode = test.mode ?? "chat" }: { test: TestRun; routeLabel?: string | null; className?: string; mode?: TestKind }) {
   const idle = test.status === "idle";
   const { backend, upstream } = routedTo(test);
   const result = test.result;
@@ -1095,10 +1169,10 @@ export function TestResult({ test, routeLabel, className }: { test: TestRun; rou
         </dl>
       </Collapsible>
 
-      {(test.mode ?? "chat") !== "chat" ? (
+      {mode !== "chat" ? (
         <section className="grid gap-1.5">
-          <SectionLabel>{test.mode === "classify" ? "Classification" : test.mode === "tts" ? "Spoken Answer" : test.mode === "image" ? "Generated Image" : test.mode === "stt" ? "Transcript" : "Result"}</SectionLabel>
-          <MediaResult test={test} />
+          <SectionLabel>{mode === "classify" ? "Classification" : mode === "tts" ? "Spoken Answer" : mode === "image" ? "Generated Image" : mode === "stt" ? "Transcript" : "Result"}</SectionLabel>
+          <MediaResult test={test} mode={mode} />
         </section>
       ) : (
       <Collapsible title="Full Response Text" summary={textSummary} open={textOpen} onToggle={toggleText} testId="test-text">
@@ -1125,21 +1199,22 @@ export function TestResult({ test, routeLabel, className }: { test: TestRun; rou
 }
 
 /** Why a test of this kind cannot be sent yet ("" when it can). */
-function testBlocker(test: TestRun): string {
-  const mode = test.mode ?? "chat";
+/** Why "Run Test" cannot send `test` as `mode` (its chosen kind, else the one its trigger starts with); "" = it can. */
+function testBlocker(test: TestRun, mode: TestKind): string {
   if (mode === "video") return "Video is experimental: it cannot be tested here.";
+  if (mode === "embeddings") return "Embeddings cannot be tested here.";
   if (mode === "stt" && !test.file) return "Pick an audio file to transcribe first.";
   return "";
 }
-const testReady = (test: TestRun) => !testBlocker(test);
 
 const testFieldClass = "nodrag nowheel w-full rounded-md border border-input bg-background px-3 py-2 text-sm leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-/** What the Test Request block sends: the kind of request (matching "Applies to") and that kind's input. */
-function TestInputs({ test, connected, onChange }: { test: TestRun; connected: Flow | null; onChange: (patch: Partial<TestRun>) => void }) {
-  const mode = test.mode ?? "chat";
+/** What the Test Request block sends: the kind of request (the wired trigger's first request type until another is
+ * picked) and that kind's input. */
+function TestInputs({ test, mode, selection, onChange }: { test: TestRun; mode: TestKind; selection: Capability[] | null; onChange: (patch: Partial<TestRun>) => void }) {
   const kind = TEST_KINDS.find((k) => k.value === mode)!;
-  const suggested = connected?.appliesTo?.length && !connected.trigger ? testKindFor(connected.appliesTo) : null;
+  // a kind the wired trigger does not take: say which one it does
+  const suggested = selection && !selection.includes(testCapability(mode)) ? testKindFor(selection) : null;
   return (
     <>
       <section className="grid gap-1.5">
@@ -1153,13 +1228,17 @@ function TestInputs({ test, connected, onChange }: { test: TestRun; connected: F
         </select>
         {suggested && suggested !== mode && (
           <p className="text-[11px] text-amber-600 dark:text-amber-400" data-testid="test-mode-hint">
-            The wired card handles {scopeLabel(connected!.appliesTo)}: pick “{TEST_KINDS.find((k) => k.value === suggested)?.label}” to try it.
+            The wired trigger takes {scopeLabel(selection)}: pick “{TEST_KINDS.find((k) => k.value === suggested)?.label}” to try it.
           </p>
         )}
       </section>
       {mode === "video" ? (
         <p className="rounded-md border border-dashed border-border px-3 py-2 text-[11px] text-muted-foreground" data-testid="test-video-note">
           Video is experimental: jobs take minutes and are polled, so they cannot be tested here. Use a client against <code className="font-mono">/v1/videos</code>.
+        </p>
+      ) : mode === "embeddings" ? (
+        <p className="rounded-md border border-dashed border-border px-3 py-2 text-[11px] text-muted-foreground" data-testid="test-embeddings-note">
+          Embeddings cannot be tested here: the answer is a list of numbers. Use a client against <code className="font-mono">/v1/embeddings</code>.
         </p>
       ) : mode === "stt" ? (
         <section className="grid gap-1.5">
@@ -1252,10 +1331,9 @@ function useObjectUrl(b64: string | undefined, type: string | undefined): string
 }
 
 /** What a media or classification test returned: labels, the audio, the image or the transcript. */
-function MediaResult({ test }: { test: TestRun }) {
+function MediaResult({ test, mode }: { test: TestRun; mode: TestKind }) {
   const result = test.result;
   const audioUrl = useObjectUrl(result?.audio?.b64, result?.audio?.content_type);
-  const mode = test.mode ?? "chat";
   if (test.status !== "done" || !result) {
     return <p className="text-[11px] text-muted-foreground">{test.status === "running" ? "Waiting for the answer…" : "The answer appears here."}</p>;
   }
@@ -1309,8 +1387,10 @@ function MediaResult({ test }: { test: TestRun }) {
  * be picked for an Any Model (*) block or while the test is not wired to anything.
  */
 function TestNodeComponent({ data }: NodeProps<TestNode>) {
-  const { test, models, connected, draft, routeLabel, onChange, onSend, onRemove } = data;
+  const { test, models, connected, draft, routeLabel, selection, defaultMode, onChange, onSend, onRemove } = data;
   const { model, locked } = testModelFor(connected, test.model);
+  const mode = test.mode ?? defaultMode;
+  const blocker = testBlocker(test, mode);
   const running = test.status === "running";
   const tone: SimTone | undefined = running ? "request" : test.status === "done" ? (test.error || (test.result?.status_code ?? 200) >= 400 ? "failed" : "done") : undefined;
   const anyModel = connected?.model.trim() === CATCH_ALL;
@@ -1335,12 +1415,12 @@ function TestNodeComponent({ data }: NodeProps<TestNode>) {
           )}
           {!model && <p className="text-[11px] text-amber-600 dark:text-amber-400">{anyModel ? "This block accepts any model: pick the one to test with." : "Wire this block into an Incoming Model Request block, or pick the model to request."}</p>}
         </section>
-        <TestInputs test={test} connected={connected} onChange={onChange} />
-        <Button type="button" className="nodrag h-10 bg-indigo-500 text-sm text-white hover:bg-indigo-400" onClick={onSend} disabled={!model || running || !testReady(test)} aria-label="Run Test" title={!model ? "Pick the model to request first" : !testReady(test) ? testBlocker(test) : "Send one real request through the gateway"}>
+        <TestInputs test={test} mode={mode} selection={selection} onChange={onChange} />
+        <Button type="button" className="nodrag h-10 bg-indigo-500 text-sm text-white hover:bg-indigo-400" onClick={onSend} disabled={!model || running || Boolean(blocker)} aria-label="Run Test" title={!model ? "Pick the model to request first" : blocker || "Send one real request through the gateway"}>
           {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} {running ? "Running…" : "Run Test"}
         </Button>
         <div className="border-t border-border/60 pt-4">
-          <TestResult test={test} routeLabel={routeLabel} />
+          <TestResult test={test} routeLabel={routeLabel} mode={mode} />
         </div>
       </Frame>
       <Handle id="out" type="source" position={Position.Right} style={{ ...handleStyle(TEST_COLOR), top: PORT_ROW_TOP + 6 }} />
@@ -1717,6 +1797,10 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     setTests((list) => list.filter((t) => t.id !== id));
   }, [trackTests]);
   const connectedOf = useCallback((t: TestBlock) => (t.target ? (allFlows.find((f) => f.key === t.target) ?? null) : null), [allFlows]);
+  /** What the trigger of `flow` takes (null = every request type, and blocks without a trigger). */
+  const selectionOf = useCallback((flow: Flow | null) => (flow && !flow.standalone ? triggerScope(cardsOf(allFlows, flow)) : null), [allFlows]);
+  /** The kind a test sends: the one picked in the block, else the first request type of the trigger it is wired to. */
+  const testModeOf = useCallback((t: TestBlock): TestKind => t.run.mode ?? testKindFor(selectionOf(connectedOf(t))), [selectionOf, connectedOf]);
   // A draft that gets saved comes back under a new key (route-N): follow it instead of dropping the wire; and the
   // remembered model follows the wired trigger.
   useEffect(() => {
@@ -1741,9 +1825,11 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   const connectTest = useCallback(
     (id: string, flow: Flow) => {
       trackTests();
-      patchBlock(id, (t) => ({ ...t, target: flow.key, targetModel: flow.model.trim() }));
+      // a kind the trigger does not take goes back to following the trigger (its first request type)
+      const selection = selectionOf(flow);
+      patchBlock(id, (t) => ({ ...t, target: flow.key, targetModel: flow.model.trim(), run: { ...t.run, mode: modeOnWiring(t.run.mode, selection) } }));
     },
-    [patchBlock, trackTests],
+    [patchBlock, trackTests, selectionOf],
   );
   // One simulation per test that ran, newest first. The moment a run ends (completion event, error or abort)
   // every glow and moving dot of its path stops.
@@ -1772,11 +1858,12 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     async (id: string) => {
       const block = testsRef.current.find((t) => t.id === id);
       if (!block) return;
-      const kind = block.run.mode ?? "chat";
-      const plan = planTestRun(connectedOf(block), block.run.model, allFlows, byId, kind === "video" ? null : testCapability(kind));
+      const mode = testModeOf(block);
+      const plan = planTestRun(connectedOf(block), block.run.model, allFlows, byId, mode === "video" ? null : testCapability(mode));
       aborts.current.get(id)?.abort();
-      if (plan.error) {
-        patchRun(id, { status: "done", requested: plan.model, flowKey: plan.flow?.key ?? null, events: [], text: "", reasoning: "", result: null, error: plan.error });
+      const error = plan.error ?? (testBlocker(block.run, mode) || null);
+      if (error) {
+        patchRun(id, { status: "done", requested: plan.model, flowKey: plan.flow?.key ?? null, events: [], text: "", reasoning: "", result: null, error });
         return;
       }
       const controller = new AbortController();
@@ -1792,7 +1879,6 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
           onDelta: (text: string) => update((r) => ({ text: r.text + text })),
           onReasoning: (text: string) => update((r) => ({ reasoning: r.reasoning + text })),
         };
-        const mode = block.run.mode ?? "chat";
         const route = plan.route ? { route: plan.route } : {};
         const result =
           mode === "stt" && block.run.file
@@ -1801,7 +1887,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
                 {
                   model: plan.model,
                   prompt: block.run.prompt.trim() || DEFAULT_TEST_PROMPT,
-                  ...(mode !== "chat" && mode !== "stt" && mode !== "video" ? { mode } : {}),
+                  ...(mode === "classify" || mode === "tts" || mode === "image" ? { mode } : {}),
                   ...(mode === "tts" && block.run.voice?.trim() ? { voice: block.run.voice.trim() } : {}),
                   ...(mode === "image" ? { b64: block.run.b64 !== false } : {}),
                   ...route,
@@ -1816,7 +1902,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         if (aborts.current.get(id) === controller) aborts.current.delete(id);
       }
     },
-    [connectedOf, allFlows, byId, patchRun, patchBlock, workspace, selectTab],
+    [connectedOf, testModeOf, allFlows, byId, patchRun, patchBlock, workspace, selectTab],
   );
 
   useEffect(() => {
@@ -1849,8 +1935,9 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       let flow = dropLooseLinks(raw);
       const before = allFlows.find((f) => f.key === flow.key);
       const cards = before ? cardsOf(allFlows, before) : [flow];
-      // a new card got its server: it handles what that serves and no other card handles
-      if (flow.appliesTo?.length === 0 && cards.length > 1) {
+      // a new card got its server: it handles what that serves (within what the trigger takes) and no other card
+      // handles; a card that had servers and handles nothing is left as it is, never filled in behind the user's back
+      if (flow.appliesTo?.length === 0 && cards.length > 1 && !(before && cardCapabilities(before, byId).length)) {
         const handles = defaultHandles(cards, flow, byId);
         if (handles.length) flow = { ...flow, appliesTo: handles };
       }
@@ -1885,6 +1972,21 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     },
     [allFlows, onChange, onDiscard, onDelete, byId],
   );
+
+  // ---- the trigger's Request types: cards that would lose request types are listed and confirmed first
+  const [narrowing, setNarrowing] = useState<{ model: string; plan: ScopeChange } | null>(null);
+  const requestTypesChange = useCallback(
+    (flow: Flow, next: Capability[] | null) => {
+      const plan = setTriggerScope(cardsOf(allFlows, flow), next, byId);
+      if (plan.removed.length) setNarrowing({ model: flow.model.trim(), plan });
+      else plan.changes.forEach((f) => onChange(f));
+    },
+    [allFlows, byId, onChange],
+  );
+  const confirmNarrowing = () => {
+    narrowing?.plan.changes.forEach((f) => onChange(f));
+    setNarrowing(null);
+  };
 
   // ---- Advanced Settings drawer of one target (a Route to Server block or a group member)
   const [tuning, setTuning] = useState<{ flowKey: string; stepKey: string } | null>(null);
@@ -1955,7 +2057,8 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       const flow = flowsByKey.get(spec.flowKey)!;
       const cards = cardsOf(allFlows, flow);
       const active = activeKey === flow.key || Boolean(sharers.get(spec.id)?.some((s) => s.flow.key === activeKey)) || (spec.type === "trigger" && cards.some((c) => c.key === activeKey));
-      const shared: Shared = { flow, backends, allModels, active, dirty: cards.some((c) => dirtyKeys.has(c.key)), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow, onTune: openTuning, handles: isCardBlock(spec, flow) ? handlesByFlow.get(flow.key) : undefined, cardCount: cards.length, onConvert };
+      const selection = flow.standalone ? null : triggerScope(cards);
+      const shared: Shared = { flow, backends, allModels, active, dirty: cards.some((c) => dirtyKeys.has(c.key)), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow, onTune: openTuning, handles: isCardBlock(spec, flow) ? handlesByFlow.get(flow.key) : undefined, cardCount: cards.length, onConvert, selection, onRequestTypes: spec.type === "trigger" ? requestTypesChange : undefined };
       if (spec.type === "trigger") return { id: spec.id, type: "trigger", position: spec.position, data: shared, draggable: true, deletable: false } as TriggerNode;
       if (spec.type === "race") return { id: spec.id, type: "race", position: spec.position, data: shared, draggable: true } as RaceNode;
       if (spec.type === "timeout") return { id: spec.id, type: "timeout", position: spec.position, data: shared, draggable: true } as TimeoutNode;
@@ -1970,10 +2073,11 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     for (const t of tests) {
       const connected = connectedOf(t);
       const draft = Boolean(connected && (connected.routeId === null || dirtyKeys.has(connected.key)));
-      list.push({ id: testNodeId(t.id), type: "test", position: { x: t.x, y: t.y }, data: { test: t.run, models: allModels, connected, draft, routeLabel: routeLabelOf(t), onChange: (patch) => patchRun(t.id, patch), onSend: () => void sendTest(t.id), onRemove: () => removeTest(t.id) }, draggable: true } as TestNode);
+      const selection = selectionOf(connected);
+      list.push({ id: testNodeId(t.id), type: "test", position: { x: t.x, y: t.y }, data: { test: t.run, models: allModels, connected, draft, selection, defaultMode: testKindFor(selection), routeLabel: routeLabelOf(t), onChange: (patch) => patchRun(t.id, patch), onSend: () => void sendTest(t.id), onRemove: () => removeTest(t.id) }, draggable: true } as TestNode);
     }
     return list;
-  }, [laid, flowsByKey, allFlows, backends, allModels, activeKey, dirtyKeys, workspaces, simTone, sharers, change, removeFlow, openTuning, handlesByFlow, onConvert, showAuto, autoRouting, positions, autoHome, tests, connectedOf, routeLabelOf, patchRun, sendTest, removeTest]);
+  }, [laid, flowsByKey, allFlows, backends, allModels, activeKey, dirtyKeys, workspaces, simTone, sharers, change, removeFlow, openTuning, handlesByFlow, onConvert, requestTypesChange, showAuto, autoRouting, positions, autoHome, tests, connectedOf, selectionOf, routeLabelOf, patchRun, sendTest, removeTest]);
 
   // React Flow owns the node objects (measured size, selection, the position while dragging). Every new layout
   // is merged into them instead of replacing them, so a health check, a WebSocket event or a reload of the rules
@@ -2087,7 +2191,8 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         if (rest.length) change(first);
         else onChange(first);
         rest.forEach((f) => onChange(f));
-        const handles = result.card.appliesTo?.length ? scopeLabel(result.card.appliesTo) : "nothing yet (pick its server)";
+        const serves = cardCapabilities(result.card, byId);
+        const handles = result.card.appliesTo?.length ? scopeLabel(result.card.appliesTo) : serves.length ? `nothing yet: the trigger does not take ${scopeLabel(serves)} (select it in the trigger's Request types)` : "nothing yet (pick its server)";
         setNotice({ text: `Added a card for ${flow.model.trim() || "this trigger"}: it handles ${handles}. Change it with the Handles chips on the card.`, tone: "info" });
         onActivate(result.card.key);
         return;
@@ -2556,6 +2661,24 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         memberCount={tuned?.members?.length}
         capabilities={tuned?.capabilities}
       />
+      <ConfirmDialog
+        open={narrowing !== null}
+        onOpenChange={(o) => !o && setNarrowing(null)}
+        title={`Narrow the request types of “${narrowing?.model || "this trigger"}”?`}
+        description="These cards stop handling some request types. Requests of those types for this name then follow the * rule or Smart Auto-Routing, like any type no rule of a name handles."
+        confirmLabel="Narrow request types"
+        onConfirm={confirmNarrowing}
+      >
+        <ul className="grid list-disc gap-1 pl-5 text-sm text-foreground" data-testid="narrowing-list">
+          {narrowing?.plan.removed.map((r) => (
+            <li key={r.key}>
+              The {r.name} card stops handling {scopeLabel(r.lost)}
+              {r.empty && <span className="text-amber-600 dark:text-amber-400">: it would handle nothing, so it cannot be saved until it handles a type again (or remove it)</span>}
+              .
+            </li>
+          ))}
+        </ul>
+      </ConfirmDialog>
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(o) => !o && !removingBusy && setRemoving(null)}

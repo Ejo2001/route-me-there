@@ -17,7 +17,7 @@ import { useToast } from "@/components/ui/toast";
 import { useAuth } from "@/auth";
 import { LockedBadge, LockedOverlay } from "@/components/LockedOverlay";
 import { allKnownModels, api, ApiError, canManageRoutes, isAdmin, RACE_STRATEGIES, routeToInput, type Backend, type Route } from "@/lib/api";
-import { allSteps, applyLinks, cardsOf, CATCH_ALL, compileCards, compileFlow, groupCards, DEFAULT_WORKSPACE, describeFlow, flowFromRoute, flowsInWorkspace, isDirty, listWorkspaces, loadLinks, loadTimeoutStyles, newFlow, newStep, relink, rememberLinks, rememberTimeoutStyle, scopeWarnings, scrubFlowSecrets, timeoutStyleOf, workspaceOf, type Flow } from "@/lib/flow";
+import { allSteps, applyLinks, cardsOf, CATCH_ALL, compileCards, compileFlow, groupCards, DEFAULT_WORKSPACE, describeFlow, flowFromRoute, flowsInWorkspace, isDirty, listWorkspaces, loadLinks, loadTimeoutStyles, newFlow, newStep, relink, rememberLinks, rememberTimeoutStyle, restoreUnscoped, scopeWarnings, scrubFlowSecrets, timeoutStyleOf, workspaceOf, type Flow } from "@/lib/flow";
 import { canonicalCapabilities, capabilitiesOf, sameCapabilities, scopeLabel, TEXT_CAPABILITIES } from "@/lib/media";
 import { useRealtime } from "@/realtime";
 
@@ -180,7 +180,8 @@ export default function RoutesPage() {
   }, [baseFlows, drafts]);
   const dirtyKeys = useMemo(() => new Set(Object.entries(drafts).filter(([key, draft]) => isDirty(draft, baseFlows.get(key), byId)).map(([key]) => key)), [drafts, baseFlows, byId]);
 
-  const changeFlow = useCallback((flow: Flow) => setDrafts((d) => ({ ...d, [flow.key]: flow })), []);
+  // a rule that never had a scope, back on every request type, keeps the payload it always had
+  const changeFlow = useCallback((flow: Flow) => setDrafts((d) => ({ ...d, [flow.key]: restoreUnscoped(flow, baseFlows.get(flow.key)) })), [baseFlows]);
   const discardFlow = useCallback(
     (flow: Flow) => {
       setDrafts((d) => {

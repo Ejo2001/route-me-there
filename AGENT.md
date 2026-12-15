@@ -137,7 +137,9 @@ type by magic bytes, a URL answer is `url_withheld` and never fetched); speech t
 `POST /api/admin/routes/test/transcribe` (`spool_upload` under `MAX_UPLOAD_MB`, `MultipartUpload.drop("route")`
 before routing, `result.transcript`). All share `_run_test` / `_check_test_access`; non-chat modes set
 `ProxyRequest.store_content = False` (never in the request log). UI: `FlowCanvas` `TestInputs` (Request Type select,
-`TEST_KINDS`, `testKindFor(scope)` hint), `MediaResult` (`ClassificationBars`, `<audio>` from an object URL, `<img>`
+`TEST_KINDS` incl. `embeddings` and `video`, which only explain why they cannot be tested; `TestRun.mode` undefined =
+`testKindFor(selection)`, the wired trigger's first request type, `modeOnWiring` drops a picked kind the trigger
+does not take; a hint when the kind is outside the selection), `MediaResult` (`ClassificationBars`, `<audio>` from an object URL, `<img>`
 only from a data URL of PNG / JPEG / GIF / WebP), `api.routes.test` / `testTranscribe`; the test block stores mode,
 voice, b64 and language, never the file.
 
@@ -584,8 +586,24 @@ by `_rules_write` + `_lock_rules` (gateway settings row FOR UPDATE); `PUT /api/a
 (workspace, name), host = the NULL-scope rule else the oldest), `cardHandles` / `defaultHandles` / `cardsProblems` /
 `compileCards`, `wireCard` (a trigger with a card wired into another block → a new card), `looseCard`.
 `Flow.appliesTo` (undefined = never set: `compileFlow` sends no `applies_to`, so 1.2.0 payloads stay byte-identical;
-null = cleared, sent as null; [] = not chosen yet, a problem), `HandlesChips` on every card block (and the cable chips
-on the trigger's wires), `lib/media` `scopeLabel` / `scopeFit` / `scopeFitReason` / `modelTags`,
+null = cleared, sent as null; [] = not chosen yet, a problem; `RoutesPage.changeFlow` runs `restoreUnscoped`, so a
+null on a rule that was saved without a scope, or a new one, goes back to undefined). **Trigger Request types**
+(`RequestTypesChips` on the trigger: *All* + `lib/media` `REQUEST_TYPES`, where "Chat & completions" = chat +
+completions and `requestTypeState` can be "mixed"): no state of their own, `triggerScope(cards)` = the union of the
+cards' scopes (null = All when any card has none). `setTriggerScope(cards, next, byId)` (pure) plans the change: one
+card takes `next`; several: narrowing intersects every list (a card for every other type gets what is left), a new
+type goes to the first card whose servers serve it else the host, All makes the host null; `removed` (what
+`cardHandles(...).handles` loses, `empty`) opens the canvas's narrowing `ConfirmDialog` (its `children` list), else
+the changes apply at once. **The trigger decides**: `cardHandles` offers only (servers ∪ list) ∩ the selection,
+`locked` = chips whose toggle would change `triggerScope` (disabled, reason as title), `outside` = what the servers
+serve that the trigger does not take, `single` = no chips (the trigger's are its Handles; the server block shows
+`CapabilityIcons`); `defaultHandles` stays within the selection, and the canvas's "server just picked" rule only fills
+a card that had no server before. `HandlesChips` on card blocks next to other cards (and the cable chips on the
+trigger's wires). Model pickers: `lib/media` `modelSuggestions(backends, scope, extra)` (enabled servers of the
+selected types, grouped per type in chip order, each name once, tags model / voice / classifier + " · manual", rule
+names in "Routing rules" under All only) for *When a client asks for*, `serverSuggestions(backend, card scope else
+selection)` for every *Model on Server*; `ModelCombobox` `groups` (`role="group"` + presentation heading, keyboard over
+the flat list). `lib/media` `scopeLabel` / `scopeFit` / `scopeFitReason`,
 `flow.scopeWarnings`, `ServerItem` (capability icons, greyed when the server serves none of the scope, never the
 server already picked), `ScopeWarning` on server blocks, group members and load balancer members, rule cards
 (`RuleScope` "Handles: …", one card per name with a row per rule), `RuleBuilderModal`'s `HandlesField`, *Save cards*
@@ -596,7 +614,7 @@ for a scoped rule. **Wiring:** `connect` / `connectAcrossWhy` / `linkBlockWhy` r
 readout (`notice`); nothing becomes a race or a load balancer implicitly (*Race with…* / *Load-balance with…* on a
 card, `convertCard`). While a wire is dragged a block's input covers the whole block (`useInputHandleStyle`,
 `useConnection`). **Placement:** drops and clicks go through `freeSpot` after pinning every block on screen; in an
-arranged flow the layout moves a never-placed block off placed ones (`blockBox`, `CARD_EXTRA_H`). **Undo:** a stack of
+arranged flow the layout moves a never-placed block off placed ones (`blockBox`, `CARD_EXTRA_H`, `TRIGGER_EXTRA_H` for the Request types chips). **Undo:** a stack of
 `UndoStep`s (flows, positions, test blocks) recorded by the tracked `onChange` / `onDiscard` / `storePositions` /
 `trackTests`, one step per event handler (typing in one block coalesces), Ctrl/Cmd+Z outside text fields and the
 toolbar's Undo; cleared on save or when saved rule ids change. Every save (canvas and `RuleBuilderModal`)

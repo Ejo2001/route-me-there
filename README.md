@@ -222,8 +222,9 @@ print(reply.choices[0].message.content)
 - 🏷️ **Classifiers.** `POST /v1/classify` routes sequence classifiers (yes / no, safe / unsafe, sentiment) on vLLM,
   Text Embeddings Inference and Infinity, with vLLM's request and answer shape.
 - 🧭 **One name, a rule per request type.** "assistant" can send chat to Ollama and text to speech to Piper, each with
-  its own fallback: every card of the visual builder says what it *Handles*. The builder shows what every server can
-  serve, explains every wire it does not make, has undo, and its live test speaks, transcribes, draws and classifies.
+  its own fallback: a trigger's *Request types* say what its name takes, its cards what each *Handles*. The builder
+  shows what every server can serve, explains every wire it does not make, has undo, and its live test speaks,
+  transcribes, draws and classifies.
 - 📊 **Local hardware meters.** Live CPU and memory on the wall, plus `/metrics` and health probes for monitoring.
 - ☸️ **Docker & Kubernetes.** A zero-config Compose file and Kustomize bases for one replica or several.
 
@@ -498,9 +499,12 @@ on the same rules, keys, quotas, queue and topology, the **media** and **classif
   without a model list (whisper.cpp) add the names under *Custom models*.
 - **One name, a rule per request type.** In the visual builder, wire an Incoming Model Request into a second block and
   it becomes a second *card* of that name: e.g. "assistant" → Ollama handles chat, → Piper handles text to speech,
-  each with its own fallback. Each card's *Handles* chips say what it routes; a request goes to the card (rule) that
-  handles its type, else to the card for every other type. Over the API these are separate rules of one
-  `public_model_name` with non-overlapping `applies_to` (`PUT /api/admin/routes/group` saves them together).
+  each with its own fallback. The trigger's *Request types* chips say which requests of the name it takes (*All* by
+  default; e.g. *Text to speech* only, and every other request type goes on to the `*` rule or Smart Auto-Routing),
+  and each card's *Handles* chips share them out; a request goes to the card (rule) that handles its type, else to
+  the card for every other type. The model suggestions follow the selected types. Over the API these are separate
+  rules of one `public_model_name` with non-overlapping `applies_to` (`PUT /api/admin/routes/group` saves them
+  together); the trigger's selection is not stored, it is what those rules handle together.
 - **Health check path.** Locked to the provider's own check; unlock it to probe a path of your own (for every
   provider, Ollama and Gemini too), *Reset to provider default* to go back.
 - **Routing.** Primary / fallback, groups and load balancers work as for chat. A race rule *balances* media requests

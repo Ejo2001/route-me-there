@@ -14,7 +14,7 @@
  */
 import { normalizeSettings, scrubHeaderValues, settingsProblems } from "./advanced";
 import { modelNamesOf, type Backend, type Capability, type RaceStrategy, type Route, type RouteInput, type TargetSettings } from "./api";
-import { canonicalCapabilities, capabilitiesOf, CAPABILITY_META, scopeFit, scopeFitReason, scopeLabel } from "./media";
+import { CAPABILITIES, canonicalCapabilities, capabilitiesOf, CAPABILITY_META, sameCapabilities, scopeFit, scopeFitReason, scopeLabel } from "./media";
 
 /** Trigger value meaning "any model": the rule catches every request without a more specific rule. */
 export const CATCH_ALL = "*";
@@ -691,21 +691,53 @@ export interface CardHandles {
   claimedBy: Partial<Record<Capability, string>>;
   /** Why this card cannot be saved with the others (two cards for one request type), or null. */
   conflict: string | null;
-  /** The only card of its trigger. */
+  /** The only card of its trigger: the trigger's Request types are its Handles (no chips of its own). */
   single: boolean;
-  /** No other card handles "every other request type": this one may (its list can be cleared). */
-  openFree: boolean;
+  /** Chips that cannot be toggled here, with why: the trigger alone decides which request types its name takes, so
+   * a card's chips may move a type from one card to another but never add one to it or drop one from it. */
+  locked: Partial<Record<Capability, string>>;
+  /** What the card's servers serve that the trigger does not take. */
+  outside: Capability[];
 }
 
 const explicitOf = (flow: Flow): Capability[] | null => (flow.appliesTo == null ? null : canonicalCapabilities(flow.appliesTo));
 
+/**
+ * What a trigger takes: the request types its cards handle together, or null for every request type (a card handles
+ * every other type). Nothing else stores it: saved rules come back with it, whatever their scopes.
+ */
+export function triggerScope(cards: Flow[]): Capability[] | null {
+  if (cards.some((f) => f.appliesTo == null)) return null;
+  return canonicalCapabilities(cards.flatMap((f) => f.appliesTo ?? []));
+}
+
+const within = (caps: Capability[], scope: Capability[] | null) => (scope === null ? caps : caps.filter((c) => scope.includes(c)));
+const sameScope = (a: Capability[] | null, b: Capability[] | null) => (a === null || b === null ? a === b : sameCapabilities(a, b));
+
 export function cardHandles(cards: Flow[], flow: Flow, backendsById: Map<number, Backend>): CardHandles {
   const others = cards.filter((f) => f.key !== flow.key && hasCard(f));
   const explicit = explicitOf(flow);
-  const options = canonicalCapabilities([...cardCapabilities(flow, backendsById), ...(explicit ?? [])]);
+  const scope = triggerScope(cards);
+  const serves = cardCapabilities(flow, backendsById);
+  const options = within(canonicalCapabilities([...serves, ...(explicit ?? [])]), scope);
   const claimedBy: Partial<Record<Capability, string>> = {};
   for (const other of others) for (const c of explicitOf(other) ?? []) claimedBy[c] ??= cardName(other, backendsById);
   const handles = explicit ?? options.filter((c) => !claimedBy[c]);
+  const locked: Partial<Record<Capability, string>> = {};
+  for (const c of options) {
+    const on = handles.includes(c);
+    const next = options.filter((x) => (x === c ? !on : handles.includes(x)));
+    if (sameScope(triggerScope(cards.map((f) => (f.key === flow.key ? { ...f, appliesTo: next } : f))), scope)) continue;
+    const label = CAPABILITY_META[c].label;
+    locked[c] =
+      explicit === null
+        ? on
+          ? `This card takes every other request type: to stop routing ${label} for this name, unselect it in the trigger's Request types.`
+          : `Handled by the ${claimedBy[c]} card: switch it off there and it comes back to this card.`
+        : on
+          ? `Only this card handles ${label}: unselect it in the trigger's Request types instead.`
+          : `Select ${label} in the trigger's Request types first.`;
+  }
   let conflict: string | null = null;
   if (explicit !== null && explicit.length === 0) conflict = "Pick at least one request type this card handles.";
   else if (explicit === null && others.some((o) => explicitOf(o) === null)) {
@@ -715,16 +747,68 @@ export function cardHandles(cards: Flow[], flow: Flow, backendsById: Map<number,
     const shared = explicit.filter((c) => claimedBy[c]);
     if (shared.length) conflict = `${shared.map((c) => CAPABILITY_META[c].label).join(", ")} ${shared.length === 1 ? "is" : "are"} also handled by the ${claimedBy[shared[0]]} card: each request type goes to one card.`;
   }
-  return { explicit, options, handles, claimedBy, conflict, single: others.length === 0, openFree: !others.some((o) => explicitOf(o) === null) };
+  return { explicit, options, handles, claimedBy, conflict, single: others.length === 0, locked, outside: scope === null ? [] : serves.filter((c) => !scope.includes(c)) };
 }
 
-/** What a new card handles at first: what its servers serve and no other card handles (all of it if every type is
- * taken, so the conflict shows); [] while it has no server yet. */
+/** What a new card handles at first, within what its trigger takes: what its servers serve and no other card handles
+ * (all of that if every type is taken, so the conflict shows); [] while it has no server yet, or when the trigger
+ * takes none of what it serves. */
 export function defaultHandles(cards: Flow[], flow: Flow, backendsById: Map<number, Backend>): Capability[] {
-  const caps = cardCapabilities(flow, backendsById);
-  const claimed = new Set(cards.filter((f) => f.key !== flow.key && hasCard(f)).flatMap((f) => explicitOf(f) ?? []));
+  const others = cards.filter((f) => f.key !== flow.key);
+  const caps = within(cardCapabilities(flow, backendsById), others.length ? triggerScope(others) : null);
+  const claimed = new Set(others.filter(hasCard).flatMap((f) => explicitOf(f) ?? []));
   const free = caps.filter((c) => !claimed.has(c));
   return free.length ? free : caps;
+}
+
+/** What changing a trigger's Request types does to its cards: the cards to store, and what each card would stop
+ * handling (`lost`; `empty` = it would handle nothing at all), which the builder asks about first. */
+export interface ScopeChange {
+  changes: Flow[];
+  removed: Array<{ key: string; name: string; lost: Capability[]; empty: boolean }>;
+}
+
+/**
+ * The trigger of `cards` takes `next` (null = every request type). One card handles exactly that. With several:
+ * narrowing takes the dropped types off every card (a card for every other type keeps what is left that no other card
+ * handles); a new type goes to the first card whose servers serve it, else to the trigger's own card; every request
+ * type makes that card the one for every other type again. Only `appliesTo` changes.
+ */
+export function setTriggerScope(cards: Flow[], next: Capability[] | null, backendsById: Map<number, Backend>): ScopeChange {
+  const target = next === null || sameCapabilities(next, CAPABILITIES) ? null : canonicalCapabilities(next);
+  if (sameScope(triggerScope(cards), target)) return { changes: [], removed: [] };
+  const lists = new Map<string, Capability[] | null>();
+  if (cards.length === 1) lists.set(cards[0].key, target);
+  else if (target === null) lists.set(cards[0].key, null);
+  else {
+    for (const f of cards) if (f.appliesTo != null) lists.set(f.key, f.appliesTo.filter((c) => target.includes(c)));
+    const taken = () => new Set([...lists.values()].flatMap((l) => l ?? []));
+    for (const f of cards) if (f.appliesTo == null) lists.set(f.key, target.filter((c) => !taken().has(c)));
+    for (const c of target.filter((x) => !taken().has(x))) {
+      const card = cards.find((f) => hasCard(f) && cardCapabilities(f, backendsById).includes(c)) ?? cards[0];
+      lists.set(card.key, [...(lists.get(card.key) ?? []), c]);
+    }
+  }
+  const out: ScopeChange = { changes: [], removed: [] };
+  for (const f of cards) {
+    if (!lists.has(f.key)) continue;
+    const list = lists.get(f.key)!;
+    const appliesTo = list === null ? null : canonicalCapabilities(list);
+    if (appliesTo === null ? f.appliesTo === null : f.appliesTo != null && sameCapabilities(f.appliesTo, appliesTo)) continue;
+    out.changes.push({ ...f, appliesTo });
+    const now = cardHandles(cards, f, backendsById).handles;
+    const lost = appliesTo === null ? [] : now.filter((c) => !appliesTo.includes(c));
+    if (lost.length) out.removed.push({ key: f.key, name: cardName(f, backendsById), lost, empty: appliesTo !== null && appliesTo.length === 0 });
+  }
+  return out;
+}
+
+/** A rule that never had a scope (or a new one) goes back to having none when it handles every request type again,
+ * so its payload is exactly what it always was; a saved scope is cleared with null. */
+export function restoreUnscoped(flow: Flow, saved: Flow | undefined): Flow {
+  if (flow.appliesTo !== null || saved?.appliesTo?.length) return flow;
+  const { appliesTo: _cleared, ...rest } = flow;
+  return rest;
 }
 
 /** The problems that keep a trigger's cards from being saved together (each card's own come from compileFlow). */
@@ -1253,6 +1337,8 @@ export const GROUP_MEMBER_H = 96;
 export const CARD_GAP = 120;
 /** Extra height of a block that is a card of its trigger (its Handles chips, and on a server its Race with… row). */
 export const CARD_EXTRA_H = 90;
+/** Extra height of a trigger block: its Request types chips. */
+export const TRIGGER_EXTRA_H = 80;
 
 export const nodeId = {
   trigger: (flowKey: string) => `${flowKey}:trigger`,
@@ -1298,7 +1384,7 @@ export function blockBox(spec: Pick<FlowNodeSpec, "type" | "position" | "slot">,
   const base = spec.type === "group" && flow?.group && !flow.group.collapsed ? NODE_H + flow.group.members.length * GROUP_MEMBER_H : NODE_H;
   // the first block after the trigger carries the card's Handles (and on a server its Race with… row)
   const card = flow && !flow.standalone && (spec.type === "server" ? spec.slot === "primary" && flow.kind === "direct" : spec.type !== "trigger");
-  const h = base + (card ? CARD_EXTRA_H : 0);
+  const h = base + (card ? CARD_EXTRA_H : 0) + (spec.type === "trigger" ? TRIGGER_EXTRA_H : 0);
   return { x: spec.position.x, y: spec.position.y, w: BLOCK_W, h };
 }
 

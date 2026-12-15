@@ -218,6 +218,27 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
     expect(calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual(["/api/admin/routes/2"]);
   });
 
+  it("asks before a trigger's Request types take types off its card, and an unscoped rule set back to All stays unscoped", async () => {
+    stub();
+    mount();
+    await screen.findByTestId("flow-canvas");
+    const trigger = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(`.react-flow__node[data-id="route-3:trigger"]`);
+      if (!el) throw new Error("no node yet");
+      return el;
+    });
+    const chip = (type: string) => trigger.querySelector<HTMLElement>(`[data-testid=request-type-${type}]`)!;
+    const draft = () => (JSON.parse(window.localStorage.getItem(DRAFTS_KEY) ?? "{}") as Record<string, Record<string, unknown>>)["route-3"];
+    fireEvent.click(chip("tts"));
+    expect(await screen.findByTestId("narrowing-list")).toHaveTextContent("The gpu-box card stops handling Chat, Completions, Embeddings.");
+    fireEvent.click(screen.getByRole("button", { name: "Narrow request types" }));
+    await waitFor(() => expect(draft()?.appliesTo).toEqual(["tts"]));
+    await waitFor(() => expect(trigger).toHaveTextContent("unsaved"));
+    fireEvent.click(chip("all"));
+    await waitFor(() => expect(draft()).not.toHaveProperty("appliesTo"));
+    await waitFor(() => expect(trigger).not.toHaveTextContent("unsaved"));
+  });
+
   it("saves every card of the trigger in one request", async () => {
     // an unsaved card of the trigger (from an earlier session), wired to the "assistant" trigger
     const draft = { key: "fNew", routeId: null, model: "assistant", kind: "direct", primary: { key: "s1", backend_id: 7, upstream_model: "en_US-lessac", wake: false }, fallback: null, race: [], loose: [], enabled: true, workspace: "Default", trigger: "route-1", appliesTo: ["stt"] };

@@ -1,7 +1,7 @@
 /* Server capabilities and the endpoint icons of the topology and the request log. The endpoint table mirrors the
  * backend's app/services/endpoints.py; which provider may serve what comes from the server's capability matrix
  * (lib/providers.ts), never from a copy here. */
-import type { Backend, Capability, ProviderType } from "@/lib/api";
+import { modelNamesOf, type Backend, type Capability, type ProviderType } from "@/lib/api";
 import { providerSupport, type ProviderMatrix } from "@/lib/providers";
 
 export const CAPABILITIES: Capability[] = ["chat", "completions", "embeddings", "classify", "stt", "tts", "image", "video"];
@@ -180,13 +180,70 @@ export function modelKind(backend: Pick<Backend, "provider_type" | "capabilities
   return "model";
 }
 
-/** Tags of a server's model names in the pickers: what they are, and "manual" for names listed by hand. */
-export function modelTags(backend: Pick<Backend, "provider_type" | "capabilities" | "discovered_models" | "manual_models"> | undefined): Record<string, string> {
-  if (!backend) return {};
-  const kind = modelKind(backend);
-  const discovered = backend.discovered_models ?? [];
+// ---------------------------------------------------------------------------- what a trigger takes
+/** The request types a trigger's "Request types" chips offer, in order: chat and completions are one type there. */
+export type RequestType = "chat" | "embeddings" | "classify" | "stt" | "tts" | "image" | "video";
+
+export const REQUEST_TYPES: Array<{ id: RequestType; label: string; icon: string; capabilities: Capability[]; name: "model" | "voice" | "classifier" }> = [
+  { id: "chat", label: "Chat & completions", icon: CAPABILITY_META.chat.icon, capabilities: ["chat", "completions"], name: "model" },
+  { id: "embeddings", label: "Embeddings", icon: CAPABILITY_META.embeddings.icon, capabilities: ["embeddings"], name: "model" },
+  { id: "classify", label: "Classification", icon: CAPABILITY_META.classify.icon, capabilities: ["classify"], name: "classifier" },
+  { id: "stt", label: "Speech to text", icon: CAPABILITY_META.stt.icon, capabilities: ["stt"], name: "model" },
+  { id: "tts", label: "Text to speech", icon: CAPABILITY_META.tts.icon, capabilities: ["tts"], name: "voice" },
+  { id: "image", label: "Images", icon: CAPABILITY_META.image.icon, capabilities: ["image"], name: "model" },
+  { id: "video", label: "Video", icon: CAPABILITY_META.video.icon, capabilities: ["video"], name: "model" },
+];
+
+/** A request type's chip for a trigger taking `scope` (null = every request type): on, off, or "mixed" (chat without
+ * completions, or the other way round). */
+export function requestTypeState(scope: readonly Capability[] | null, type: RequestType): boolean | "mixed" {
+  const caps = REQUEST_TYPES.find((t) => t.id === type)!.capabilities;
+  if (scope === null) return true;
+  const on = caps.filter((c) => scope.includes(c)).length;
+  return on === 0 ? false : on === caps.length ? true : "mixed";
+}
+
+/** The request types a scope takes, in chip order (null = all of them). */
+export function requestTypesOf(scope: readonly Capability[] | null): Array<(typeof REQUEST_TYPES)[number]> {
+  return REQUEST_TYPES.filter((t) => scope === null || t.capabilities.some((c) => scope.includes(c)));
+}
+
+/** Model pickers' suggestions: names grouped by request type, each tagged with what it is (model, voice, classifier). */
+export interface ModelSuggestions {
+  options: string[];
+  groups: Array<{ label: string; options: string[] }>;
+  tags: Record<string, string>;
+}
+
+type NamedBackend = Pick<Backend, "provider_type" | "capabilities" | "discovered_models" | "manual_models"> & { is_enabled?: boolean };
+
+/**
+ * The names of every enabled server that serves one of the request types of `scope` (null = every type), grouped by
+ * type in chip order: a name is listed once, under the first of those types one of its servers serves. `extra` (the
+ * names of routing rules) comes last, and only while every request type is taken.
+ */
+export function modelSuggestions(backends: readonly NamedBackend[], scope: readonly Capability[] | null, extra: readonly string[] = []): ModelSuggestions {
+  const placed = new Set<string>();
+  const groups: ModelSuggestions["groups"] = [];
   const tags: Record<string, string> = {};
-  for (const name of discovered) tags[name] = kind;
-  for (const name of backend.manual_models ?? []) if (!discovered.includes(name)) tags[name] = `${kind} · manual`;
-  return tags;
+  const enabled = backends.filter((b) => b.is_enabled !== false);
+  for (const type of requestTypesOf(scope)) {
+    const serving = enabled.filter((b) => capabilitiesOf(b).some((c) => type.capabilities.includes(c) && (scope === null || scope.includes(c))));
+    const names = [...new Set(serving.flatMap((b) => modelNamesOf(b)))].filter((n) => !placed.has(n)).sort((a, b) => a.localeCompare(b));
+    if (!names.length) continue;
+    for (const name of names) {
+      placed.add(name);
+      tags[name] = serving.some((b) => (b.discovered_models ?? []).includes(name)) ? type.name : `${type.name} · manual`;
+    }
+    groups.push({ label: type.label, options: names });
+  }
+  const rest = scope === null ? [...new Set(extra)].filter((n) => !placed.has(n)).sort((a, b) => a.localeCompare(b)) : [];
+  if (rest.length) groups.push({ label: "Routing rules", options: rest });
+  return { options: groups.flatMap((g) => g.options), groups, tags };
+}
+
+/** "Model on Server" suggestions: the server's names under the first request type of `scope` it serves; none when it
+ * serves none of them (a name can still be typed). */
+export function serverSuggestions(backend: NamedBackend | undefined, scope: readonly Capability[] | null): ModelSuggestions {
+  return backend ? modelSuggestions([{ ...backend, is_enabled: true }], scope) : { options: [], groups: [], tags: {} };
 }

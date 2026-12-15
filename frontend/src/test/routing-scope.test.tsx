@@ -6,7 +6,7 @@ import { FlowCanvas, testKindFor } from "@/components/FlowCanvas";
 import { RuleBuilderModal } from "@/components/RuleBuilderModal";
 import { api, routeToInput, type Backend, type Route } from "@/lib/api";
 import { compileFlow, describeFlow, flowFromRoute, newFlow, newStep, scopeWarnings, type Flow } from "@/lib/flow";
-import { modelKind, modelTags, scopeFit, scopeFitReason, scopeLabel } from "@/lib/media";
+import { modelKind, scopeFit, scopeFitReason, scopeLabel, serverSuggestions } from "@/lib/media";
 
 const server = (id: number, name: string, over: Partial<Backend> = {}): Backend => ({
   id, name, provider_type: "openai_compat", base_url: `http://${name}:8000`, health_check_path: "/v1/models", status: "ONLINE", last_latency_ms: 10,
@@ -79,7 +79,7 @@ describe("what a rule applies to", () => {
     expect(modelKind(judge)).toBe("embedding / classifier");
     expect(modelKind(server(5, "c", { capabilities: ["classify"] }))).toBe("classifier");
     expect(modelKind(llm)).toBe("model");
-    expect(modelTags(kokoro)).toEqual({ af_heart: "voice", bf_emma: "voice · manual" });
+    expect(serverSuggestions(kokoro, null).tags).toEqual({ af_heart: "voice", bf_emma: "voice · manual" });
   });
 
   it("reads as a sentence of its own kind", () => {
@@ -90,25 +90,30 @@ describe("what a rule applies to", () => {
 });
 
 describe("the visual builder for media and classification", () => {
-  it("offers Handles on the card, not on the trigger: what its server serves, every request type at first", () => {
+  it("offers Request types on the trigger: All at first; its only card shows what its server serves, no chips of its own", () => {
     const flow = flowFromRoute(route({ primary_backend_id: 4, primary_upstream_model: "omni" }));
     const onChange = renderCanvas([flow]);
     expect(screen.queryByLabelText("Applies to")).toBeNull();
     // unmeasured React Flow nodes are hidden in jsdom (no accessible names there): queried by test id
-    const group = screen.getByTestId("card-handles").querySelector("[role=group]")!;
-    expect(group).toHaveAttribute("aria-label", "Request types this card handles");
-    expect([...group.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["💬Chat", "true"], ["🔊Text to speech", "true"]]);
-    expect(screen.getByTestId("card-handles-mode")).toHaveTextContent("every request type");
-    fireEvent.click(screen.getByTestId("handles-chat"));
+    const chips = screen.getByTestId("trigger-request-types").querySelectorAll("button");
+    expect([...chips].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([
+      ["All", "true"], ["💬Chat & completions", "false"], ["🧮Embeddings", "false"], ["🏷️Classification", "false"], ["🎤Speech to text", "false"], ["🔊Text to speech", "false"], ["🖼️Images", "false"], ["🎬Video", "false"],
+    ]);
+    expect(screen.queryByTestId("card-handles")).toBeNull();
+    expect(screen.getByTestId("capability-icons")).toHaveTextContent("💬🔊");
+    // omni serves chat and text to speech: taking only speech drops chat from the card, so the builder asks first
+    fireEvent.click(screen.getByTestId("request-type-tts"));
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Narrow request types" }));
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ appliesTo: ["tts"] }));
   });
 
-  it("warns on a server block that cannot serve what its card handles, without blocking it", () => {
+  it("warns on a server block that cannot serve what its trigger takes, without blocking it", () => {
     const flow = { ...flowFromRoute(route({ applies_to: ["tts"], primary_backend_id: 1 })) };
     renderCanvas([flow]);
-    // what the card names stays offered (pressed) next to what the server serves
-    expect(screen.getByTestId("handles-tts")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("handles-chat")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("request-type-tts")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("request-type-chat")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("request-type-all")).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByTestId("scope-warning")).toHaveTextContent("gpu-box cannot serve Text to speech");
   });
 
@@ -159,8 +164,8 @@ describe("the live test's request types", () => {
       classification: [{ index: 0, label: "positive", probs: [0.1, 0.9], num_classes: 2, labels: ["negative", "positive"] }],
     });
     const node = await testNode(flowFromRoute(route({ public_model_name: "verdict", primary_backend_id: 3, primary_upstream_model: "sentiment", applies_to: ["classify"] })));
-    expect(node.getByTestId("test-mode-hint")).toHaveTextContent("The wired card handles Classification");
-    fireEvent.change(node.getByLabelText("Request type"), { target: { value: "classify" } });
+    // wired to a trigger that takes Classification: the block starts on it
+    expect(node.getByLabelText("Request type")).toHaveValue("classify");
     expect(node.queryByTestId("test-mode-hint")).toBeNull();
     expect(node.getByText("Text to Classify")).toBeInTheDocument();
     fireEvent.change(node.getByLabelText("Test prompt"), { target: { value: "Loved it" } });
@@ -169,7 +174,11 @@ describe("the live test's request types", () => {
     await waitFor(() => expect(node.getByTestId("test-label")).toHaveTextContent("positive"));
     const bars = node.getByLabelText("Probabilities for input 1"); // unmeasured nodes are hidden in jsdom: query by label
     expect([...bars.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["negative10.0%", "positive90.0%"]);
-    expect(JSON.parse(window.localStorage.getItem("rmt-flow-test-blocks")!)[0]).toMatchObject({ mode: "classify" });
+    // nothing was picked: the block keeps following the trigger
+    expect(JSON.parse(window.localStorage.getItem("rmt-flow-test-blocks")!)[0].mode).toBeUndefined();
+    fireEvent.change(node.getByLabelText("Request type"), { target: { value: "chat" } });
+    expect(node.getByTestId("test-mode-hint")).toHaveTextContent("The wired trigger takes Classification: pick “Classify” to try it.");
+    expect(JSON.parse(window.localStorage.getItem("rmt-flow-test-blocks")!)[0]).toMatchObject({ mode: "chat" });
   });
 
   it("speaks: the audio plays in the block", async () => {

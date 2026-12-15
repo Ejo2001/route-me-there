@@ -297,11 +297,18 @@ returns `applies_to` only while it is set, an update that leaves it out keeps it
 stored as NULL.
 
 In the visual builder each rule is a **card**: the first block after an Incoming Model Request (a Route to Server,
-Race, Load Balancer, Group or a Timeout block in front). Every card has a *Handles* selector (toggle chips of what its
-servers serve); the cards of one name hang off one trigger block, and wiring a trigger that already has a card into
-another block adds a card (never a race or a merge). Two cards for one type are marked and block saving. Blocks grey
-out servers in their pickers that serve none of what their card handles and warn about servers that would be
-skipped.
+Race, Load Balancer, Group or a Timeout block in front). The cards of one name hang off one trigger block, and wiring
+a trigger that already has a card into another block adds a card (never a race or a merge). The trigger's *Request
+types* chips (*All*, or some of Chat & completions, Embeddings, Classification, Speech to text, Text to speech,
+Images, Video) say which requests of the name it takes. Nothing stores them: they are the union of the cards'
+`applies_to` (any card without one = *All*), so saved rules come back with them. One card under a trigger set to
+Text to speech is saved with `applies_to: ["tts"]`; with *All* it is saved exactly as before, without the field.
+Narrowing the trigger lists what each card would stop handling and asks first. With several cards each has a
+*Handles* selector that shares the trigger's types out: its chips move a type from one card to another but never add
+one to the trigger or drop one from it (those are disabled with the reason). Two cards for one type are marked and
+block saving. The model pickers suggest only names of servers that serve the selected types, grouped by type and
+labelled model / voice / classifier. Blocks grey out servers in their pickers that serve none of what their card
+handles and warn about servers that would be skipped.
 
 | Routing mode | Visual block | Behaviour |
 |---|---|---|
