@@ -6,6 +6,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EndpointBanner } from "@/components/EndpointBanner";
 import { FlowCanvas } from "@/components/FlowCanvas";
 import { RuleBuilderModal } from "@/components/RuleBuilderModal";
+import { CapabilityIcons } from "@/components/CapabilityIcons";
 import { RuleSentence } from "@/components/RuleSentence";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,7 +17,8 @@ import { useToast } from "@/components/ui/toast";
 import { useAuth } from "@/auth";
 import { LockedBadge, LockedOverlay } from "@/components/LockedOverlay";
 import { allKnownModels, api, ApiError, canManageRoutes, isAdmin, RACE_STRATEGIES, routeToInput, type Backend, type Route } from "@/lib/api";
-import { applyLinks, CATCH_ALL, compileFlow, DEFAULT_WORKSPACE, describeFlow, flowFromRoute, flowsInWorkspace, isDirty, listWorkspaces, loadLinks, loadTimeoutStyles, newFlow, newStep, relink, rememberLinks, rememberTimeoutStyle, scrubFlowSecrets, timeoutStyleOf, workspaceOf, type Flow } from "@/lib/flow";
+import { allSteps, applyLinks, CATCH_ALL, compileFlow, DEFAULT_WORKSPACE, describeFlow, flowFromRoute, flowsInWorkspace, isDirty, listWorkspaces, loadLinks, loadTimeoutStyles, newFlow, newStep, relink, rememberLinks, rememberTimeoutStyle, scopeWarnings, scrubFlowSecrets, timeoutStyleOf, workspaceOf, type Flow } from "@/lib/flow";
+import { canonicalCapabilities, capabilitiesOf, sameCapabilities, scopeLabel, TEXT_CAPABILITIES } from "@/lib/media";
 import { useRealtime } from "@/realtime";
 
 export const AUTO_ROUTING_BANNER =
@@ -44,6 +46,33 @@ function readDrafts(): Record<string, Flow> {
 export interface RoutePrefill {
   model?: string;
   backend_id?: number;
+}
+
+/** A rule card's "Applies to" and what its servers serve: the scope with its icons (nothing extra for a rule that
+ * applies to every endpoint and only has LLM servers), and a warning when some of its servers cannot serve it. */
+function RuleScope({ flow, byId }: { flow: Flow; byId: Map<number, Backend> }) {
+  const warnings = scopeWarnings(flow, byId);
+  if (flow.appliesTo?.length) {
+    return (
+      <>
+        <Badge variant="info" className="whitespace-nowrap" data-testid="rule-scope" title="Applies to: other requests for this name go to the Any Model (*) rule or Smart Auto-Routing">
+          <CapabilityIcons capabilities={flow.appliesTo} /> {scopeLabel(flow.appliesTo)} only
+        </Badge>
+        {warnings.length > 0 && (
+          <Badge variant="warning" data-testid="rule-scope-warning" title={warnings.map((w) => w.reason).join("; ")}>
+            ⚠ {warnings.length} server{warnings.length === 1 ? "" : "s"} cannot serve all of it
+          </Badge>
+        )}
+      </>
+    );
+  }
+  const serves = canonicalCapabilities([...allSteps(flow), ...(flow.group?.members ?? [])].flatMap((s) => (s.backend_id !== null && byId.get(s.backend_id) ? capabilitiesOf(byId.get(s.backend_id)!) : [])));
+  if (!serves.length || sameCapabilities(serves, TEXT_CAPABILITIES)) return null;
+  return (
+    <Badge variant="muted" className="whitespace-nowrap" data-testid="rule-serves" title="What this rule's servers serve (the rule applies to every endpoint)">
+      <CapabilityIcons capabilities={serves} srLabel="Its servers serve: " />
+    </Badge>
+  );
 }
 
 export default function RoutesPage() {
@@ -552,6 +581,7 @@ export default function RoutesPage() {
                             <Badge variant="muted" className="whitespace-nowrap" title="Workspace this rule is filed under (change it on the Visual builder)">
                               <GitBranch className="h-3 w-3" /> {workspaceOf(r)}
                             </Badge>
+                            <RuleScope flow={flow} byId={byId} />
                           </div>
                           <RuleSentence sentence={sentence} className="mt-1 text-muted-foreground" />
                         </div>

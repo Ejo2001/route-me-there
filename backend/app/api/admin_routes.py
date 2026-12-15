@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import time
@@ -11,6 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +23,7 @@ from app.api.schemas import RouteCreate, RouteOut, RouteTestRequest, RouteUpdate
 from app.core.security import SecretBox
 from app.db.models import BackendServer, ModelRoute, ModelRouteRaceTarget, OfflinePolicy, RoutingMode, User, acl_allows
 from app.services import target_settings
+from app.services.multipart import UploadError, spool_upload
 from app.services.router_engine import ProxyRequest, RoutingError
 from app.services.translators import extract_delta_text
 
@@ -178,6 +182,8 @@ def _apply(route: ModelRoute, body: RouteCreate | RouteUpdate, settings: Encoded
     route.race_strategy = body.race_strategy
     route.timeout_seconds = body.timeout_seconds
     route.balanced_models = []  # legacy model-list balancer, no longer used
+    if "applies_to" in body.model_fields_set:  # left out (older clients): what is stored stays
+        route.applies_to = body.applies_to
     settings = settings or EncodedSettings()
     if settings.primary is not KEEP:
         route.primary_params = settings.primary
@@ -259,33 +265,53 @@ def _test_backend_ids(user: User) -> set[int] | None:
 
 # How long the simulator waits for the engine's closing REQUEST_COMPLETED event once the response has ended.
 TEST_SETTLE_SECONDS = 1.0
+# The most of a media answer (audio, an image as JSON) the live test hands back to the browser.
+TEST_MAX_MEDIA_BYTES = 16 * 1024 * 1024
+# Image types the test shows (recognised by their first bytes, never by what the server claims).
+IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif"))
 
 
-@router.post("/test")
-async def test_route(body: RouteTestRequest, request: Request, user: User = Depends(require_user)):
-    """Live flow simulator: sends one real streamed chat request through the routing engine as the logged-in
-    account (its model / server ACLs apply and the request is logged like any other) and streams back, as SSE,
-    `route` events (every engine event of this request: ROUTE_DECISION, FALLBACK, WAKING, STREAM_STARTED, ...),
-    `delta` events (answer text), `reasoning` events (thinking of reasoning models) and one final `result` event with server, upstream model, status, latency
-    and the prompt / completion / total token counts.
+def _image_type(data: bytes) -> str | None:
+    for magic, kind in IMAGE_MAGIC:
+        if data.startswith(magic):
+            return kind
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
-    With `route` (an unsaved draft wired to the Test Request block) the request follows that rule instead of the
-    saved ones; nothing is stored. Trying out a draft needs the same permission as saving it."""
-    if not user.model_allowed(body.model):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"The model '{body.model}' is not permitted for your account.")
-    draft: ModelRoute | None = None
-    if body.route is not None:
-        if not (user.is_admin or user.can_manage_routes):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Testing an unsaved rule needs the Manage Model Routes permission.")
-        draft = await _draft_route(request, body.route)
-    engine = request.app.state.router_engine
-    payload: dict = {"model": body.model, "messages": [{"role": "user", "content": body.prompt}], "stream": True}
-    if body.max_tokens is not None:
-        payload["max_tokens"] = body.max_tokens  # unset by default: the model writes its whole answer
-    proxy = ProxyRequest(
-        endpoint="chat",
+
+async def _read_all(routed, limit: int = TEST_MAX_MEDIA_BYTES) -> bytes:
+    """A routed answer's whole body (the live test shows it in one piece); refused above `limit`."""
+    data = bytearray()
+    try:
+        async for chunk in routed.body_iter:
+            data += chunk
+            if len(data) > limit:
+                raise ValueError(f"the answer is larger than {limit // (1024 * 1024)} MB, too big to show in the test")
+    finally:
+        close = getattr(routed.body_iter, "close", None)
+        if close is not None:
+            await close()
+    return bytes(data)
+
+
+async def _check_test_access(request: Request, user: User, model: str, route: RouteCreate | None) -> ModelRoute | None:
+    """The live test's permissions (the same for every mode): the account's model ACL, and an unsaved draft needs
+    the right to save rules. Returns the draft as a detached rule."""
+    if not user.model_allowed(model):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"The model '{model}' is not permitted for your account.")
+    if route is None:
+        return None
+    if not (user.is_admin or user.can_manage_routes):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Testing an unsaved rule needs the Manage Model Routes permission.")
+    return await _draft_route(request, route)
+
+
+def _test_proxy(request: Request, user: User, endpoint: str, payload: dict, draft: ModelRoute | None, upload: Any = None) -> ProxyRequest:
+    return ProxyRequest(
+        endpoint=endpoint,
         payload=payload,
-        stream=True,
+        stream=endpoint == "chat",
         request_id=uuid.uuid4().hex,
         api_key_name="Test Request",
         user_id=user.id,
@@ -293,10 +319,20 @@ async def test_route(body: RouteTestRequest, request: Request, user: User = Depe
         allowed_backend_ids=_test_backend_ids(user),
         client_ip=request.client.host if request.client else None,
         route_override=draft,
+        upload=upload,
+        # A media or classification test never leaves its content in the request log, whatever chat logging says.
+        store_content=endpoint == "chat",
     )
+
+
+def _run_test(request: Request, proxy: ProxyRequest, consume, on_close=None) -> StreamingResponse:
+    """Send one test request through the routing engine and stream it back as SSE: `route` (every engine event of the
+    request), what `consume(routed, result, queue)` reads from the answer (`delta` / `reasoning` text for chat; the
+    label, audio, image or transcript goes into `result`) and the final `result`. Nothing of the content is logged."""
+    engine = request.app.state.router_engine
     subscription = request.app.state.event_bus.subscribe()
     queue: asyncio.Queue[tuple[str, dict] | None] = asyncio.Queue()
-    result: dict = {"request_id": proxy.request_id, "requested_model": body.model, "status_code": None}
+    result: dict = {"request_id": proxy.request_id, "requested_model": proxy.payload.get("model"), "endpoint": proxy.endpoint, "status_code": None}
     failure: dict = {}
     started = time.perf_counter()
 
@@ -316,29 +352,11 @@ async def test_route(body: RouteTestRequest, request: Request, user: User = Depe
         except RoutingError as exc:
             failure.update(status_code=exc.status_code, error=exc.message)
             return
+        finally:
+            if on_close is not None:
+                on_close()
         result.update(status_code=routed.status_code, backend=routed.headers.get("X-RMT-Routed-Backend"), upstream_model=routed.headers.get("X-RMT-Upstream-Model"))
-        buffer = b""
-        async for chunk in routed.body_iter:
-            buffer += chunk
-            *lines, buffer = buffer.split(b"\n")
-            for line in lines:
-                line = line.strip()
-                if not line.startswith(b"data:") or line[5:].strip() in (b"", b"[DONE]"):
-                    continue
-                try:
-                    obj = json.loads(line[5:])
-                except ValueError:
-                    continue
-                if isinstance(obj, dict) and obj.get("error"):
-                    result["error"] = str((obj["error"] or {}).get("message") if isinstance(obj["error"], dict) else obj["error"])
-                if not isinstance(obj, dict):
-                    continue
-                thought = extract_reasoning_text(obj)
-                if thought:
-                    await queue.put(("reasoning", {"text": thought}))
-                text = extract_delta_text(obj)
-                if text:
-                    await queue.put(("delta", {"text": text}))
+        await consume(routed, result, queue)
 
     async def drive() -> None:
         events_task = asyncio.create_task(pump_events())
@@ -349,10 +367,14 @@ async def test_route(body: RouteTestRequest, request: Request, user: User = Depe
             await asyncio.wait_for(asyncio.shield(events_task), timeout=0.2 if failure else TEST_SETTLE_SECONDS)
         except asyncio.TimeoutError:
             pass
+        except ValueError as exc:  # an answer the test cannot show (too big, not what the endpoint returns)
+            failure.update(error=str(exc))
         except Exception:  # the simulator must always answer with a result, but internals stay in the server log
             log.exception("Test request %s failed", proxy.request_id)
             failure.update(status_code=500, error="Internal error while running the test request (see the gateway log)")
         finally:
+            if on_close is not None:
+                on_close()  # also when the browser left before the request was routed
             events_task.cancel()
             subscription.close()
             result.update(failure)
@@ -371,6 +393,148 @@ async def test_route(body: RouteTestRequest, request: Request, user: User = Depe
             task.cancel()
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+async def _consume_chat(routed, result: dict, queue: asyncio.Queue) -> None:
+    buffer = b""
+    async for chunk in routed.body_iter:
+        buffer += chunk
+        *lines, buffer = buffer.split(b"\n")
+        for line in lines:
+            line = line.strip()
+            if not line.startswith(b"data:") or line[5:].strip() in (b"", b"[DONE]"):
+                continue
+            try:
+                obj = json.loads(line[5:])
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and obj.get("error"):
+                result["error"] = str((obj["error"] or {}).get("message") if isinstance(obj["error"], dict) else obj["error"])
+            if not isinstance(obj, dict):
+                continue
+            thought = extract_reasoning_text(obj)
+            if thought:
+                await queue.put(("reasoning", {"text": thought}))
+            text = extract_delta_text(obj)
+            if text:
+                await queue.put(("delta", {"text": text}))
+
+
+async def _consume_classify(routed, result: dict, queue: asyncio.Queue) -> None:
+    data = (routed.json_body or {}).get("data")
+    items = data if isinstance(data, list) else []
+    keep = ("index", "label", "probs", "num_classes", "labels")
+    result["classification"] = [{k: item[k] for k in keep if k in item} for item in items if isinstance(item, dict)]
+
+
+async def _consume_speech(routed, result: dict, queue: asyncio.Queue) -> None:
+    audio = await _read_all(routed)
+    result["audio"] = {"content_type": routed.media_type, "b64": base64.b64encode(audio).decode("ascii"), "bytes": len(audio)}
+
+
+async def _consume_image(routed, result: dict, queue: asyncio.Queue) -> None:
+    raw = await _read_all(routed)
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        raise ValueError("the server did not answer with OpenAI's image JSON") from None
+    items = body.get("data") if isinstance(body, dict) else None
+    first = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
+    encoded = first.get("b64_json")
+    if isinstance(encoded, str) and encoded:
+        try:
+            image = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("the server's b64_json is not valid base64") from None
+        kind = _image_type(image)
+        if kind is None:
+            raise ValueError("the server's image is not a PNG, JPEG, GIF or WebP")
+        result["image"] = {"content_type": kind, "b64": encoded, "count": len(items)}
+    elif first.get("url"):
+        # Never fetched or handed on: an address of the server's own network is no business of the browser.
+        result["image"] = {"url_withheld": True, "count": len(items)}
+    else:
+        raise ValueError("the server's answer holds no image")
+
+
+async def _consume_transcript(routed, result: dict, queue: asyncio.Queue) -> None:
+    raw = await _read_all(routed)
+    text = raw.decode("utf-8", "replace")
+    if "json" in routed.media_type:
+        try:
+            body = json.loads(raw)
+            text = str(body.get("text", "")) if isinstance(body, dict) else text
+        except ValueError:
+            pass
+    result["transcript"] = text.strip()
+
+
+TEST_MODES = {
+    "chat": ("chat", _consume_chat),
+    "classify": ("classify", _consume_classify),
+    "tts": ("audio.speech", _consume_speech),
+    "image": ("images.generations", _consume_image),
+}
+
+
+@router.post("/test")
+async def test_route(body: RouteTestRequest, request: Request, user: User = Depends(require_user)):
+    """Live flow simulator: sends one real request through the routing engine as the logged-in account (its model /
+    server ACLs apply and the request is logged like any other) and streams back, as SSE, `route` events (every engine
+    event of this request: ROUTE_DECISION, FALLBACK, WAKING, STREAM_STARTED, ...), `delta` events (answer text),
+    `reasoning` events (thinking of reasoning models) and one final `result` event with server, upstream model,
+    status, latency and the prompt / completion / total token counts.
+
+    `mode` picks the endpoint: chat (default), classify (`result.classification`), tts (`result.audio`, base64) or image
+    (`result.image`, base64 only: an image the server hands out as a URL is never fetched). Speech to text uploads a
+    file to `/test/transcribe`. Only chat may land in the request log's content (with chat logging on).
+
+    With `route` (an unsaved draft wired to the Test Request block) the request follows that rule instead of the
+    saved ones; nothing is stored. Trying out a draft needs the same permission as saving it."""
+    draft = await _check_test_access(request, user, body.model, body.route)
+    endpoint, consume = TEST_MODES[body.mode]
+    if body.mode == "chat":
+        payload: dict = {"model": body.model, "messages": [{"role": "user", "content": body.prompt}], "stream": True}
+        if body.max_tokens is not None:
+            payload["max_tokens"] = body.max_tokens  # unset by default: the model writes its whole answer
+    elif body.mode == "classify":
+        payload = {"model": body.model, "input": body.prompt}
+    elif body.mode == "tts":
+        payload = {"model": body.model, "input": body.prompt, "voice": (body.voice or "").strip() or "alloy"}
+    else:
+        payload = {"model": body.model, "prompt": body.prompt, "n": 1, **({"response_format": "b64_json"} if body.b64 else {})}
+    return _run_test(request, _test_proxy(request, user, endpoint, payload, draft), consume)
+
+
+@router.post("/test/transcribe")
+async def test_transcribe(request: Request, user: User = Depends(require_user)):
+    """Speech to text for the live simulator: a multipart upload of `file` (at most MAX_UPLOAD_MB), `model`, an
+    optional `language` and an optional `route` (an unsaved draft as JSON, like /test's). Answers like /test, with
+    the transcript in `result.transcript`; the audio and the transcript are never logged or stored."""
+    try:
+        upload = await spool_upload(request, request.app.state.settings.max_upload_bytes)
+    except UploadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from None
+    try:
+        model = (upload.field("model") or "").strip()
+        if not model or len(model) > 255:
+            raise HTTPException(status_code=422, detail="Name the model to transcribe with.")
+        if not upload.has_file("file"):
+            raise HTTPException(status_code=422, detail="Attach the audio file to transcribe (field 'file').")
+        raw_route = upload.field("route")
+        route = None
+        if raw_route:
+            try:
+                route = RouteCreate.model_validate_json(raw_route)
+            except ValidationError:
+                raise HTTPException(status_code=422, detail="The draft rule ('route') is not a valid rule.") from None
+        upload.drop("route")  # RMT's own field: never sent to the server
+        draft = await _check_test_access(request, user, model, route)
+    except BaseException:
+        upload.close()
+        raise
+    fields = {"model": model, **({"language": upload.field("language")} if upload.field("language") else {})}
+    return _run_test(request, _test_proxy(request, user, "audio.transcriptions", fields, draft, upload), _consume_transcript, on_close=upload.close)
 
 
 @router.get("/{route_id}", response_model=RouteOut)

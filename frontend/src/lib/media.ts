@@ -144,3 +144,74 @@ export function endpointIcon(endpoint: string | null | undefined): string | null
 export function endpointLabel(endpoint: string | null | undefined): string {
   return (endpoint && ENDPOINT_LABEL[endpoint]) ?? "";
 }
+
+// ---------------------------------------------------------------------------- what a rule applies to
+/** The routing UI's "Applies to" choices: a rule may route every endpoint (as before) or one kind of request. */
+export type AppliesTo = "all" | "text" | "embeddings" | "classify" | "stt" | "tts" | "image" | "video";
+
+export const APPLIES_TO: Array<{ value: AppliesTo; label: string; capabilities: Capability[] | null }> = [
+  { value: "all", label: "All requests", capabilities: null },
+  { value: "text", label: "Chat & completions", capabilities: ["chat", "completions"] },
+  { value: "embeddings", label: "Embeddings", capabilities: ["embeddings"] },
+  { value: "classify", label: "Classification", capabilities: ["classify"] },
+  { value: "stt", label: "Speech to text", capabilities: ["stt"] },
+  { value: "tts", label: "Text to speech", capabilities: ["tts"] },
+  { value: "image", label: "Images", capabilities: ["image"] },
+  { value: "video", label: "Video (experimental)", capabilities: ["video"] },
+];
+
+/** The choice a stored scope is; "custom" for a combination only the API can set (kept as it is). */
+export function appliesToOf(scope: readonly Capability[] | null | undefined): AppliesTo | "custom" {
+  if (!scope?.length) return "all";
+  return APPLIES_TO.find((o) => o.capabilities && sameCapabilities(o.capabilities, scope))?.value ?? "custom";
+}
+
+export function appliesToCapabilities(value: AppliesTo): Capability[] | null {
+  return APPLIES_TO.find((o) => o.value === value)?.capabilities ?? null;
+}
+
+/** "All requests", "Text to speech", or the capabilities of a custom scope. */
+export function scopeLabel(scope: readonly Capability[] | null | undefined): string {
+  const choice = appliesToOf(scope);
+  if (choice === "custom") return canonicalCapabilities(scope ?? []).map((c) => CAPABILITY_META[c].label).join(", ");
+  return APPLIES_TO.find((o) => o.value === choice)!.label;
+}
+
+/** How a server fits a rule's scope: `missing` = what of the scope it cannot serve; `none` = it serves none of it (a
+ * request the rule routes always skips it). Every server fits a rule for all requests. */
+export function scopeFit(backend: Pick<Backend, "provider_type" | "capabilities"> | undefined, scope: readonly Capability[] | null | undefined): { fit: "full" | "partial" | "none"; missing: Capability[] } {
+  if (!backend || !scope?.length) return { fit: "full", missing: [] };
+  const caps = capabilitiesOf(backend);
+  const missing = canonicalCapabilities(scope).filter((c) => !caps.includes(c));
+  return { fit: missing.length === 0 ? "full" : missing.length === scope.length ? "none" : "partial", missing };
+}
+
+/** Why a server is greyed out for a scope, or why some of its requests skip it ("" when it fits). */
+export function scopeFitReason(name: string, fit: ReturnType<typeof scopeFit>): string {
+  if (fit.fit === "full") return "";
+  const what = fit.missing.map((c) => CAPABILITY_META[c].label).join(", ");
+  return fit.fit === "none" ? `${name} cannot serve ${what}` : `${what} requests will skip ${name} (it cannot serve them)`;
+}
+
+/** What a server's names are, for the model pickers: voices on a speech server, classifiers on a classifier, ... */
+export function modelKind(backend: Pick<Backend, "provider_type" | "capabilities"> | undefined): string {
+  if (!backend) return "model";
+  const caps = capabilitiesOf(backend);
+  if (caps.length === 1 && caps[0] === "tts") return "voice";
+  if (caps.length === 1 && caps[0] === "classify") return "classifier";
+  if (caps.every((c) => c === "embeddings" || c === "classify")) return caps.length === 1 ? "embedding model" : "embedding / classifier";
+  if (caps.every((c) => c === "stt")) return "speech model";
+  if (caps.every((c) => c === "image")) return "image model";
+  return "model";
+}
+
+/** Tags of a server's model names in the pickers: what they are, and "manual" for names listed by hand. */
+export function modelTags(backend: Pick<Backend, "provider_type" | "capabilities" | "discovered_models" | "manual_models"> | undefined): Record<string, string> {
+  if (!backend) return {};
+  const kind = modelKind(backend);
+  const discovered = backend.discovered_models ?? [];
+  const tags: Record<string, string> = {};
+  for (const name of discovered) tags[name] = kind;
+  for (const name of backend.manual_models ?? []) if (!discovered.includes(name)) tags[name] = `${kind} · manual`;
+  return tags;
+}

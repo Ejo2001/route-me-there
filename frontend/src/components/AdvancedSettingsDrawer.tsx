@@ -23,7 +23,8 @@ import {
   type HeaderDraft,
   type SettingsDraft,
 } from "@/lib/advanced";
-import type { Backend, ParamName, SettingMode, TargetSettings, ThinkingLevel } from "@/lib/api";
+import type { Backend, Capability, ParamName, SettingMode, TargetSettings, ThinkingLevel } from "@/lib/api";
+import { CAPABILITY_META } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
 export interface AdvancedSettingsDrawerProps {
@@ -38,7 +39,12 @@ export interface AdvancedSettingsDrawerProps {
   /** A race / load balancer / group member: "Copy to all members" gives every member of the block these settings. */
   onCopyToMembers?: (settings: TargetSettings | null) => void;
   memberCount?: number;
+  /** What this target is sent for the rule (its server's capabilities within the rule's "Applies to"); undefined = unknown. */
+  capabilities?: Capability[];
 }
+
+/** The b64_json extra body an image target can use, so clients get images inline rather than URLs. */
+export const B64_EXTRA_BODY = '{\n  "response_format": "b64_json"\n}';
 
 const inputClass = "h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground disabled:opacity-50";
 
@@ -74,7 +80,7 @@ function Section({ title, description, icon: Icon, children }: { title: string; 
  * parameters, thinking, custom headers (stored encrypted, shown masked) and an extra body. Applies to the requests RMT
  * sends to this target only.
  */
-export function AdvancedSettingsDrawer({ open, onOpenChange, target, backend, settings, onApply, onCopyToMembers, memberCount }: AdvancedSettingsDrawerProps) {
+export function AdvancedSettingsDrawer({ open, onOpenChange, target, backend, settings, onApply, onCopyToMembers, memberCount, capabilities }: AdvancedSettingsDrawerProps) {
   const [draft, setDraft] = useState<SettingsDraft>(() => draftFromSettings(settings));
   // Reset only when the drawer opens: a later update of `settings` (a poll, a WebSocket event) must not wipe what
   // is being typed.
@@ -83,6 +89,10 @@ export function AdvancedSettingsDrawer({ open, onOpenChange, target, backend, se
   }, [open]);
   const { settings: result, problems } = useMemo(() => settingsFromDraft(draft), [draft]);
   const notes = providerNotes(backend?.provider_type);
+  // Parameters and thinking go to chat and completions only: a target that serves neither never gets them.
+  const textTarget = !capabilities || capabilities.some((c) => c === "chat" || c === "completions");
+  const serves = (capabilities ?? []).map((c) => CAPABILITY_META[c].label).join(", ");
+  const imageTarget = Boolean(capabilities?.includes("image"));
 
   const setParam = (name: ParamName, patch: Partial<SettingsDraft["params"][ParamName]>) => setDraft((d) => ({ ...d, params: { ...d.params, [name]: { ...d.params[name], ...patch } } }));
   const setHeader = (id: string, patch: Partial<HeaderDraft>) => setDraft((d) => ({ ...d, headers: d.headers.map((h) => (h.id === id ? { ...h, ...patch } : h)) }));
@@ -116,6 +126,12 @@ export function AdvancedSettingsDrawer({ open, onOpenChange, target, backend, se
         </DialogHeader>
 
         <div className="grid flex-1 content-start gap-4 overflow-y-auto px-6 py-4 scrollbar-thin">
+          {!textTarget && (
+            <p role="note" className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-700 dark:text-cyan-300" data-testid="media-target-note">
+              This target serves {serves} here: parameters and thinking apply to chat and completions only, so they are switched off. Custom headers and the extra body are sent.
+            </p>
+          )}
+          <fieldset disabled={!textTarget} className={cn("grid gap-4", !textTarget && "opacity-50")} data-testid="chat-only-settings">
           <Section title="Parameters" icon={SlidersHorizontal} description="Switch a parameter on to send it. Override replaces what the client sent; Default only fills it in when the client sent nothing.">
             <ul className="grid gap-2">
               {PARAM_SPECS.map((spec) => {
@@ -161,6 +177,7 @@ export function AdvancedSettingsDrawer({ open, onOpenChange, target, backend, se
               {notes.thinking} A model may still ignore it; the extra body below can send whatever it needs.
             </p>
           </Section>
+          </fieldset>
 
           <Section title="Custom headers" icon={KeyRound} description={`Up to ${MAX_HEADERS}, sent after RMT's own headers. Values are stored encrypted and never shown again. Authentication and framing headers cannot be replaced.`}>
             {draft.headers.length > 0 && (
@@ -210,6 +227,16 @@ export function AdvancedSettingsDrawer({ open, onOpenChange, target, backend, se
               spellCheck={false}
             />
             <FieldHint message={extra.problem} />
+            {imageTarget && !draft.extraBody.includes("response_format") && (
+              <p className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground" data-testid="b64-suggestion">
+                Image target: <code className="font-mono">{'{"response_format": "b64_json"}'}</code> returns images inline, so clients never get URLs into your network.
+                {!draft.extraBody.trim() && (
+                  <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => setDraft((d) => ({ ...d, extraBody: B64_EXTRA_BODY }))}>
+                    Use it
+                  </Button>
+                )}
+              </p>
+            )}
           </Section>
         </div>
 

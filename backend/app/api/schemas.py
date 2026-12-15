@@ -6,7 +6,7 @@ from datetime import datetime
 from collections.abc import Iterable
 from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator, model_serializer, model_validator
 
 from app.db.models import CAPABILITIES, DEFAULT_WORKSPACE, BackendStatus, OfflinePolicy, ProviderType, RoutingMode, UserRole, provider_capabilities
 from app.db.provider_matrix import PROVIDER_MATRIX
@@ -823,6 +823,20 @@ class RouteBase(BaseModel):
     # clients never wipe them); null clears them.
     primary_params: TargetSettingsIn | None = None
     fallback_params: TargetSettingsIn | None = None
+    # "Applies to": the capabilities (endpoint kinds) this rule routes, e.g. ["tts"]; other requests for its name go on
+    # to the "*" rule / smart auto-routing. null = every endpoint. Left out on an update: what is stored stays.
+    applies_to: list[str] | None = None
+
+    @field_validator("applies_to", mode="before")
+    @classmethod
+    def _applies_to(cls, value):
+        if value is None:
+            return None
+        if value == []:
+            raise ValueError("applies_to needs at least one capability (or null for every endpoint)")
+        names = clean_capabilities(value)
+        # every capability ticked is the same as "every endpoint": stored as null, the way rules always were
+        return None if names is None or set(names) == set(CAPABILITIES) else names
 
     @field_validator("workspace", mode="before")
     @classmethod
@@ -906,6 +920,9 @@ class RouteOut(BaseModel):
     # Advanced Settings, header values masked (`ref` says where each is stored).
     primary_params: TargetSettingsOut | None = None
     fallback_params: TargetSettingsOut | None = None
+    # "Applies to" (capabilities). Only present when the rule has one: a rule that applies to every endpoint is
+    # returned exactly as before it existed.
+    applies_to: list[str] | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -913,6 +930,13 @@ class RouteOut(BaseModel):
     @classmethod
     def _masked(cls, value):
         return _settings_out(value)
+
+    @model_serializer(mode="wrap")
+    def _without_unset_scope(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("applies_to") is None:
+            data.pop("applies_to", None)
+        return data
 
     @classmethod
     def from_model(cls, route) -> "RouteOut":
@@ -927,11 +951,21 @@ class RouteOut(BaseModel):
         return out
 
 
+TestMode = Literal["chat", "classify", "tts", "image"]
+
+
 class RouteTestRequest(BaseModel):
-    """Visual builder "Test Request" block: one real chat request through the routing engine."""
+    """Visual builder "Test Request" block: one real request through the routing engine. `mode` picks the endpoint
+    (chat, classification, text to speech or image generation; speech to text uploads a file to its own route) and
+    `prompt` is its text: the message, the text to classify or speak, or what to draw."""
 
     model: str = Field(min_length=1, max_length=255)
+    mode: TestMode = "chat"
     prompt: str = Field(default="Reply with a short greeting.", min_length=1, max_length=4000)
+    # tts: the voice to ask for (servers that pick the voice by model ignore it).
+    voice: str | None = Field(default=None, max_length=128)
+    # image: ask for base64 (response_format b64_json); off for servers that refuse the field (they answer base64 anyway).
+    b64: bool = True
     # No cap by default: reasoning models spend their first tokens thinking, so a small limit ends the test
     # before any answer text is written.
     max_tokens: int | None = Field(default=None, ge=1, le=32768)

@@ -15,6 +15,8 @@ export interface ModelComboboxProps {
   emptyOptionLabel?: string;
   /** Display labels for special option values (e.g. "*" -> "* (Any Model — Catch-All)"). */
   labels?: Record<string, string>;
+  /** A small tag after an option, saying what it is (e.g. "voice", "classifier · manual"). */
+  tags?: Record<string, string>;
   className?: string;
   autoFocus?: boolean;
   disabled?: boolean;
@@ -26,7 +28,7 @@ export interface ModelComboboxProps {
 }
 
 /** Text input + filtered dropdown: pick any discovered model or type a brand-new custom model name. */
-export function ModelCombobox({ id, value, onChange, options, placeholder, emptyOptionLabel, labels, className, autoFocus, disabled, onCommit, ...rest }: ModelComboboxProps) {
+export function ModelCombobox({ id, value, onChange, options, placeholder, emptyOptionLabel, labels, tags, className, autoFocus, disabled, onCommit, ...rest }: ModelComboboxProps) {
   const generated = useId();
   const inputId = id ?? generated;
   const listId = `${inputId}-list`;
@@ -135,6 +137,11 @@ export function ModelCombobox({ id, value, onChange, options, placeholder, empty
               onClick={() => pick(item.value)}
             >
               {item.label}
+              {!item.custom && tags?.[item.value] && (
+                <span className="ml-2 rounded bg-muted px-1 py-px font-sans text-[10px] font-normal text-muted-foreground" data-testid="model-tag">
+                  {tags[item.value]}
+                </span>
+              )}
             </li>
           ))}
         </ul>

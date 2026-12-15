@@ -1,0 +1,262 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AdvancedSettingsDrawer } from "@/components/AdvancedSettingsDrawer";
+import { FlowCanvas, testKindFor } from "@/components/FlowCanvas";
+import { RuleBuilderModal } from "@/components/RuleBuilderModal";
+import { api, routeToInput, type Backend, type Route } from "@/lib/api";
+import { compileFlow, describeFlow, flowFromRoute, newFlow, newStep, scopeWarnings, type Flow } from "@/lib/flow";
+import { appliesToCapabilities, appliesToOf, modelKind, modelTags, scopeFit, scopeFitReason, scopeLabel } from "@/lib/media";
+
+const server = (id: number, name: string, over: Partial<Backend> = {}): Backend => ({
+  id, name, provider_type: "openai_compat", base_url: `http://${name}:8000`, health_check_path: "/v1/models", status: "ONLINE", last_latency_ms: 10,
+  last_checked_at: null, wol_enabled: false, mac_address: null, broadcast_ip: "255.255.255.255", wol_port: 9, wol_webhook_url: null,
+  wol_timeout_seconds: 60, wol_check_interval_seconds: 60, is_enabled: true, discovered_models: [], models_synced_at: null, has_api_key: false, has_webhook_token: false,
+  created_at: "", updated_at: "", capabilities: ["chat", "completions", "embeddings"], ...over,
+});
+const llm = server(1, "gpu-box", { provider_type: "llamacpp", discovered_models: ["llama3"] });
+const kokoro = server(2, "kokoro", { capabilities: ["tts"], discovered_models: ["af_heart"], manual_models: ["bf_emma"] });
+const judge = server(3, "judge", { provider_type: "tei", capabilities: ["embeddings", "classify"], discovered_models: ["sentiment"] });
+const mixed = server(4, "omni", { capabilities: ["chat", "tts"] });
+const backends = [llm, kokoro, judge, mixed];
+const byId = new Map(backends.map((b) => [b.id, b]));
+
+const route = (over: Partial<Route> = {}): Route =>
+  ({
+    id: 9, public_model_name: "narrator", routing_mode: "PRIMARY_FALLBACK", primary_backend_id: 2, primary_upstream_model: "af_heart", fallback_backend_id: null, fallback_upstream_model: null,
+    offline_policy: "FAIL_IMMEDIATELY", fallback_wake_primary: false, fallback_wake_if_sleeping: false, is_enabled: true, workspace: "Default", race_targets: [], race_strategy: "complete",
+    timeout_seconds: null, primary_backend_name: "kokoro", fallback_backend_name: null, created_at: "", updated_at: "", ...over,
+  }) as Route;
+
+function renderCanvas(flows: Flow[]) {
+  const onChange = vi.fn<(flow: Flow) => void>();
+  render(<FlowCanvas flows={flows} dirtyKeys={new Set<string>()} activeKey={flows[0]?.key ?? null} backends={backends} allModels={["narrator"]} savingKey={null} onChange={onChange} onActivate={vi.fn()} onSave={vi.fn()} onDiscard={vi.fn()} onDelete={vi.fn()} onOpenBuilder={vi.fn()} />);
+  return onChange;
+}
+
+beforeEach(() => window.localStorage.clear());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("what a rule applies to", () => {
+  it("round-trips through the flow, and a rule that never had one sends exactly what it always did", () => {
+    const scoped = flowFromRoute(route({ applies_to: ["tts"] }));
+    expect(scoped.appliesTo).toEqual(["tts"]);
+    expect(compileFlow(scoped, byId).input?.applies_to).toEqual(["tts"]);
+    const plain = flowFromRoute(route());
+    expect(plain.appliesTo).toBeUndefined();
+    expect(compileFlow(plain, byId).input).not.toHaveProperty("applies_to");
+    expect(compileFlow({ ...scoped, appliesTo: null }, byId).input?.applies_to).toBeNull(); // switched back to every endpoint
+    expect(routeToInput(route())).not.toHaveProperty("applies_to");
+    expect(routeToInput(route({ applies_to: ["classify"] })).applies_to).toEqual(["classify"]);
+  });
+
+  it("maps the choices to capabilities and keeps a custom one as it is", () => {
+    expect(appliesToCapabilities("text")).toEqual(["chat", "completions"]);
+    expect(appliesToCapabilities("all")).toBeNull();
+    expect(appliesToOf(["completions", "chat"])).toBe("text");
+    expect(appliesToOf(null)).toBe("all");
+    expect(appliesToOf(["chat", "tts"])).toBe("custom");
+    expect(scopeLabel(["chat", "tts"])).toBe("Chat, Text to speech");
+    expect(scopeLabel(["classify"])).toBe("Classification");
+    expect(testKindFor(["tts"])).toBe("tts");
+    expect(testKindFor(["chat", "completions"])).toBe("chat");
+    expect(testKindFor(null)).toBe("chat");
+  });
+
+  it("knows which servers fit a scope and why the others do not", () => {
+    expect(scopeFit(kokoro, ["tts"]).fit).toBe("full");
+    expect(scopeFit(llm, ["tts"])).toEqual({ fit: "none", missing: ["tts"] });
+    expect(scopeFit(mixed, ["chat", "completions"])).toEqual({ fit: "partial", missing: ["completions"] });
+    expect(scopeFit(llm, null).fit).toBe("full"); // a rule for every endpoint fits every server
+    expect(scopeFitReason("gpu-box", scopeFit(llm, ["tts"]))).toBe("gpu-box cannot serve Text to speech");
+    expect(scopeFitReason("omni", scopeFit(mixed, ["chat", "completions"]))).toBe("Completions requests will skip omni (it cannot serve them)");
+    const group = newFlow({ key: "g", model: "narrator", kind: "group", appliesTo: ["tts"], group: { key: "gb", members: [newStep({ key: "m1", backend_id: 2 }), newStep({ key: "m2", backend_id: 1 })] } });
+    expect(scopeWarnings(group, byId)).toEqual([{ stepKey: "m2", backendId: 1, fit: "none", reason: "gpu-box cannot serve Text to speech" }]);
+    expect(scopeWarnings({ ...group, appliesTo: undefined }, byId)).toEqual([]);
+  });
+
+  it("names a server's models for what they are", () => {
+    expect(modelKind(kokoro)).toBe("voice");
+    expect(modelKind(judge)).toBe("embedding / classifier");
+    expect(modelKind(server(5, "c", { capabilities: ["classify"] }))).toBe("classifier");
+    expect(modelKind(llm)).toBe("model");
+    expect(modelTags(kokoro)).toEqual({ af_heart: "voice", bf_emma: "voice · manual" });
+  });
+
+  it("reads as a sentence of its own kind", () => {
+    const flow = flowFromRoute(route({ applies_to: ["tts"] }));
+    expect(describeFlow(flow, byId)).toBe("If a Text to speech request asks for `narrator` ➔ send to `kokoro` (`af_heart`) (error if unavailable).");
+    expect(describeFlow(flowFromRoute(route()), byId)).toMatch(/^If requested model == `narrator` ➔ /);
+  });
+});
+
+describe("the visual builder for media and classification", () => {
+  it("offers Applies to on the trigger, defaulting to all requests", () => {
+    const flow = flowFromRoute(route());
+    const onChange = renderCanvas([flow]);
+    const select = screen.getByLabelText("Applies to") as HTMLSelectElement;
+    expect(select).toHaveValue("all");
+    expect([...select.options].map((o) => o.textContent)).toEqual(["All requests", "Chat & completions", "Embeddings", "Classification", "Speech to text", "Text to speech", "Images", "Video (experimental)"]);
+    fireEvent.change(select, { target: { value: "tts" } });
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ appliesTo: ["tts"] }));
+  });
+
+  it("warns on a server block that cannot serve what the rule applies to, without blocking it", () => {
+    const flow = { ...flowFromRoute(route({ applies_to: ["tts"], primary_backend_id: 1 })) };
+    renderCanvas([flow]);
+    expect(screen.getByLabelText("Applies to")).toHaveValue("tts");
+    expect(screen.getByTestId("applies-to-hint")).toHaveTextContent("Other requests for this name skip this rule");
+    expect(screen.getByTestId("scope-warning")).toHaveTextContent("gpu-box cannot serve Text to speech");
+  });
+
+  it("shows every server's capabilities in the picker and greys out those that cannot serve the rule", () => {
+    renderCanvas([flowFromRoute(route({ applies_to: ["tts"] }))]);
+    fireEvent.keyDown(screen.getByLabelText("Server"), { key: "ArrowDown" });
+    const llmOption = screen.getByTestId("server-option-1");
+    expect(llmOption).toHaveAttribute("data-disabled");
+    expect(llmOption).toHaveTextContent("gpu-box cannot serve Text to speech");
+    expect(within(llmOption).getByTestId("capability-icons")).toHaveTextContent("💬📝🧮");
+    expect(screen.getByTestId("server-option-2")).not.toHaveAttribute("data-disabled");
+    expect(screen.getByTestId("server-option-4")).not.toHaveAttribute("data-disabled"); // serves tts (and chat)
+    expect(screen.getByTestId("server-option-2")).toHaveAccessibleDescription(/Serves: Text to speech/);
+  });
+
+  it("labels the models on a server: voices, and names listed by hand", () => {
+    renderCanvas([flowFromRoute(route({ applies_to: ["tts"], primary_upstream_model: "narrator" }))]);
+    fireEvent.focus(screen.getByLabelText("Model on this server"));
+    const tags = screen.getAllByTestId("model-tag").map((t) => t.textContent);
+    expect(tags).toEqual(["voice", "voice · manual"]);
+  });
+
+  it("explains on a race that media and classification are balanced, not raced", () => {
+    const race = flowFromRoute(route({ routing_mode: "RACE_FASTEST", primary_backend_id: null, race_targets: [{ backend_id: 2, upstream_model_name: "x", priority_weight: 1, wake_if_sleeping: false }, { backend_id: 4, upstream_model_name: "x", priority_weight: 1, wake_if_sleeping: false }] }));
+    renderCanvas([race]);
+    expect(screen.getByTestId("race-balances-media")).toHaveTextContent("the race acts as a load balancer for them");
+  });
+
+  it("marks load balancer members that cannot serve the rule", () => {
+    const balancer = flowFromRoute(route({ routing_mode: "BALANCER", primary_backend_id: null, applies_to: ["classify"], race_targets: [{ backend_id: 3, upstream_model_name: "sentiment", priority_weight: 1, wake_if_sleeping: false }, { backend_id: 1, upstream_model_name: "x", priority_weight: 1, wake_if_sleeping: false }] }));
+    renderCanvas([balancer]);
+    const node = within(screen.getByTestId("balancer-node"));
+    expect(node.getByTestId("scope-warning")).toHaveTextContent("gpu-box cannot serve Classification");
+    expect(node.getAllByTestId("capability-icons").map((i) => i.textContent)).toEqual(["🧮🏷️", "💬📝🧮"]);
+  });
+});
+
+describe("the live test's request types", () => {
+  async function testNode(flow: Flow) {
+    renderCanvas([flow]);
+    fireEvent.click(screen.getByRole("button", { name: "Add Test Request (Live Simulator)" }));
+    return within(await screen.findByTestId("test-node"));
+  }
+
+  it("classifies and shows the labels as a bar list", async () => {
+    const test = vi.spyOn(api.routes, "test").mockResolvedValue({
+      request_id: "r", requested_model: "verdict", status_code: 200, backend: "judge", endpoint: "classify",
+      classification: [{ index: 0, label: "positive", probs: [0.1, 0.9], num_classes: 2, labels: ["negative", "positive"] }],
+    });
+    const node = await testNode(flowFromRoute(route({ public_model_name: "verdict", primary_backend_id: 3, primary_upstream_model: "sentiment", applies_to: ["classify"] })));
+    expect(node.getByTestId("test-mode-hint")).toHaveTextContent("The wired rule applies to Classification");
+    fireEvent.change(node.getByLabelText("Request type"), { target: { value: "classify" } });
+    expect(node.queryByTestId("test-mode-hint")).toBeNull();
+    expect(node.getByText("Text to Classify")).toBeInTheDocument();
+    fireEvent.change(node.getByLabelText("Test prompt"), { target: { value: "Loved it" } });
+    fireEvent.click(node.getByLabelText("Run Test"));
+    expect(test.mock.calls[0][0]).toMatchObject({ model: "verdict", prompt: "Loved it", mode: "classify" });
+    await waitFor(() => expect(node.getByTestId("test-label")).toHaveTextContent("positive"));
+    const bars = node.getByLabelText("Probabilities for input 1"); // unmeasured nodes are hidden in jsdom: query by label
+    expect([...bars.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["negative10.0%", "positive90.0%"]);
+    expect(JSON.parse(window.localStorage.getItem("rmt-flow-test-blocks")!)[0]).toMatchObject({ mode: "classify" });
+  });
+
+  it("speaks: the audio plays in the block", async () => {
+    const createObjectURL = vi.fn(() => "blob:audio-1");
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }));
+    const test = vi.spyOn(api.routes, "test").mockResolvedValue({ request_id: "r", requested_model: "narrator", status_code: 200, audio: { content_type: "audio/wav", b64: btoa("RIFF....WAVE"), bytes: 12 } });
+    const node = await testNode(flowFromRoute(route({ applies_to: ["tts"] })));
+    fireEvent.change(node.getByLabelText("Request type"), { target: { value: "tts" } });
+    fireEvent.change(node.getByLabelText("Voice"), { target: { value: "Kore" } });
+    fireEvent.click(node.getByLabelText("Run Test"));
+    expect(test.mock.calls[0][0]).toMatchObject({ mode: "tts", voice: "Kore" });
+    await waitFor(() => expect(node.getByLabelText("Spoken answer")).toHaveAttribute("src", "blob:audio-1"));
+    expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+  });
+
+  it("draws: an inline image is shown, a URL never is", async () => {
+    const test = vi.spyOn(api.routes, "test").mockResolvedValueOnce({ request_id: "r", requested_model: "narrator", status_code: 200, image: { content_type: "image/png", b64: "iVBORw0KGgo=", count: 1 } });
+    const node = await testNode(flowFromRoute(route({ applies_to: ["image"] })));
+    fireEvent.change(node.getByLabelText("Request type"), { target: { value: "image" } });
+    fireEvent.click(node.getByLabelText("Run Test"));
+    expect(test.mock.calls[0][0]).toMatchObject({ mode: "image", b64: true });
+    await waitFor(() => expect(node.getByAltText("Generated image")).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo="));
+    test.mockResolvedValueOnce({ request_id: "r", requested_model: "narrator", status_code: 200, image: { url_withheld: true, count: 1 } });
+    fireEvent.click(node.getByLabelText("Ask for base64 (b64_json)"));
+    fireEvent.click(node.getByLabelText("Run Test"));
+    await waitFor(() => expect(node.getByTestId("test-image-url")).toHaveTextContent("never loads"));
+    expect(test.mock.calls[1][0]).toMatchObject({ mode: "image", b64: false });
+    expect(node.queryByRole("img")).toBeNull();
+  });
+
+  it("transcribes an uploaded file and never runs without one", async () => {
+    const transcribe = vi.spyOn(api.routes, "testTranscribe").mockResolvedValue({ request_id: "r", requested_model: "narrator", status_code: 200, transcript: "hello world" });
+    const node = await testNode(flowFromRoute(route({ applies_to: ["stt"] })));
+    fireEvent.change(node.getByLabelText("Request type"), { target: { value: "stt" } });
+    expect(node.getByLabelText("Run Test")).toBeDisabled();
+    const file = new File([new Uint8Array([82, 73, 70, 70])], "clip.wav", { type: "audio/wav" });
+    fireEvent.change(node.getByLabelText("Audio file to transcribe"), { target: { files: [file] } });
+    fireEvent.change(node.getByLabelText("Language (optional)"), { target: { value: "sv" } });
+    fireEvent.click(node.getByLabelText("Run Test"));
+    expect(transcribe.mock.calls[0][0]).toMatchObject({ model: "narrator", file, filename: "clip.wav", language: "sv" });
+    await waitFor(() => expect(node.getByTestId("test-transcript")).toHaveTextContent("hello world"));
+    expect(JSON.stringify(JSON.parse(window.localStorage.getItem("rmt-flow-test-blocks")!))).not.toContain("clip.wav"); // the file is never stored
+  });
+
+  it("does not test video", async () => {
+    const node = await testNode(flowFromRoute(route()));
+    fireEvent.change(node.getByLabelText("Request type"), { target: { value: "video" } });
+    expect(node.getByTestId("test-video-note")).toHaveTextContent("Video is experimental");
+    expect(node.getByLabelText("Run Test")).toBeDisabled();
+  });
+});
+
+describe("Advanced Settings of a media or classification target", () => {
+  it("switches parameters and thinking off with a note, and keeps headers and the extra body", () => {
+    render(<AdvancedSettingsDrawer open onOpenChange={() => {}} target="Route to Server · kokoro" backend={kokoro} settings={null} onApply={() => {}} capabilities={["tts"]} />);
+    expect(screen.getByTestId("media-target-note")).toHaveTextContent("This target serves Text to speech here");
+    expect(screen.getByTestId("chat-only-settings")).toBeDisabled();
+    expect(screen.getByLabelText("Set Temperature")).toBeDisabled();
+    expect(screen.getByLabelText("Thinking level")).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Add header/ })).toBeEnabled();
+    expect(screen.getByLabelText("Extra body (JSON)")).toBeEnabled();
+    expect(screen.queryByTestId("b64-suggestion")).toBeNull();
+  });
+
+  it("suggests base64 images for an image target", () => {
+    render(<AdvancedSettingsDrawer open onOpenChange={() => {}} target="Route to Server · sdxl" backend={kokoro} settings={null} onApply={() => {}} capabilities={["image"]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Use it" }));
+    expect(JSON.parse((screen.getByLabelText("Extra body (JSON)") as HTMLTextAreaElement).value)).toEqual({ response_format: "b64_json" });
+    expect(screen.queryByTestId("b64-suggestion")).toBeNull();
+  });
+
+  it("leaves a chat target as it was", () => {
+    render(<AdvancedSettingsDrawer open onOpenChange={() => {}} target="Route to Server · gpu-box" backend={llm} settings={null} onApply={() => {}} capabilities={["chat", "completions", "embeddings"]} />);
+    expect(screen.queryByTestId("media-target-note")).toBeNull();
+    expect(screen.getByLabelText("Set Temperature")).toBeEnabled();
+  });
+});
+
+describe("the rule form", () => {
+  it("sets what the rule applies to and warns about servers that cannot serve it", () => {
+    render(
+      <MemoryRouter>
+        <RuleBuilderModal open onOpenChange={() => {}} initial={flowFromRoute(route({ primary_backend_id: 1 }))} backends={backends} allModels={[]} onSaved={() => {}} />
+      </MemoryRouter>,
+    );
+    fireEvent.change(screen.getByLabelText("Applies to"), { target: { value: "tts" } });
+    expect(screen.getByTestId("scope-warning")).toHaveTextContent("gpu-box cannot serve Text to speech");
+    expect(screen.getByTestId("rule-sentence")).toHaveTextContent("If a Text to speech request asks for narrator");
+  });
+});

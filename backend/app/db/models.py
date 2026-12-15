@@ -337,6 +337,9 @@ class ModelRoute(Base):
     # parameters, thinking level, extra body and encrypted custom headers. NULL = the request passes as the client sent it.
     primary_params: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     fallback_params: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # "Applies to" (migration 0019): the capabilities (endpoint kinds) this rule routes, e.g. ["tts"]. A request of any
+    # other kind does not match it and goes on to the "*" rule / smart auto-routing. NULL = every endpoint (as before).
+    applies_to: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -348,6 +351,9 @@ class ModelRoute(Base):
     fallback_backend: Mapped[BackendServer | None] = relationship(
         "BackendServer", foreign_keys=[fallback_backend_id], lazy="selectin"
     )
+    def applies_to_capability(self, capability: str) -> bool:
+        return self.applies_to is None or capability in self.applies_to
+
     race_targets: Mapped[list["ModelRouteRaceTarget"]] = relationship(
         "ModelRouteRaceTarget",
         back_populates="route",

@@ -234,6 +234,8 @@ export interface Route {
   /** Advanced Settings of the primary / fallback target (header values masked). */
   primary_params?: TargetSettings | null;
   fallback_params?: TargetSettings | null;
+  /** "Applies to": the endpoint kinds (capabilities) this rule routes; absent = every endpoint. */
+  applies_to?: Capability[] | null;
   created_at: string;
   updated_at: string;
 }
@@ -257,6 +259,8 @@ export interface RouteInput {
   /** Left out: the server keeps what is stored; null clears them. */
   primary_params?: TargetSettings | null;
   fallback_params?: TargetSettings | null;
+  /** Endpoint kinds the rule routes; null = every endpoint. Left out: the server keeps what is stored. */
+  applies_to?: Capability[] | null;
 }
 
 /** How a race is won: first complete answer (default), first generated token, or first HTTP 200 ("ping"). */
@@ -567,7 +571,20 @@ export interface RouteTestResult {
   prompt_tokens?: number | null;
   completion_tokens?: number | null;
   total_tokens?: number | null;
+  /** The endpoint the test went through (chat, classify, audio.speech, images.generations, audio.transcriptions). */
+  endpoint?: string;
+  /** classify: one entry per input (the label, and the probabilities in class order; `labels` when the server names them). */
+  classification?: Array<{ index: number; label: string; probs?: number[]; num_classes?: number; labels?: string[] }>;
+  /** tts: the audio, base64. */
+  audio?: { content_type: string; b64: string; bytes: number };
+  /** image: the first image, base64 (`url_withheld`: the server answered a URL, which is never loaded). */
+  image?: { content_type?: string; b64?: string; url_withheld?: boolean; count: number };
+  /** stt: the transcript. */
+  transcript?: string;
 }
+
+/** What the live test sends: chat, or one of the other endpoints (speech to text uploads a file: `runTranscribeTest`). */
+export type TestMode = "chat" | "classify" | "tts" | "image";
 
 /** Engine event of a test request (ROUTE_DECISION, FALLBACK, WAKING, STREAM_STARTED, ...). */
 export interface RouteTestEvent {
@@ -732,7 +749,10 @@ export function parseSseBlocks(buffer: string): { events: Array<{ event: string;
  * `onRoute` gets every engine event, `onDelta` the streamed text, the promise resolves with the final result.
  */
 /** `route`: an unsaved canvas draft the request should follow instead of the saved rules (nothing is stored). */
-async function runRouteTest(input: { model: string; prompt?: string; max_tokens?: number; route?: RouteInput }, handlers: RouteTestHandlers = {}): Promise<RouteTestResult> {
+async function runRouteTest(
+  input: { model: string; prompt?: string; max_tokens?: number; route?: RouteInput; mode?: TestMode; voice?: string; b64?: boolean },
+  handlers: RouteTestHandlers = {},
+): Promise<RouteTestResult> {
   const response = await fetch("/api/admin/routes/test", {
     method: "POST",
     credentials: "include",
@@ -740,6 +760,21 @@ async function runRouteTest(input: { model: string; prompt?: string; max_tokens?
     body: JSON.stringify(input),
     signal: handlers.signal,
   });
+  return readTestStream(response, handlers);
+}
+
+/** Speech to text in the live test: the audio file is uploaded (at most the gateway's MAX_UPLOAD_MB) and transcribed. */
+async function runTranscribeTest(input: { model: string; file: Blob; filename?: string; language?: string; route?: RouteInput }, handlers: RouteTestHandlers = {}): Promise<RouteTestResult> {
+  const form = new FormData();
+  form.append("model", input.model);
+  if (input.language) form.append("language", input.language);
+  if (input.route) form.append("route", JSON.stringify(input.route));
+  form.append("file", input.file, input.filename ?? "audio");
+  const response = await fetch("/api/admin/routes/test/transcribe", { method: "POST", credentials: "include", headers: { Accept: "text/event-stream" }, body: form, signal: handlers.signal });
+  return readTestStream(response, handlers);
+}
+
+async function readTestStream(response: Response, handlers: RouteTestHandlers): Promise<RouteTestResult> {
   if (!response.ok || !response.body) {
     let body: unknown = null;
     try {
@@ -838,6 +873,7 @@ export const api = {
     update: (id: number, input: RouteInput) => request<Route>(`/api/admin/routes/${id}`, { method: "PUT", json: input }),
     remove: (id: number) => request<void>(`/api/admin/routes/${id}`, { method: "DELETE" }),
     test: runRouteTest,
+    testTranscribe: runTranscribeTest,
   },
   keys: {
     list: () => request<ApiKey[]>("/api/admin/keys"),
@@ -879,6 +915,8 @@ export function routeToInput(route: Route): RouteInput {
     // masked header values come back with their ref, so the stored values are kept
     primary_params: route.primary_params ?? null,
     fallback_params: route.fallback_params ?? null,
+    // only a rule with a scope carries one (left out, the server keeps what is stored)
+    ...(route.applies_to?.length ? { applies_to: route.applies_to } : {}),
   };
 }
 

@@ -257,12 +257,18 @@ class RouterEngine:
         # Servers are only sent what they serve (`BackendServer.capabilities`). Servers without stored capabilities serve
         # chat / completions / embeddings, so for those endpoints every filter below keeps every server.
         capability = capability_of(request.endpoint)
+        # A rule whose "Applies to" leaves this endpoint out does not match it (NULL = every endpoint, as always).
         if request.route_override is not None:
             route = request.route_override
+            if not route.applies_to_capability(capability):
+                raise RoutingError(
+                    400, f"Rule '{route.public_model_name}' applies only to {_scope(route)} requests, not {path_of(request.endpoint)}.",
+                    "capability_not_supported", "invalid_request_error",
+                )
             if request.allowed_backend_ids is not None:
                 _restrict_route(route, request.allowed_backend_ids)
         else:
-            route = await self._load_route(model, request.allowed_backend_ids)
+            route = await self._load_route(model, request.allowed_backend_ids, capability)
             if (
                 route is not None and route.public_model_name == CATCH_ALL and model != CATCH_ALL
                 and self._gateway.smart_auto_routing_enabled and _incapable_targets(route, capability)
@@ -281,12 +287,15 @@ class RouterEngine:
             _restrict_capability(route, capability)
         candidates: list[BackendServer] = []
         if route is None and not self._gateway.smart_auto_routing_enabled:
+            await self._refuse_left_out(model, request.endpoint, capability)
             raise RoutingError(
                 404, f"Model '{model}' is not routed (Smart Auto-Routing is disabled).", "model_not_routed", "invalid_request_error",
             )
         if route is None:
             hosting = await self._load_auto_candidates(model, request.allowed_backend_ids)
             candidates = [b for b in hosting if b.supports(capability)]
+            if not candidates:
+                await self._refuse_left_out(model, request.endpoint, capability)
             if hosting and not candidates:
                 raise RoutingError(
                     400,
@@ -398,12 +407,17 @@ class RouterEngine:
             )
         ).scalars().unique().one_or_none()
 
-    async def _load_route(self, public_model: str, allowed: set[int] | None = None) -> ModelRoute | None:
-        """The rule for `public_model`, else the "*" catch-all rule, restricted to the caller's allowed servers."""
+    async def _load_route(self, public_model: str, allowed: set[int] | None = None, capability: str | None = None) -> ModelRoute | None:
+        """The rule for `public_model`, else the "*" catch-all rule, restricted to the caller's allowed servers. With
+        `capability`, a rule whose "Applies to" leaves it out does not count (a rule without one applies to all)."""
         async with self._sessions() as session:
             route = await self._select_route(session, public_model)
+            if route is not None and capability is not None and not route.applies_to_capability(capability):
+                route = None
             if route is None and public_model != CATCH_ALL:
                 route = await self._select_route(session, CATCH_ALL)
+                if route is not None and capability is not None and not route.applies_to_capability(capability):
+                    route = None
             if route is None:
                 return None
             # Touch relationships so they are loaded before the session closes.
@@ -412,6 +426,18 @@ class RouterEngine:
         if allowed is not None:
             _restrict_route(route, allowed)
         return route
+
+    async def _refuse_left_out(self, model: str, endpoint: str, capability: str) -> None:
+        """Nothing routes this request: when that is because the model's own rule applies to other endpoints only,
+        say so (400) instead of "not found"."""
+        async with self._sessions() as session:
+            rule = await self._select_route(session, model)
+        if rule is not None and not rule.applies_to_capability(capability):
+            raise RoutingError(
+                400,
+                f"Rule '{model}' applies only to {_scope(rule)} requests, and nothing else routes {path_of(endpoint)} for '{model}'.",
+                "capability_not_supported", "invalid_request_error",
+            )
 
     # ------------------------------------------------------------------ helpers
     async def _attempt(
@@ -1303,6 +1329,17 @@ def _restrict_route(route: ModelRoute, allowed: set[int]) -> None:
         route.fallback_backend = None
         route.fallback_backend_id = None
     route.race_targets = [t for t in route.race_targets if t.backend is not None and t.backend.id in allowed]
+
+
+SCOPE_LABELS = {
+    "chat": "chat", "completions": "completions", "embeddings": "embeddings", "classify": "classification",
+    "stt": "speech to text", "tts": "text to speech", "image": "image", "video": "video",
+}
+
+
+def _scope(route: ModelRoute) -> str:
+    """What a rule's "Applies to" covers, for errors: "text to speech", "chat / completions"."""
+    return " / ".join(SCOPE_LABELS.get(c, c) for c in route.applies_to or [])
 
 
 def _rule_targets(route: ModelRoute) -> list[BackendServer]:

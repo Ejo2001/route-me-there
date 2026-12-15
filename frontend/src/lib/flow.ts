@@ -13,7 +13,8 @@
  * live plain-English sentence. Framework-free so it is unit tested directly.
  */
 import { normalizeSettings, scrubHeaderValues, settingsProblems } from "./advanced";
-import { modelNamesOf, type Backend, type RaceStrategy, type Route, type RouteInput, type TargetSettings } from "./api";
+import { modelNamesOf, type Backend, type Capability, type RaceStrategy, type Route, type RouteInput, type TargetSettings } from "./api";
+import { canonicalCapabilities, scopeFit, scopeFitReason, scopeLabel } from "./media";
 
 /** Trigger value meaning "any model": the rule catches every request without a more specific rule. */
 export const CATCH_ALL = "*";
@@ -34,6 +35,21 @@ export function modelMissingOnServer(server: Pick<Backend, "discovered_models" |
   return !known.some((m) => sameModel(m, wanted));
 }
 /** Workspace every rule belongs to unless the user files it elsewhere. */
+/** Every server of a flow that cannot serve all of what the rule applies to, with why (the engine skips it for those
+ * requests; this only warns). Empty for a rule that applies to every endpoint. */
+export function scopeWarnings(flow: Flow, backendsById: Map<number, Backend>): Array<{ stepKey: string; backendId: number; fit: "partial" | "none"; reason: string }> {
+  if (!flow.appliesTo?.length) return [];
+  const steps = [flow.primary, flow.fallback, ...flow.race, ...(flow.group?.members ?? [])].filter((s): s is FlowStep => Boolean(s && s.backend_id !== null));
+  const out: Array<{ stepKey: string; backendId: number; fit: "partial" | "none"; reason: string }> = [];
+  for (const step of steps) {
+    const backend = backendsById.get(step.backend_id!);
+    if (!backend) continue;
+    const fit = scopeFit(backend, flow.appliesTo);
+    if (fit.fit !== "full") out.push({ stepKey: step.key, backendId: backend.id, fit: fit.fit, reason: scopeFitReason(backend.name, fit) });
+  }
+  return out;
+}
+
 export const DEFAULT_WORKSPACE = "Default";
 
 export interface Position {
@@ -132,6 +148,12 @@ export interface Flow {
   group?: GroupBlock | null;
   /** Load Balancer block (in use when `kind === "balancer"`; its backends are `race`). */
   balancer?: BalancerBlock | null;
+  /**
+   * "Applies to": the endpoint kinds the rule routes. undefined = every endpoint and never set (the rule's payload
+   * carries no `applies_to` at all, as before it existed); null = every endpoint, set explicitly (sent as null, so a
+   * scope is cleared on the server).
+   */
+  appliesTo?: Capability[] | null;
 }
 
 let counter = 0;
@@ -167,6 +189,11 @@ export function flowsInWorkspace<T extends { workspace?: string | null }>(flows:
  * (`loadTimeoutStyles()`): as a Timeout block (gate / chain) or inline on the Route to Server block.
  */
 export function flowFromRoute(route: Route, timeoutStyle?: TimeoutStyle): Flow {
+  const flow = flowOfRoute(route, timeoutStyle);
+  return route.applies_to?.length ? { ...flow, appliesTo: canonicalCapabilities(route.applies_to) } : flow;
+}
+
+function flowOfRoute(route: Route, timeoutStyle?: TimeoutStyle): Flow {
   const same = (upstream: string | null) => (upstream && upstream !== route.public_model_name ? upstream : "");
   const fallback: FlowStep | null =
     route.fallback_backend_id !== null
@@ -764,6 +791,9 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
 
   const upstream = (step: FlowStep) => step.upstream_model.trim() || model;
   const fallback = flow.fallback;
+  // Sent once the rule has (or had) a scope: null switches it back to every endpoint; a rule that never had one keeps
+  // the payload it always had (the server keeps what is stored when the field is left out).
+  const scope = flow.appliesTo === undefined ? {} : { applies_to: flow.appliesTo?.length ? canonicalCapabilities(flow.appliesTo) : null };
   // Always sent (null = none), so removing a target's settings clears them on the server.
   const params = (step: FlowStep | null) => (step ? normalizeSettings(step.settings) : null);
   if (flow.kind === "balancer") {
@@ -781,6 +811,7 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
         fallback_wake_if_sleeping: false,
         is_enabled: flow.enabled,
         workspace: workspaceOf(flow),
+        ...scope,
         race_targets: flow.race.map((s) => ({ backend_id: s.backend_id!, upstream_model_name: upstream(s), priority_weight: 1, wake_if_sleeping: s.wake, params: params(s) })),
         race_strategy: "complete",
         timeout_seconds: null,
@@ -805,6 +836,7 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
         fallback_wake_if_sleeping: Boolean(fallback?.wake),
         is_enabled: flow.enabled,
         workspace: workspaceOf(flow),
+        ...scope,
         // "same as requested" members keep the requested name: the server hosting it is picked at request time
         race_targets: members.map((s) => ({ backend_id: s.backend_id!, upstream_model_name: upstream(s), priority_weight: 1, wake_if_sleeping: s.wake, params: params(s) })),
         race_strategy: "complete",
@@ -830,6 +862,7 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
         fallback_wake_if_sleeping: Boolean(fallback?.wake),
         is_enabled: flow.enabled,
         workspace: workspaceOf(flow),
+        ...scope,
         race_targets: [],
         race_strategy: "complete",
         timeout_seconds: timeout ? timeout.seconds : inlineTimeout,
@@ -852,6 +885,7 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
       fallback_wake_if_sleeping: Boolean(fallback?.wake),
       is_enabled: flow.enabled,
       workspace: workspaceOf(flow),
+      ...scope,
       race_targets: flow.race.map((s) => ({ backend_id: s.backend_id!, upstream_model_name: upstream(s), priority_weight: 1, wake_if_sleeping: s.wake, params: params(s) })),
       race_strategy: flow.raceStrategy ?? "complete",
       timeout_seconds: null,
@@ -889,7 +923,15 @@ export function describeFlow(flow: Flow, backendsById: Map<number, Backend>): st
     const named = steps.filter((s) => s.backend_id !== null).map((s) => stepPhrase(s, model, backendsById));
     return `Standalone ${flow.kind === "race" ? "Race Servers" : flow.kind === "balancer" ? "Load Balancer" : flow.group ? "Group" : "Route to Server"} block${named.length ? ` (${list(named)})` : ""}: not part of a rule yet.`;
   }
-  const head = model === CATCH_ALL ? "If any model is requested (catch-all) ➔ " : `If requested model == ${model ? code(model) : "…"} ➔ `;
+  // A rule for one kind of request says so ("If a Text to speech request asks for ..."); other rules read as always.
+  const kind = flow.appliesTo?.length ? scopeLabel(flow.appliesTo) : null;
+  const head = kind
+    ? model === CATCH_ALL
+      ? `If a ${kind} request asks for any model (catch-all) ➔ `
+      : `If a ${kind} request asks for ${model ? code(model) : "…"} ➔ `
+    : model === CATCH_ALL
+      ? "If any model is requested (catch-all) ➔ "
+      : `If requested model == ${model ? code(model) : "…"} ➔ `;
   if (flow.kind === "balancer") {
     const backends = flow.race.filter((s) => s.backend_id !== null);
     if (!backends.length) return head + "wire servers into the Load Balancer's BACKENDS ➔ port.";

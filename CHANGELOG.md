@@ -33,6 +33,17 @@ the database, environment variables, ports or established UI features
   load balancers, Wake-on-LAN and the queue work as for every endpoint; a race rule balances classification. Tokens
   count from the server's usage or are estimated from the input; the input and the labels are stored only while
   *Log chat prompts & responses* is on.
+- Routing rules can apply to one kind of request ("Applies to": all requests, chat & completions, embeddings,
+  classification, speech to text, text to speech, images or video), so a name can route speech one way and chat
+  another (the rest goes on to the `*` rule or Smart Auto-Routing). Migration 0019 adds `applies_to`; existing rules
+  apply to every endpoint, exactly as before, and the API only returns the field when it is set.
+- The visual builder treats every capability as first-class: server pickers show what each server serves and grey
+  out those that cannot serve the rule, model pickers label voices and classifiers, blocks warn when a server would
+  be skipped, rule cards show the scope, and the Advanced Settings drawer switches parameters and thinking off for
+  media targets (and suggests `b64_json` for image targets).
+- The live Test Request block can send classification, text to speech, speech to text (file upload) and image
+  requests through the real endpoints, showing labels, playable audio, the image or the transcript. Their content is
+  never logged or stored.
 - Provider types *Text Embeddings Inference (TEI)* and *Infinity* (embeddings and classification). Like every
   provider type they are stored in the existing column: no migration.
 

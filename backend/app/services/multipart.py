@@ -192,6 +192,11 @@ class MultipartUpload:
     def has_file(self, name: str) -> bool:
         return any(p.name == name and p.filename is not None for p in self.parts)
 
+    def drop(self, name: str) -> None:
+        """Forget every part named `name`: it is never sent upstream (a field meant for RMT itself)."""
+        self.parts = [p for p in self.parts if p.name != name]
+        self.fields.pop(name, None)
+
     @property
     def on_disk(self) -> bool:
         return bool(getattr(self._spool, "_rolled", False))

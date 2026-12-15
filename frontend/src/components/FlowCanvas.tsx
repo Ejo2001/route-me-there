@@ -26,8 +26,9 @@ import {
 } from "@xyflow/react";
 import { AdvancedSettingsDrawer } from "@/components/AdvancedSettingsDrawer";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { Boxes, Brain, Check, ChevronRight, FlaskConical, GitBranch, GripVertical, LayoutDashboard, Loader2, Maximize2, Minimize2, MousePointerClick, Play, Plus, Scale, Scan, Server, Settings2, Sparkles, Timer, Trash2, Trophy, X, Zap } from "lucide-react";
+import { AlertTriangle, Boxes, Brain, Check, ChevronRight, FlaskConical, GitBranch, GripVertical, LayoutDashboard, Loader2, Maximize2, Minimize2, MousePointerClick, Play, Plus, Scale, Scan, Server, Settings2, Sparkles, Timer, Trash2, Trophy, X, Zap } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { CapabilityIcons } from "@/components/CapabilityIcons";
 import { ModelMissingHint } from "@/components/FormHints";
 import { ModelCombobox } from "@/components/ModelCombobox";
 import { ModelRemap } from "@/components/ModelRemap";
@@ -40,7 +41,8 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { hasSettings, settingsSummary } from "@/lib/advanced";
-import { api, ApiError, modelNamesOf, RACE_STRATEGIES, type Backend, type RaceStrategy, type Route, type RouteTestEvent, type RouteTestResult, type TargetSettings } from "@/lib/api";
+import { api, ApiError, modelNamesOf, RACE_STRATEGIES, type Backend, type Capability, type RaceStrategy, type Route, type RouteTestEvent, type RouteTestResult, type TargetSettings } from "@/lib/api";
+import { APPLIES_TO, appliesToCapabilities, appliesToOf, capabilitiesOf, modelTags, scopeFit, scopeFitReason, scopeLabel, type AppliesTo } from "@/lib/media";
 import {
   addGroupMember,
   autoArrange,
@@ -132,10 +134,35 @@ const WORKSPACE_TAB_KEY = "rmt-flow-workspace";
 /** Tab value of "All Flows". */
 const ALL_FLOWS = "";
 
+/** What a Test Request block sends: the endpoints the live test can try ("video" only explains why it cannot). */
+export type TestKind = "chat" | "classify" | "tts" | "stt" | "image" | "video";
+export const TEST_KINDS: Array<{ value: TestKind; label: string; input: string; placeholder: string }> = [
+  { value: "chat", label: "Chat", input: "Prompt Input", placeholder: "The user message sent to the model" },
+  { value: "classify", label: "Classify", input: "Text to Classify", placeholder: "The text the classifier labels" },
+  { value: "tts", label: "Text to speech", input: "Text to Speak", placeholder: "The text the voice reads out" },
+  { value: "stt", label: "Speech to text", input: "Audio File", placeholder: "" },
+  { value: "image", label: "Images", input: "Image Prompt", placeholder: "What to draw" },
+  { value: "video", label: "Video (experimental)", input: "", placeholder: "" },
+];
+/** The test kind that matches what a rule applies to (a rule for every endpoint is tested with chat). */
+export function testKindFor(scope: readonly Capability[] | null | undefined): TestKind {
+  const choice = appliesToOf(scope);
+  return choice === "text" || choice === "all" || choice === "custom" || choice === "embeddings" ? "chat" : choice;
+}
+
 /** State of the Test Request block: what to send and what came back so far. */
 export interface TestRun {
   model: string;
   prompt: string;
+  /** Which endpoint the test goes through (undefined = chat). */
+  mode?: TestKind;
+  /** tts: the voice to ask for ("" = alloy). */
+  voice?: string;
+  /** image: ask for base64 (response_format b64_json). */
+  b64?: boolean;
+  /** stt: the audio file to transcribe (never stored) and an optional language. */
+  file?: File | null;
+  language?: string;
   status: "idle" | "running" | "done";
   /** Model the current / last run asked for. */
   requested: string;
@@ -309,6 +336,78 @@ function WorkspaceSelect({ flow, workspaces, onChange, className }: { flow: Flow
   );
 }
 
+/** A server of a rule that cannot serve (all of) what the rule applies to: the engine skips it for those requests. */
+function ScopeWarning({ reason, className }: { reason: string; className?: string }) {
+  if (!reason) return null;
+  return (
+    <p role="note" data-testid="scope-warning" className={cn("flex items-start gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-snug text-amber-700 dark:text-amber-300", className)}>
+      <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
+      <span>{reason}</span>
+    </p>
+  );
+}
+
+/** A server in a block's picker: its capability icons, greyed out (with the reason) when it cannot serve any of
+ * what the rule applies to. The server already picked stays selectable, so a rule is never changed behind its back. */
+function ServerItem({ backend, flow, current, taken }: { backend: Backend; flow: Flow; current: number | null; taken?: boolean }) {
+  const fit = scopeFit(backend, flow.appliesTo);
+  const greyed = fit.fit === "none";
+  const why = greyed ? scopeFitReason(backend.name, fit) : "";
+  return (
+    <SelectItem
+      value={String(backend.id)}
+      disabled={(greyed || taken) && backend.id !== current}
+      data-testid={`server-option-${backend.id}`}
+      aria-describedby={`server-caps-${flow.key}-${backend.id}`}
+      description={
+        <span id={`server-caps-${flow.key}-${backend.id}`} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <CapabilityIcons capabilities={capabilitiesOf(backend)} srLabel="Serves: " className="text-muted-foreground" />
+          {why && <span className="text-[10px] text-amber-600 dark:text-amber-400">{why}</span>}
+        </span>
+      }
+    >
+      <span className="flex items-center gap-2">
+        <StatusDot status={backend.status} wolEnabled={backend.wol_enabled} />
+        {backend.name}
+        {backend.wol_enabled ? <Zap className="h-3 w-3 text-amber-600 dark:text-amber-400" /> : null}
+      </span>
+    </SelectItem>
+  );
+}
+
+/** "Applies to" of a rule: every endpoint (as rules always were) or one kind of request. */
+function AppliesToSelect({ flow, onChange }: { flow: Flow; onChange: (flow: Flow) => void }) {
+  const choice = appliesToOf(flow.appliesTo);
+  return (
+    <label className="nodrag grid gap-1 text-xs text-foreground">
+      <span className="flex items-center gap-1.5">
+        Applies to:
+        {flow.appliesTo?.length ? <CapabilityIcons capabilities={flow.appliesTo} /> : null}
+      </span>
+      <select
+        aria-label="Applies to"
+        value={choice}
+        onChange={(e) => {
+          if (e.target.value !== "custom") onChange({ ...flow, appliesTo: appliesToCapabilities(e.target.value as AppliesTo) });
+        }}
+        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+      >
+        {APPLIES_TO.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+        {choice === "custom" && <option value="custom">{scopeLabel(flow.appliesTo)}</option>}
+      </select>
+      {choice !== "all" && (
+        <span className="text-[10px] leading-snug text-muted-foreground" data-testid="applies-to-hint">
+          Other requests for this name skip this rule: they go to the Any Model (*) rule or Smart Auto-Routing.
+        </span>
+      )}
+    </label>
+  );
+}
+
 function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
   const { flow, allModels, active, dirty, workspaces, sim, onChange, onRemoveFlow } = data;
   const options = useMemo(() => [CATCH_ALL, ...allModels.filter((m) => m !== CATCH_ALL)], [allModels]);
@@ -336,6 +435,7 @@ function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
         </label>
         <ModelCombobox id={`trigger-${flow.key}`} value={flow.model} onChange={(v) => onChange({ ...flow, model: v })} options={options} labels={{ [CATCH_ALL]: CATCH_ALL_LABEL }} placeholder="Pick Any Model (*) or a discovered model, or type your own alias" aria-label="Requested model" />
         {flow.model.trim() === CATCH_ALL && <p className="text-[11px] text-cyan-600 dark:text-cyan-300">Catch-all: every request without a more specific rule follows this flow. The requested name is passed through to the server.</p>}
+        <AppliesToSelect flow={flow} onChange={onChange} />
         <div className="flex items-center justify-between gap-2">
           <WorkspaceSelect flow={flow} workspaces={workspaces} onChange={onChange} />
           <PortLabel className="border-cyan-500/50 text-cyan-600 dark:text-cyan-500" title="Output port: drag it onto a Route to Server or Race Servers block">Route to ➔</PortLabel>
@@ -373,20 +473,16 @@ function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
           </SelectTrigger>
           <SelectContent>
             {backends.map((b) => (
-              <SelectItem key={b.id} value={String(b.id)}>
-                <span className="flex items-center gap-2">
-                  <StatusDot status={b.status} wolEnabled={b.wol_enabled} />
-                  {b.name}
-                  {b.wol_enabled ? <Zap className="h-3 w-3 text-amber-600 dark:text-amber-400" /> : null}
-                </span>
-              </SelectItem>
+              <ServerItem key={b.id} backend={b} flow={flow} current={step.backend_id} />
             ))}
           </SelectContent>
         </Select>
+        {backend && <CapabilityIcons capabilities={capabilitiesOf(backend)} srLabel="Serves: " className="-mt-1 text-muted-foreground" />}
+        <ScopeWarning reason={scopeFitReason(backend?.name ?? "", scopeFit(backend, flow.appliesTo))} />
         <label className="text-xs text-foreground">Model on Server:</label>
         <div className="flex items-center gap-2">
           {backend && <Avatar url={backend.avatar_url} label={`${backend.name} avatar`} fallback={<ProviderIcon provider={backend.provider_type} className="h-6 w-6 shrink-0 text-[10px]" />} className="h-6 w-6 rounded-md" />}
-          <ModelCombobox className="min-w-0 flex-1" value={step.upstream_model} onChange={(v) => patch({ upstream_model: v })} options={modelNamesOf(backend)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label="Model on this server" />
+          <ModelCombobox className="min-w-0 flex-1" value={step.upstream_model} onChange={(v) => patch({ upstream_model: v })} options={modelNamesOf(backend)} tags={modelTags(backend)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label="Model on this server" />
         </div>
         <label className={cn("nodrag flex items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-1.5 text-xs", !backend?.wol_enabled && "opacity-60")} title={backend && !backend.wol_enabled ? `${backend.name} has no Wake-on-LAN configured (Backends → Edit)` : undefined}>
           <span className="flex items-center gap-1.5">
@@ -419,6 +515,7 @@ function RaceNodeComponent({ data }: NodeProps<RaceNode>) {
       <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
       <Frame accent="border-violet-500/50 text-violet-600 dark:text-violet-300" active={active} sim={sim} title="Race Multiple Servers" step={3} kind="Fastest Wins" icon={Trophy} badge={flow.standalone ? <Badge variant="warning" title="Drag the Route to ➔ port of an Incoming Model Request block onto this block">no trigger yet</Badge> : <Badge variant="violet">{flow.race.length} connected</Badge>} onRemove={() => onChange(removeRaceBlock(flow))}>
         <p className="text-xs text-muted-foreground">Connect 2 or more Route to Server blocks to the right. Every server gets the request at the same time; the winner answers, the others are cancelled.</p>
+        <p className="text-[11px] leading-snug text-violet-700 dark:text-violet-300" data-testid="race-balances-media">Speech, image, video and classification requests are not raced: the race acts as a load balancer for them and one server (the least busy) answers.</p>
         <label className="nodrag grid gap-1 text-xs text-foreground">
           <span className="font-medium">Win Condition</span>
           <select aria-label="Win condition" value={flow.raceStrategy ?? "complete"} onChange={(e) => onChange({ ...flow, raceStrategy: e.target.value as RaceStrategy })} className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground">
@@ -482,12 +579,7 @@ function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
                         </SelectTrigger>
                         <SelectContent>
                           {backends.map((b) => (
-                            <SelectItem key={b.id} value={String(b.id)} disabled={b.id !== m.backend_id && group.members.some((o) => o.backend_id === b.id)}>
-                              <span className="flex items-center gap-2">
-                                <StatusDot status={b.status} wolEnabled={b.wol_enabled} />
-                                {b.name}
-                              </span>
-                            </SelectItem>
+                            <ServerItem key={b.id} backend={b} flow={flow} current={m.backend_id} taken={group.members.some((o) => o.backend_id === b.id)} />
                           ))}
                         </SelectContent>
                       </Select>
@@ -497,13 +589,14 @@ function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
                       </button>
                     </div>
                     <div className="flex items-center gap-1.5 pl-5">
-                      <ModelCombobox className="min-w-0 flex-1" value={m.upstream_model} onChange={(v) => onChange(updateGroupMember(flow, m.key, { upstream_model: v }))} options={modelNamesOf(backend)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label={`Model on group server ${i + 1}`} />
+                      <ModelCombobox className="min-w-0 flex-1" value={m.upstream_model} onChange={(v) => onChange(updateGroupMember(flow, m.key, { upstream_model: v }))} options={modelNamesOf(backend)} tags={modelTags(backend)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label={`Model on group server ${i + 1}`} />
                       <span title={backend?.wol_enabled ? "Wake this server via WoL when no group server is online" : "No Wake-on-LAN on this server"} className={cn("flex items-center", !backend?.wol_enabled && "opacity-50")}>
                         <Zap className="h-3 w-3 text-amber-600 dark:text-amber-400" />
                         <Switch checked={m.wake} disabled={!backend?.wol_enabled} onCheckedChange={(v) => onChange(updateGroupMember(flow, m.key, { wake: Boolean(v) }))} aria-label={`Wake group server ${i + 1} via WoL`} className="scale-75" />
                       </span>
                     </div>
                     {missing && <ModelMissingHint className="ml-5 justify-self-start" server={backend?.name} model={m.upstream_model.trim() || requested} />}
+                    <ScopeWarning className="ml-5" reason={scopeFitReason(backend?.name ?? "", scopeFit(backend, flow.appliesTo))} />
                   </li>
                 );
               })}
@@ -530,7 +623,9 @@ function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
  */
 function BalancerNodeComponent({ data }: NodeProps<BalancerNode>) {
   const { flow, backends, active, sim, onChange } = data;
-  const named = flow.race.map((s) => backends.find((b) => b.id === s.backend_id)?.name ?? "pick a server");
+  const members = flow.race.map((s) => backends.find((b) => b.id === s.backend_id));
+  const named = members.map((b) => b?.name ?? "pick a server");
+  const gaps = members.map((b) => scopeFitReason(b?.name ?? "", scopeFit(b, flow.appliesTo))).filter(Boolean);
   const badge = flow.standalone ? (
     <Badge variant="warning" title="Drag the Route to ➔ port of an Incoming Model Request block onto this block">no trigger yet</Badge>
   ) : (
@@ -546,14 +641,18 @@ function BalancerNodeComponent({ data }: NodeProps<BalancerNode>) {
         {named.length > 0 ? (
           <ul className="flex flex-wrap gap-1" aria-label="Load balancer backends">
             {named.map((name, i) => (
-              <li key={`${flow.race[i].key}`} className="max-w-full truncate rounded-full border border-teal-500/50 bg-teal-500/10 px-2 py-0.5 font-mono text-[11px] text-teal-700 dark:text-teal-300" title={name}>
-                {name}
+              <li key={`${flow.race[i].key}`} className="flex max-w-full items-center gap-1 truncate rounded-full border border-teal-500/50 bg-teal-500/10 px-2 py-0.5 font-mono text-[11px] text-teal-700 dark:text-teal-300" title={name}>
+                <span className="truncate">{name}</span>
+                {members[i] && <CapabilityIcons capabilities={capabilitiesOf(members[i]!)} />}
               </li>
             ))}
           </ul>
         ) : (
           <Badge variant="warning">wire 1+ Route to Server blocks</Badge>
         )}
+        {gaps.map((reason) => (
+          <ScopeWarning key={reason} reason={reason} />
+        ))}
         <div className="flex justify-end">
           <PortLabel className="border-teal-500/50 text-teal-600 dark:text-teal-400" title="Drag onto each Route to Server block that should share the load (any number)">BACKENDS ➔</PortLabel>
         </div>
@@ -872,6 +971,12 @@ export function TestResult({ test, routeLabel, className }: { test: TestRun; rou
         </dl>
       </Collapsible>
 
+      {(test.mode ?? "chat") !== "chat" ? (
+        <section className="grid gap-1.5">
+          <SectionLabel>{test.mode === "classify" ? "Classification" : test.mode === "tts" ? "Spoken Answer" : test.mode === "image" ? "Generated Image" : test.mode === "stt" ? "Transcript" : "Result"}</SectionLabel>
+          <MediaResult test={test} />
+        </section>
+      ) : (
       <Collapsible title="Full Response Text" summary={textSummary} open={textOpen} onToggle={toggleText} testId="test-text">
         {reasoning && (
           <details className="nowheel nodrag rounded-lg border border-violet-500/30 bg-violet-500/5" open={!answer} data-testid="test-reasoning">
@@ -890,8 +995,181 @@ export function TestResult({ test, routeLabel, className }: { test: TestRun; rou
           {!answer && test.status !== "running" && <span className="text-muted-foreground">{emptyAnswer}</span>}
         </pre>
       </Collapsible>
+      )}
     </div>
   );
+}
+
+/** Why a test of this kind cannot be sent yet ("" when it can). */
+function testBlocker(test: TestRun): string {
+  const mode = test.mode ?? "chat";
+  if (mode === "video") return "Video is experimental: it cannot be tested here.";
+  if (mode === "stt" && !test.file) return "Pick an audio file to transcribe first.";
+  return "";
+}
+const testReady = (test: TestRun) => !testBlocker(test);
+
+const testFieldClass = "nodrag nowheel w-full rounded-md border border-input bg-background px-3 py-2 text-sm leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+/** What the Test Request block sends: the kind of request (matching "Applies to") and that kind's input. */
+function TestInputs({ test, connected, onChange }: { test: TestRun; connected: Flow | null; onChange: (patch: Partial<TestRun>) => void }) {
+  const mode = test.mode ?? "chat";
+  const kind = TEST_KINDS.find((k) => k.value === mode)!;
+  const suggested = connected?.appliesTo?.length ? testKindFor(connected.appliesTo) : null;
+  return (
+    <>
+      <section className="grid gap-1.5">
+        <SectionLabel htmlFor="test-node-mode">Request Type</SectionLabel>
+        <select id="test-node-mode" aria-label="Request type" value={mode} onChange={(e) => onChange({ mode: e.target.value as TestKind })} className="nodrag h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground">
+          {TEST_KINDS.map((k) => (
+            <option key={k.value} value={k.value}>
+              {k.label}
+            </option>
+          ))}
+        </select>
+        {suggested && suggested !== mode && (
+          <p className="text-[11px] text-amber-600 dark:text-amber-400" data-testid="test-mode-hint">
+            The wired rule applies to {scopeLabel(connected!.appliesTo)}: pick “{TEST_KINDS.find((k) => k.value === suggested)?.label}” to try it.
+          </p>
+        )}
+      </section>
+      {mode === "video" ? (
+        <p className="rounded-md border border-dashed border-border px-3 py-2 text-[11px] text-muted-foreground" data-testid="test-video-note">
+          Video is experimental: jobs take minutes and are polled, so they cannot be tested here. Use a client against <code className="font-mono">/v1/videos</code>.
+        </p>
+      ) : mode === "stt" ? (
+        <section className="grid gap-1.5">
+          <SectionLabel htmlFor="test-node-file">{kind.input}</SectionLabel>
+          <input
+            id="test-node-file"
+            type="file"
+            accept="audio/*,video/webm,video/mp4"
+            aria-label="Audio file to transcribe"
+            onChange={(e) => onChange({ file: e.target.files?.[0] ?? null })}
+            className="nodrag w-full text-xs text-foreground file:mr-2 file:rounded-md file:border file:border-input file:bg-background file:px-2 file:py-1 file:text-xs file:text-foreground"
+          />
+          <span className="text-[10px] text-muted-foreground">{test.file ? `${test.file.name} · ${(test.file.size / 1024).toFixed(0)} KB` : "Up to the gateway's upload limit (MAX_UPLOAD_MB, 25 MB unless changed). Never stored."}</span>
+          <input aria-label="Language (optional)" value={test.language ?? ""} onChange={(e) => onChange({ language: e.target.value })} placeholder="Language (optional, e.g. en)" className={cn(testFieldClass, "h-8 py-1 text-xs")} />
+        </section>
+      ) : (
+        <section className="grid gap-1.5">
+          <SectionLabel htmlFor="test-node-prompt">{kind.input}</SectionLabel>
+          <textarea id="test-node-prompt" rows={3} value={test.prompt} onChange={(e) => onChange({ prompt: e.target.value })} aria-label="Test prompt" placeholder={kind.placeholder} className={cn(testFieldClass, "resize-y")} />
+          {mode === "tts" && <input aria-label="Voice" value={test.voice ?? ""} onChange={(e) => onChange({ voice: e.target.value })} placeholder="Voice (optional, e.g. alloy, Kore)" className={cn(testFieldClass, "h-8 py-1 text-xs")} />}
+          {mode === "image" && (
+            <label className="nodrag flex items-center gap-2 text-[11px] text-muted-foreground">
+              <input type="checkbox" className="accent-indigo-500" checked={test.b64 !== false} onChange={(e) => onChange({ b64: e.target.checked })} aria-label="Ask for base64 (b64_json)" />
+              Ask for base64 (<code className="font-mono">response_format: b64_json</code>); untick for servers that refuse the field
+            </label>
+          )}
+        </section>
+      )}
+    </>
+  );
+}
+
+/** The labels of a classification answer as a small bar list: every class's probability, the winner first in bold. */
+function ClassificationBars({ items }: { items: NonNullable<RouteTestResult["classification"]> }) {
+  return (
+    <div className="grid gap-3" data-testid="test-classification">
+      {items.map((item) => {
+        const probs = item.probs ?? [];
+        const names = item.labels?.length === probs.length ? item.labels : probs.map((_, i) => `class ${i}`);
+        const top = probs.length ? probs.indexOf(Math.max(...probs)) : -1;
+        return (
+          <div key={item.index} className="grid gap-1.5">
+            <div className="flex items-center gap-2">
+              <Badge variant="success" className="px-2.5 py-1 font-mono text-sm" data-testid="test-label">
+                {item.label}
+              </Badge>
+              {items.length > 1 && <span className="text-[11px] text-muted-foreground">input {item.index + 1}</span>}
+            </div>
+            {probs.length > 0 && (
+              <ul className="grid gap-1" aria-label={`Probabilities for input ${item.index + 1}`}>
+                {probs.map((p, i) => (
+                  <li key={i} className="grid grid-cols-[minmax(0,7rem)_1fr_3rem] items-center gap-2 text-[11px]">
+                    <span className={cn("truncate font-mono", i === top ? "font-semibold text-foreground" : "text-muted-foreground")} title={names[i]}>
+                      {i === top && !item.labels?.length ? item.label : names[i]}
+                    </span>
+                    <span className="h-2 overflow-hidden rounded-full bg-muted" aria-hidden>
+                      <span className={cn("block h-full rounded-full", i === top ? "bg-emerald-500" : "bg-indigo-400/70")} style={{ width: `${Math.max(0, Math.min(1, p)) * 100}%` }} />
+                    </span>
+                    <span className="text-right font-mono tabular-nums text-foreground">{(p * 100).toFixed(1)}%</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+const SHOWN_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/** Bytes of a base64 test result as an object URL (revoked when it changes), for <audio>. */
+function useObjectUrl(b64: string | undefined, type: string | undefined): string | null {
+  const url = useMemo(() => {
+    if (!b64 || !type) return null;
+    try {
+      const raw = atob(b64);
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      return URL.createObjectURL(new Blob([bytes], { type }));
+    } catch {
+      return null;
+    }
+  }, [b64, type]);
+  useEffect(() => () => {
+    if (url) URL.revokeObjectURL(url);
+  }, [url]);
+  return url;
+}
+
+/** What a media or classification test returned: labels, the audio, the image or the transcript. */
+function MediaResult({ test }: { test: TestRun }) {
+  const result = test.result;
+  const audioUrl = useObjectUrl(result?.audio?.b64, result?.audio?.content_type);
+  const mode = test.mode ?? "chat";
+  if (test.status !== "done" || !result) {
+    return <p className="text-[11px] text-muted-foreground">{test.status === "running" ? "Waiting for the answer…" : "The answer appears here."}</p>;
+  }
+  if (mode === "classify" && result.classification?.length) return <ClassificationBars items={result.classification} />;
+  if (mode === "tts" && result.audio) {
+    return (
+      <div className="grid gap-1.5" data-testid="test-audio">
+        {audioUrl && <audio controls src={audioUrl} className="nodrag w-full" aria-label="Spoken answer" />}
+        <span className="text-[10px] text-muted-foreground">
+          {result.audio.content_type} · {(result.audio.bytes / 1024).toFixed(0)} KB
+        </span>
+      </div>
+    );
+  }
+  if (mode === "image" && result.image) {
+    const image = result.image;
+    if (image.b64 && image.content_type && SHOWN_IMAGE_TYPES.includes(image.content_type)) {
+      return (
+        <figure className="grid gap-1" data-testid="test-image">
+          <img src={`data:${image.content_type};base64,${image.b64}`} alt="Generated image" className="max-h-72 w-full rounded-lg border border-border bg-background/60 object-contain" />
+          {image.count > 1 && <figcaption className="text-[10px] text-muted-foreground">first of {image.count} images</figcaption>}
+        </figure>
+      );
+    }
+    return (
+      <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-300" data-testid="test-image-url">
+        The server answered with an image URL, which the test never loads. Tick “Ask for base64”, or give this target an extra body of <code className="font-mono">{'{"response_format": "b64_json"}'}</code>.
+      </p>
+    );
+  }
+  if (mode === "stt" && result.transcript !== undefined) {
+    return (
+      <pre className="nowheel nodrag max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-background/70 p-3 font-mono text-xs leading-relaxed text-foreground scrollbar-thin" data-testid="test-transcript" tabIndex={0} aria-label="Transcript">
+        {result.transcript || <span className="text-muted-foreground">An empty transcript came back.</span>}
+      </pre>
+    );
+  }
+  return <p className="text-[11px] text-muted-foreground">Nothing came back to show.</p>;
 }
 
 /**
@@ -926,11 +1204,8 @@ function TestNodeComponent({ data }: NodeProps<TestNode>) {
           )}
           {!model && <p className="text-[11px] text-amber-600 dark:text-amber-400">{anyModel ? "This block accepts any model: pick the one to test with." : "Wire this block into an Incoming Model Request block, or pick the model to request."}</p>}
         </section>
-        <section className="grid gap-1.5">
-          <SectionLabel htmlFor="test-node-prompt">Prompt Input</SectionLabel>
-          <textarea id="test-node-prompt" rows={3} value={test.prompt} onChange={(e) => onChange({ prompt: e.target.value })} aria-label="Test prompt" placeholder="The user message sent to the model" className="nodrag nowheel w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-        </section>
-        <Button type="button" className="nodrag h-10 bg-indigo-500 text-sm text-white hover:bg-indigo-400" onClick={onSend} disabled={!model || running} aria-label="Run Test" title={!model ? "Pick the model to request first" : "Send one real request through the gateway"}>
+        <TestInputs test={test} connected={connected} onChange={onChange} />
+        <Button type="button" className="nodrag h-10 bg-indigo-500 text-sm text-white hover:bg-indigo-400" onClick={onSend} disabled={!model || running || !testReady(test)} aria-label="Run Test" title={!model ? "Pick the model to request first" : !testReady(test) ? testBlocker(test) : "Send one real request through the gateway"}>
           {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} {running ? "Running…" : "Run Test"}
         </Button>
         <div className="border-t border-border/60 pt-4">
@@ -965,6 +1240,10 @@ interface StoredTest {
   targetModel?: unknown;
   model?: unknown;
   prompt?: unknown;
+  mode?: unknown;
+  voice?: unknown;
+  b64?: unknown;
+  language?: unknown;
 }
 
 function testFromStore(b: StoredTest | null | undefined, model?: unknown, prompt?: unknown): TestBlock | null {
@@ -977,7 +1256,15 @@ function testFromStore(b: StoredTest | null | undefined, model?: unknown, prompt
     y: b.y as number,
     target: typeof b.target === "string" ? b.target : null,
     targetModel: typeof b.targetModel === "string" ? b.targetModel : undefined,
-    run: { ...EMPTY_TEST, model: typeof m === "string" ? m : "", prompt: typeof p === "string" && p ? p : DEFAULT_TEST_PROMPT },
+    run: {
+      ...EMPTY_TEST,
+      model: typeof m === "string" ? m : "",
+      prompt: typeof p === "string" && p ? p : DEFAULT_TEST_PROMPT,
+      mode: TEST_KINDS.some((k) => k.value === b.mode) ? (b.mode as TestKind) : undefined,
+      voice: typeof b.voice === "string" ? b.voice : undefined,
+      b64: typeof b.b64 === "boolean" ? b.b64 : undefined,
+      language: typeof b.language === "string" ? b.language : undefined,
+    },
   };
 }
 
@@ -996,7 +1283,11 @@ function readTestBlocks(): TestBlock[] {
 
 function writeTestBlocks(tests: TestBlock[]): void {
   try {
-    window.localStorage.setItem(TEST_BLOCKS_KEY, JSON.stringify(tests.map((t) => ({ id: t.id, x: t.x, y: t.y, target: t.target, targetModel: t.targetModel, model: t.run.model, prompt: t.run.prompt }))));
+    // the audio file of a speech-to-text test is never stored
+    window.localStorage.setItem(
+      TEST_BLOCKS_KEY,
+      JSON.stringify(tests.map((t) => ({ id: t.id, x: t.x, y: t.y, target: t.target, targetModel: t.targetModel, model: t.run.model, prompt: t.run.prompt, mode: t.run.mode, voice: t.run.voice, b64: t.run.b64, language: t.run.language }))),
+    );
     window.localStorage.removeItem(LEGACY_TEST_BLOCK_KEY);
   } catch {
     /* ignore */
@@ -1274,15 +1565,28 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       if (plan.flow && workspace !== null && workspaceOf(plan.flow) !== workspace) selectTab(workspaceOf(plan.flow));
       const update = (f: (run: TestRun) => Partial<TestRun>) => patchBlock(id, (t) => ({ ...t, run: { ...t.run, ...f(t.run) } }));
       try {
-        const result = await api.routes.test(
-          { model: plan.model, prompt: block.run.prompt.trim() || DEFAULT_TEST_PROMPT, ...(plan.route ? { route: plan.route } : {}) },
-          {
-            signal: controller.signal,
-            onRoute: (event) => update((r) => ({ events: [...r.events, event] })),
-            onDelta: (text) => update((r) => ({ text: r.text + text })),
-            onReasoning: (text) => update((r) => ({ reasoning: r.reasoning + text })),
-          },
-        );
+        const handlers = {
+          signal: controller.signal,
+          onRoute: (event: RouteTestEvent) => update((r) => ({ events: [...r.events, event] })),
+          onDelta: (text: string) => update((r) => ({ text: r.text + text })),
+          onReasoning: (text: string) => update((r) => ({ reasoning: r.reasoning + text })),
+        };
+        const mode = block.run.mode ?? "chat";
+        const route = plan.route ? { route: plan.route } : {};
+        const result =
+          mode === "stt" && block.run.file
+            ? await api.routes.testTranscribe({ model: plan.model, file: block.run.file, filename: block.run.file.name, language: block.run.language?.trim() || undefined, ...route }, handlers)
+            : await api.routes.test(
+                {
+                  model: plan.model,
+                  prompt: block.run.prompt.trim() || DEFAULT_TEST_PROMPT,
+                  ...(mode !== "chat" && mode !== "stt" && mode !== "video" ? { mode } : {}),
+                  ...(mode === "tts" && block.run.voice?.trim() ? { voice: block.run.voice.trim() } : {}),
+                  ...(mode === "image" ? { b64: block.run.b64 !== false } : {}),
+                  ...route,
+                },
+                handlers,
+              );
         update(() => ({ status: "done", result }));
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -1346,7 +1650,9 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       ? `Group server ${flow.group.members.findIndex((m) => m.key === step.key) + 1}`
       : flow.primary?.key === step.key ? "Route to Server (target)" : flow.fallback?.key === step.key ? "Fallback" : members ? (flow.kind === "balancer" ? "Load balancer backend" : "Race candidate") : "Unconnected server block";
     const rule = flow.model.trim() === CATCH_ALL ? CATCH_ALL_LABEL : flow.model.trim() || "unnamed rule";
-    return { flow, step, backend, members, label: `${role} · ${backend?.name ?? "no server yet"} · rule ${rule}` };
+    // what this target is sent for this rule: its server's capabilities, within the rule's "Applies to"
+    const serves = backend ? capabilitiesOf(backend).filter((c) => !flow.appliesTo?.length || flow.appliesTo.includes(c)) : [];
+    return { flow, step, backend, members, capabilities: serves.length ? serves : undefined, label: `${role} · ${backend?.name ?? "no server yet"} · rule ${rule}` };
   }, [tuning, allFlows, byId]);
 
   // Shared blocks: node id -> the steps of other rules drawn as that block.
@@ -1820,6 +2126,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         onApply={(settings) => tuned && change(setStepSettings(tuned.flow, tuned.step.key, settings))}
         onCopyToMembers={tuned?.members && tuned.members.length > 1 ? (settings) => change(copySettingsToMembers(setStepSettings(tuned.flow, tuned.step.key, settings), tuned.step.key)) : undefined}
         memberCount={tuned?.members?.length}
+        capabilities={tuned?.capabilities}
       />
       <ConfirmDialog
         open={removing !== null}

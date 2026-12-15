@@ -12,7 +12,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api, ApiError, modelNamesOf, RACE_STRATEGIES, type Backend, type RaceStrategy, type Route } from "@/lib/api";
-import { compileFlow, describeFlow, listWorkspaces, modelMissingOnServer, newFlow, newStep, workspaceOf, type Flow, type FlowStep } from "@/lib/flow";
+import { compileFlow, describeFlow, listWorkspaces, modelMissingOnServer, newFlow, newStep, scopeWarnings, workspaceOf, type Flow, type FlowStep } from "@/lib/flow";
+import { APPLIES_TO, appliesToCapabilities, appliesToOf, scopeLabel, type AppliesTo } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
 export const NONE = "__none__";
@@ -351,6 +352,29 @@ export function RuleBuilderModal({ open, onOpenChange, initial, backends, allMod
                 ))}
               </select>
             </label>
+            <label className="flex items-center justify-between gap-3 text-sm" title="The kind of request this rule routes; other requests for its name go to the Any Model (*) rule or Smart Auto-Routing">
+              <span>Applies to</span>
+              <select
+                aria-label="Applies to"
+                value={appliesToOf(flow.appliesTo)}
+                onChange={(e) => {
+                  if (e.target.value !== "custom") setFlow((f) => ({ ...f, appliesTo: appliesToCapabilities(e.target.value as AppliesTo) }));
+                }}
+                className="h-8 min-w-[10rem] max-w-[16rem] rounded-md border border-input bg-background px-2 text-sm text-foreground"
+              >
+                {APPLIES_TO.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+                {appliesToOf(flow.appliesTo) === "custom" && <option value="custom">{scopeLabel(flow.appliesTo)}</option>}
+              </select>
+            </label>
+            {scopeWarnings(flow, byId).map((w) => (
+              <p key={w.stepKey} role="note" data-testid="scope-warning" className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" /> {w.reason}
+              </p>
+            ))}
           </div>
 
           {errors.length > 0 && (

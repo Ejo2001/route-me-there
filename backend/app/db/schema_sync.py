@@ -201,6 +201,12 @@ def apply_0018(conn: Connection) -> None:
     table.create(conn)
 
 
+def apply_0019(conn: Connection) -> None:
+    """Revision 0019: a routing rule may apply to some endpoints only (`applies_to`, capability names). NULL = every
+    endpoint, which is what every existing rule keeps, so nothing about how it routes changes."""
+    _add_columns(conn, "model_routes", [sa.Column("applies_to", sa.JSON(), nullable=True)])
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -216,3 +222,4 @@ def sync_schema(conn: Connection) -> None:
     apply_0016(conn)
     apply_0017(conn)
     apply_0018(conn)
+    apply_0019(conn)
