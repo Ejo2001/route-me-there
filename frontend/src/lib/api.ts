@@ -164,6 +164,8 @@ export interface BackendTestConfigResult {
   latency_ms: number | null;
   detail: string;
   discovered_models: string[];
+  /** The server answered but listing its models failed (why); null / absent otherwise. */
+  discovery_error?: string | null;
 }
 
 /** Advanced Settings of one target: "override" always replaces what the client sent, "default" only fills it in. */

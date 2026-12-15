@@ -630,6 +630,9 @@ class BackendTestConfigResult(BaseModel):
     latency_ms: float | None = None
     detail: str
     discovered_models: list[str] = Field(default_factory=list)
+    # The server answered its health check but listing its models failed (why); null when the list came back, or when
+    # the server was not reachable at all (`ok` is false then).
+    discovery_error: str | None = None
 
 
 class WakeResult(BaseModel):

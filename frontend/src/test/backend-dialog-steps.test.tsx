@@ -9,6 +9,9 @@ const existing: Backend = {
   wol_timeout_seconds: 60, wol_check_interval_seconds: 60, is_enabled: true, discovered_models: ["llama3:8b"], models_synced_at: null, has_api_key: false, has_webhook_token: false, created_at: "", updated_at: "",
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+/** Fetch calls other than the Models section's discovery (test-config). */
+const saves = (mock: ReturnType<typeof vi.fn>) => mock.mock.calls.filter(([input]) => !String(input).endsWith("/test-config"));
+const discovered = () => json({ ok: true, status: "ONLINE", latency_ms: 3, detail: "Connected", discovered_models: [] });
 /** The focus moves after the step renders (a zero-delay timer). */
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 5)));
 
@@ -69,7 +72,7 @@ describe("Add backend: two steps", () => {
   });
 
   it("goes on with Enter on step 1 and saves from step 2", async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => json({ ...JSON.parse(String(init?.body)), id: 1 }, 201));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => (String(input).endsWith("/test-config") ? discovered() : json({ ...JSON.parse(String(init?.body)), id: 1 }, 201)));
     vi.stubGlobal("fetch", fetchMock);
     const onSaved = vi.fn();
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={onSaved} />);
@@ -77,16 +80,16 @@ describe("Add backend: two steps", () => {
     fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "http://gpu.lan:8080" } });
     fireEvent.submit(screen.getByLabelText("Name").closest("form")!);
     expect(screen.getByTestId("capabilities")).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled(); // Enter on step 1 is Next, never a save
+    expect(saves(fetchMock)).toHaveLength(0); // Enter on step 1 is Next, never a save
     fireEvent.click(screen.getByRole("button", { name: "Add backend" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ name: "gpu", base_url: "http://gpu.lan:8080", capabilities: null });
+    expect(JSON.parse(String(saves(fetchMock)[0][1]?.body))).toMatchObject({ name: "gpu", base_url: "http://gpu.lan:8080", capabilities: null });
   });
 });
 
 describe("Edit backend: both steps as tabs", () => {
   it("reaches either step directly and can save from both", async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => json({ ...existing, ...JSON.parse(String(init?.body)) }));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => (String(input).endsWith("/test-config") ? discovered() : json({ ...existing, ...JSON.parse(String(init?.body)) })));
     vi.stubGlobal("fetch", fetchMock);
     const onSaved = vi.fn();
     render(<BackendModal open onOpenChange={() => {}} backend={existing} onSaved={onSaved} />);
@@ -106,7 +109,7 @@ describe("Edit backend: both steps as tabs", () => {
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "renamed" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ name: "renamed" });
+    expect(JSON.parse(String(saves(fetchMock)[0][1]?.body))).toMatchObject({ name: "renamed" });
   });
 
   it("jumps to the step with a problem when saving from the other one", () => {

@@ -120,16 +120,18 @@ async def test_backend_config(
         return BackendTestConfigResult(ok=False, status=result.status, latency_ms=result.latency_ms, detail=(result.detail or "Connection failed") + key_note)
     models: list[str] = []
     note = ""
+    discovery_error: str | None = None
     try:
         models = [m["id"] for m in await discover_backend_models(request.app.state.http_client, candidate, box)]
     except UpstreamError as exc:
+        discovery_error = str(exc)
         note = f" · model discovery failed ({exc})"
     latency = f"{result.latency_ms:.0f} ms" if result.latency_ms is not None else "n/a"
     prefix = "Connected" if result.status == BackendStatus.ONLINE else f"Degraded ({result.detail})"
     return BackendTestConfigResult(
         ok=True, status=result.status, latency_ms=result.latency_ms,
         detail=f"{prefix} ({latency}) · {len(models)} model{'' if len(models) == 1 else 's'} discovered{note}{key_note}",
-        discovered_models=models,
+        discovered_models=models, discovery_error=discovery_error,
     )
 
 

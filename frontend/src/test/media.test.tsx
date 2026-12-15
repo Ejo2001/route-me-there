@@ -33,9 +33,11 @@ const llm: Backend = {
 };
 const whisper: Backend = { ...llm, id: 8, name: "whisper", provider_type: "whispercpp", base_url: "http://whisper:8080", health_check_path: "/health", discovered_models: [], capabilities: ["stt"], manual_models: ["whisper-1"] };
 
+/** Saves answer with what was sent; the Models section's discovery (step 2) answers with no models. Returns the save mock. */
 function saving(): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ...llm, ...JSON.parse(String(init?.body)) }), { status: 200, headers: { "Content-Type": "application/json" } }));
-  vi.stubGlobal("fetch", fetchMock);
+  const discovery = () => new Response(JSON.stringify({ ok: true, status: "ONLINE", latency_ms: 3, detail: "Connected", discovered_models: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => (String(input).endsWith("/test-config") ? discovery() : fetchMock(input, init))));
   return fetchMock;
 }
 
@@ -107,7 +109,7 @@ describe("the provider instead of presets", () => {
     expect(PROVIDER_META.piper).toMatchObject({ placeholderUrl: "e.g. http://localhost:5000", healthPath: "/health" });
     expect(PROVIDER_META.whispercpp).toMatchObject({ placeholderUrl: "e.g. http://localhost:8080", healthPath: "/health" });
     expect(PROVIDER_META.voicebox).toMatchObject({ placeholderUrl: "e.g. http://localhost:17493", healthPath: "/health" });
-    expect(PROVIDER_META.whispercpp.hint).toMatch(/Manual models/);
+    expect(PROVIDER_META.whispercpp.hint).toMatch(/Custom models/);
   });
 });
 
@@ -133,7 +135,11 @@ describe("the backend modal", () => {
     showCapabilities();
     fireEvent.click(screen.getByLabelText("Speech to text"));
     fireEvent.click(screen.getByLabelText("Embeddings"));
-    fireEvent.change(screen.getByLabelText("Manual models / voices (optional)"), { target: { value: "whisper-1, large-v3" } });
+    fireEvent.click(screen.getByRole("button", { name: /Custom models/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.change(screen.getByLabelText("Custom model 1"), { target: { value: "whisper-1" } });
+    fireEvent.keyDown(screen.getByLabelText("Custom model 1"), { key: "Enter" });
+    fireEvent.change(screen.getByLabelText("Custom model 2"), { target: { value: "large-v3" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ capabilities: ["chat", "completions", "stt"], manual_models: ["whisper-1", "large-v3"] });
@@ -198,7 +204,7 @@ describe("the backend modal", () => {
     showCapabilities();
     expect(screen.getByLabelText("Speech to text")).toBeChecked();
     for (const label of ["Chat", "Text to speech", "Images"]) expect(screen.getByLabelText(label)).toBeDisabled();
-    expect(screen.getByLabelText("Manual models / voices (optional)")).toHaveValue("whisper-1");
+    expect(screen.getByLabelText("Custom model 1")).toHaveValue("whisper-1"); // open: it has names (and is whisper.cpp)
     fireEvent.click(screen.getByLabelText("Speech to text"));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Pick at least one capability");

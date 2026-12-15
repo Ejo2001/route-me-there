@@ -1,6 +1,7 @@
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Eye, EyeOff, Lightbulb, Loader2, Lock, Radar, Unlock, XCircle } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AvatarUpload } from "@/components/Avatar";
+import { BackendModels, cleanModelRows, customModelProblems, type Discovery } from "@/components/BackendModels";
 import { CUSTOM_PROVIDER, PROVIDER_META, ProviderIcon } from "@/components/ProviderIcon";
 import { ProviderPicker } from "@/components/ProviderPicker";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { api, ApiError, type Backend, type BackendInput, type BackendTestConfigResult, type Capability, type ProviderType } from "@/lib/api";
-import { CAPABILITIES, CAPABILITY_META, capabilitiesForSave, capabilitiesOf, capabilityProblems, capabilityReason, defaultCapabilities, parseModelList, providerCapabilities, TEXT_CAPABILITIES } from "@/lib/media";
+import { CAPABILITIES, CAPABILITY_META, capabilitiesForSave, capabilitiesOf, capabilityProblems, capabilityReason, defaultCapabilities, providerCapabilities, TEXT_CAPABILITIES } from "@/lib/media";
 import { useProviderMatrix, type ProviderMatrix } from "@/lib/providers";
 import { cn } from "@/lib/utils";
 
@@ -32,8 +33,8 @@ interface FormState {
   max_concurrent: string;
   /** What RMT may send the server; saved as null while it equals what NULL means for the provider. */
   capabilities: Capability[];
-  /** Hand-listed model / voice names, comma separated. */
-  manual_models: string;
+  /** "Custom models": names listed by hand, one per row as typed (blank rows and repeats are dropped on save). */
+  manual_models: string[];
 }
 
 // "Add backend server" never pre-fills an address: the Base URL starts empty and only shows a muted placeholder.
@@ -53,7 +54,7 @@ export const EMPTY: FormState = {
   wol_check_interval_seconds: "60",
   max_concurrent: "",
   capabilities: TEXT_CAPABILITIES, // llama.cpp's default; the capability matrix decides once it has loaded
-  manual_models: "",
+  manual_models: [],
 };
 
 function fromBackend(b: Backend, matrix: ProviderMatrix | null): FormState {
@@ -73,7 +74,7 @@ function fromBackend(b: Backend, matrix: ProviderMatrix | null): FormState {
     wol_check_interval_seconds: String(b.wol_check_interval_seconds ?? 60),
     max_concurrent: b.max_concurrent_requests ? String(b.max_concurrent_requests) : "",
     capabilities: capabilitiesOf(b, matrix),
-    manual_models: (b.manual_models ?? []).join(", "),
+    manual_models: [...(b.manual_models ?? [])],
   };
 }
 
@@ -146,8 +147,7 @@ export function connectionProblems(form: FormState): string[] {
  * even where the capability matrix no longer offers it). */
 export function capabilityStepProblems(form: FormState, matrix: ProviderMatrix | null = null, kept: readonly Capability[] = []): string[] {
   const errors = [...capabilityProblems(form.provider_type, form.capabilities, matrix, PROVIDER_META[form.provider_type].label, kept)];
-  if (parseModelList(form.manual_models).some((m) => m.length > 255)) errors.push("Manual model names may be at most 255 characters.");
-  return errors;
+  return [...errors, ...customModelProblems(form.manual_models)];
 }
 
 /** Every problem of the form, step 1 first. */
@@ -222,6 +222,7 @@ export function BackendModal({
       setShowKey(false);
       setCapsTouched(false);
       setStep(0);
+      setDiscovery(null);
     }
     // the matrix is read when the form opens; a late one is folded in below
   }, [open, backend]);
@@ -293,6 +294,30 @@ export function BackendModal({
       setTesting(false);
     }
   };
+  // ---- step 2's Models: asked for with step 1's settings through the Test Connection probe (nothing is saved).
+  // A stored API key goes along only while the address and provider are the saved ones (the server checks it too).
+  const moved = Boolean(backend) && (form.base_url.trim().replace(/\/+$/, "") !== backend!.base_url || form.provider_type !== backend!.provider_type);
+  const reuseKey = Boolean(backend) && !moved && !clearKey;
+  const keyNote = backend?.has_api_key && !form.api_key && (moved || clearKey) ? "The stored API key is not used to ask this server (its address or provider changed, or it is being removed): enter the key above to list models with it." : undefined;
+  const validUrl = /^https?:\/\/\S+/.test(form.base_url.trim());
+  const [discovery, setDiscovery] = useState<Discovery | null>(null);
+  const discoveryKey = JSON.stringify([form.provider_type, form.base_url.trim(), form.api_key, form.health_check_path.trim(), reuseKey ? backend?.id : null]);
+  const latestKey = useRef(discoveryKey);
+  latestKey.current = discoveryKey;
+  const discover = useCallback(
+    (force: boolean) => {
+      // the same settings are asked once (a failure too): only Refresh asks again
+      if (!force && discovery?.key === discoveryKey) return;
+      const key = discoveryKey;
+      setDiscovery({ key, status: "loading" });
+      api.backends
+        .testConfig({ provider: form.provider_type, base_url: form.base_url.trim(), health_check_path: form.health_check_path.trim() || null, api_key: form.api_key || null, backend_id: reuseKey ? backend!.id : null })
+        .then((result) => latestKey.current === key && setDiscovery({ key, status: "done", result }))
+        .catch((err) => latestKey.current === key && setDiscovery({ key, status: "failed", error: err instanceof ApiError ? err.message : "the request failed" }));
+    },
+    [discovery, discoveryKey, form.provider_type, form.base_url, form.health_check_path, form.api_key, reuseKey, backend],
+  );
+
   const locked = healthPathLocked(form.provider_type, overrideHealth);
   const toggleOverride = () => {
     if (locked) setOverrideHealth(true);
@@ -341,7 +366,7 @@ export function BackendModal({
         wol_check_interval_seconds: Number(form.wol_check_interval_seconds) || 60,
         max_concurrent_requests: concurrencyLimit(form.max_concurrent),
         capabilities: capabilitiesForSave(form.provider_type, form.capabilities, matrix),
-        manual_models: parseModelList(form.manual_models).length ? parseModelList(form.manual_models) : null,
+        manual_models: cleanModelRows(form.manual_models).length ? cleanModelRows(form.manual_models) : null,
       };
       let saved: Backend;
       if (backend) {
@@ -676,12 +701,18 @@ export function BackendModal({
                       );
                     })}
                   </div>
-                  <div className="mt-4 grid gap-1.5">
-                    <Label htmlFor="b-manual">Manual models / voices (optional)</Label>
-                    <Input id="b-manual" value={form.manual_models} onChange={(e) => update("manual_models", e.target.value)} placeholder="e.g. whisper-1, tts-1" className="font-mono" />
-                    <p className="text-[11px] text-muted-foreground">Comma-separated names routed to this server and listed on /v1/models, for servers without a model list (whisper.cpp) or names its list misses.</p>
-                  </div>
                 </fieldset>
+                <BackendModels
+                  provider={form.provider_type}
+                  capabilities={form.capabilities}
+                  validUrl={validUrl}
+                  discovery={discovery}
+                  onDiscover={discover}
+                  keyNote={keyNote}
+                  lastSeen={backend && !moved ? backend.discovered_models : undefined}
+                  rows={form.manual_models}
+                  onRowsChange={(rows) => update("manual_models", rows)}
+                />
               </>
             )}
           </div>

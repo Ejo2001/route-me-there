@@ -94,7 +94,8 @@ describe("Wake-on-LAN: one toggle, details under Advanced", () => {
 
   it("keeps the custom fields collapsed until Advanced is clicked and saves the defaults", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ...JSON.parse(String(init?.body)), id: 1 }), { status: 201, headers: { "Content-Type": "application/json" } }));
-    vi.stubGlobal("fetch", fetchMock);
+    // step 2 asks the server for its models (test-config); only the save is checked here
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => (String(input).endsWith("/test-config") ? new Response(JSON.stringify({ ok: false, status: "OFFLINE", latency_ms: null, detail: "offline", discovered_models: [] }), { status: 200, headers: { "Content-Type": "application/json" } }) : fetchMock(input, init))));
     const onSaved = vi.fn();
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={onSaved} />);
     expect(screen.queryByRole("button", { name: "Advanced" })).toBeNull(); // nothing to tune while WoL is off

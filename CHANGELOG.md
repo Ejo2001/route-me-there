@@ -67,6 +67,14 @@ the database, environment variables, ports or established UI features
   Next (Next only waits for step 1's own problems, Enter goes on); editing one shows both as tabs, with Save on
   each. A Base URL that names a path RMT adds itself (`/v1`, `/api`, `/synthesize`, `/inference`, ...) gets a
   warning; it is still saved as typed.
+- Step 2 of the backend dialog lists the models the server reports (read-only, with a kind tag: model, voice,
+  classifier, ...), asked for when the step opens with step 1's settings, through the same probe as Test Connection,
+  so it works for a server that is not saved yet and saves nothing. *Refresh* asks again; loading, "Server not
+  reachable: save anyway", "no models" and "listing failed" each have their own message. A stored API key is used to
+  ask only while the address and provider are the saved ones. Names listed by hand moved from the comma-separated
+  "Manual models / voices" field to a folded *Custom models* list (one name per row, *Add model*, a remove button per
+  row); they are still the server's `manual_models`. `POST /api/admin/backends/test-config` answers with an
+  additional `discovery_error` (why listing the models failed while the server answered).
 
 ### Fixed
 
