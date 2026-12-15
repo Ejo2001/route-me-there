@@ -99,6 +99,7 @@ async def test_images_need_the_image_capability_and_a_prompt(client, make_backen
 
 
 async def test_providers_that_cannot_draw_refuse_the_capability(admin_client):
-    for provider in ("anthropic", "gemini", "piper", "whispercpp", "voicebox"):
+    # Gemini draws (GeminiMediaAdapter); llama.cpp, vLLM and Ollama have no image endpoint.
+    for provider in ("anthropic", "piper", "whispercpp", "voicebox", "llamacpp", "vllm", "ollama"):
         resp = await admin_client.post("/api/admin/backends", json={"name": provider, "provider_type": provider, "base_url": "http://x.local", "capabilities": ["image"]})
         assert resp.status_code == 422 and f"{provider} servers cannot serve image" in resp.text

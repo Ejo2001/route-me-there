@@ -109,14 +109,16 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
         source="https://docs.anthropic.com/en/api/messages (RMT translator: app/services/translators.py)", checked="2026-12-15",
         reasons=_no("Anthropic's API", "embeddings", "stt", "tts", "image", "video"),
     ),
-    # Gemini API: chat, completions and embeddings through RMT's translator (generateContent, batchEmbedContents).
+    # Gemini API (ai.google.dev, now aistudio.google.com/docs): chat, completions and embeddings through RMT's translator
+    # (generateContent, batchEmbedContents); text to speech through the native generateContent with AUDIO output and
+    # image generation through Google's OpenAI-compatible /v1beta/openai/images/generations (GeminiMediaAdapter). There
+    # is no speech-to-text endpoint (transcription is a chat prompt), image edits are not on the OpenAI-compatible
+    # endpoint, and video generation is "not supported on the OpenAI-compatible /v1/videos endpoint".
     "gemini": ProviderSupport(
-        allowed=TEXT, default=TEXT, implicit=TEXT,
+        allowed=(*TEXT, "tts", "image"), default=(*TEXT, "tts", "image"), implicit=TEXT,
         source="https://aistudio.google.com/docs/openai, /docs/speech-generation, /docs/image-generation, /docs/audio", checked="2026-12-15",
         reasons={
             "stt": "Gemini has no speech to text endpoint (transcription is a chat prompt there)",
-            "tts": "RMT does not map Gemini's speech generation yet",
-            "image": "RMT does not map Gemini's image generation yet",
             "video": "Gemini's video generation is not served on an endpoint RMT speaks",
         },
     ),

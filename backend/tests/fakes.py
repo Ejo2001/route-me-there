@@ -6,6 +6,7 @@ configurable delays and records whether RMT cancelled/closed the stream — whic
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from collections.abc import AsyncIterator
 from email import policy
@@ -53,6 +54,23 @@ def anthropic_chunks(text_parts: tuple[str, ...] = ("Hel", "lo"), tool_call: dic
     return out
 
 
+def gemini_speech_answer(audio: str) -> dict[str, Any]:
+    """A Gemini generateContent answer to a speech request (responseModalities AUDIO), as its API documents it."""
+    if audio == "blocked":
+        return {"promptFeedback": {"blockReason": "SAFETY"}}
+    if audio == "wav":
+        from app.services.media_adapters import wav_file
+
+        inline = {"mimeType": "audio/wav", "data": base64.b64encode(wav_file(GEMINI_PCM)).decode()}
+    else:
+        inline = {"mimeType": "audio/L16;codec=pcm;rate=24000", "data": base64.b64encode(GEMINI_PCM).decode()}
+    return {
+        "candidates": [{"content": {"role": "model", "parts": [{"inlineData": inline}]}, "finishReason": "STOP", "index": 0}],
+        "usageMetadata": {"promptTokenCount": 6, "candidatesTokenCount": 120, "totalTokenCount": 126},
+        "modelVersion": "gemini-2.5-flash-preview-tts",
+    }
+
+
 def gemini_chunks(text_parts: tuple[str, ...] = ("Hel", "lo")) -> list[bytes]:
     """Gemini streamGenerateContent?alt=sse chunks."""
     out = []
@@ -77,6 +95,8 @@ def ollama_ndjson(text_parts: tuple[str, ...] = ("Hel", "lo")) -> list[bytes]:
 MEDIA_KINDS = ("media", "piper", "voicebox", "whispercpp")
 WAV_CHUNKS = [b"RIFF\x24\x08\x00\x00WAVEfmt ", b"\x10\x00" * 256, b"data" + b"\x01\x02" * 256]
 IMAGE_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+# 16-bit mono PCM samples a fake Gemini speaks (its TTS models answer 24 kHz L16, raw or inside a WAV file).
+GEMINI_PCM = b"".join(int(v).to_bytes(2, "little", signed=True) for v in range(-512, 512, 3))
 VIDEO_CHUNKS = [b"\x00\x00\x00\x18ftypmp42", b"\x00" * 4096, b"moov"]
 AUDIO_CHUNKS = [b"ID3\x04\x00", b"\xff\xfb" * 512, b"\x00\x01" * 512, b"TAIL"]
 
@@ -141,6 +161,9 @@ class FakeBackend:
     redirect_to: str | None = None  # video job reads answer 302 to this URL (a signed download link, say)
     break_after_chunks: int | None = None  # the connection drops (httpx.ReadError) after this many body chunks
     jobs: list[str] = field(default_factory=list)  # video jobs this server started (its own ids)
+    # kind="gemini": how its speech answer carries the audio: "pcm" (raw L16, older models), "wav" (a WAV file, current
+    # models) or "blocked" (no candidates, a prompt-feedback block reason)
+    gemini_audio: str = "pcm"
 
     requests: list[dict[str, Any]] = field(default_factory=list)
     health_probes: int = 0
@@ -274,7 +297,7 @@ class FakeTransport(httpx.AsyncBaseTransport):
     async def _handle_translated(self, fb: FakeBackend, request: httpx.Request, path: str) -> httpx.Response:
         """Anthropic / Gemini / native-Ollama personalities for the translator tests."""
         payload = json.loads(request.content or b"{}")
-        fb.requests.append({"path": path, "body": payload, "auth": request.headers.get("authorization"), "headers": dict(request.headers)})
+        fb.requests.append({"path": path, "url": str(request.url), "body": payload, "auth": request.headers.get("authorization"), "headers": dict(request.headers)})
         fb.started = True
         if fb.strict_fields and "stream_options" in payload:
             return httpx.Response(400, json={"error": {"message": "unknown field: stream_options"}}, request=request)
@@ -293,6 +316,14 @@ class FakeTransport(httpx.AsyncBaseTransport):
             }
             return httpx.Response(200, json=body, request=request)
         if fb.kind == "gemini":
+            if path.endswith("/v1beta/openai/images/generations"):
+                # Google's OpenAI-compatible endpoint: OpenAI's request and answer shape
+                count = int(payload.get("n") or 1)
+                return httpx.Response(200, json={"created": 1765700000, "data": [{"b64_json": IMAGE_B64} for _ in range(count)]}, request=request)
+            if "/openai/" in path:
+                return httpx.Response(404, json=[{"error": {"code": 404, "message": f"no route {path}", "status": "NOT_FOUND"}}], request=request)
+            if ":generateContent" in path and "AUDIO" in ((payload.get("generationConfig") or {}).get("responseModalities") or []):
+                return httpx.Response(200, json=gemini_speech_answer(fb.gemini_audio), request=request)
             if ":batchEmbedContents" in path:
                 n = len(payload.get("requests", []))
                 return httpx.Response(200, json={"embeddings": [{"values": [0.1, 0.2, 0.3]} for _ in range(n)]}, request=request)

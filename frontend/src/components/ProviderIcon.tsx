@@ -17,7 +17,10 @@ export const PROVIDER_META: Record<ProviderType, { label: string; short: string;
   },
   openai: { label: "OpenAI", short: "AI", color: "text-emerald-400", defaultBaseUrl: "https://api.openai.com", placeholderUrl: "https://api.openai.com", healthPath: "/v1/models", cloud: true },
   anthropic: { label: "Anthropic Claude", short: "A", color: "text-amber-300", defaultBaseUrl: "https://api.anthropic.com", placeholderUrl: "https://api.anthropic.com", healthPath: "/v1/models", cloud: true },
-  gemini: { label: "Google Gemini", short: "G", color: "text-blue-400", defaultBaseUrl: "https://generativelanguage.googleapis.com", placeholderUrl: "https://generativelanguage.googleapis.com", healthPath: "/v1/models", cloud: true },
+  gemini: {
+    label: "Google Gemini", short: "G", color: "text-blue-400", defaultBaseUrl: "https://generativelanguage.googleapis.com", placeholderUrl: "https://generativelanguage.googleapis.com", healthPath: "/v1/models", cloud: true,
+    hint: "Text to speech uses Gemini's TTS models (e.g. gemini-2.5-flash-preview-tts; WAV or PCM, voices such as Kore or Puck) and images its image models (e.g. gemini-2.5-flash-image; generation, no edits). Add those names under Manual models if they are not discovered.",
+  },
   piper: {
     label: "Piper (text to speech)", short: "P", color: "text-lime-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:5000", healthPath: "/health", cloud: false,
     hint: "piper1-gpl HTTP server (python3 -m piper_tts.http_server). Voices are discovered from /voices and routed as models: the model picks the voice (a request's voice is ignored); it returns WAV only.",

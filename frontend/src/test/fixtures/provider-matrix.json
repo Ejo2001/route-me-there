@@ -186,12 +186,16 @@
       "allowed": [
         "chat",
         "completions",
-        "embeddings"
+        "embeddings",
+        "tts",
+        "image"
       ],
       "default": [
         "chat",
         "completions",
-        "embeddings"
+        "embeddings",
+        "tts",
+        "image"
       ],
       "implicit": [
         "chat",
@@ -200,8 +204,6 @@
       ],
       "reasons": {
         "stt": "Gemini has no speech to text endpoint (transcription is a chat prompt there)",
-        "tts": "RMT does not map Gemini's speech generation yet",
-        "image": "RMT does not map Gemini's image generation yet",
         "video": "Gemini's video generation is not served on an endpoint RMT speaks"
       },
       "source": "https://aistudio.google.com/docs/openai, /docs/speech-generation, /docs/image-generation, /docs/audio",

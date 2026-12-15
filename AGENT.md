@@ -273,7 +273,14 @@ Dec 2026): `piper` speech → `/synthesize` (`text`, `voice` = always the routed
 model ACL and rules pick the voice; `length_scale = 1/speed`; WAV only:
 `wav_only` 400 before sending), voices from `/voices`; `voicebox` OpenAI routes, native `/generate/stream`
 (`profile_id` = voice) and `/transcribe` (`format`) on 404/405/501, discovery `/v1/models` ([] on 404); `whispercpp`
-`/inference` (`model` dropped, `translate`, `language=auto` unless given), no discovery (manual list). Health path
+`/inference` (`model` dropped, `translate`, `language=auto` unless given), no discovery (manual list); `gemini`
+(`GeminiMediaAdapter`): `images.generations` → Google's OpenAI-compatible `/v1beta/openai/images/generations`
+(`UpstreamCall.bearer`: that route takes `Authorization: Bearer`, the native API `x-goog-api-key`), `audio.speech` →
+native `/v1beta/models/{m}:generateContent` (`responseModalities: ["AUDIO"]`, `prebuiltVoiceConfig.voiceName` from
+`gemini_voice`: Gemini voices by name in any case, none / OpenAI voice names → `Kore`, anything else as given) read
+with `response="transform"` (JSON read whole up to `max_json_bytes`, `transform(server, data)` → Content-Type + bytes:
+L16 wrapped by `wav_file`, a WAV answer passed whole, `pcm` = raw samples; wav / pcm only, no speed), `images.edits`
+→ a non-retriable 404 so a rule's fallback / next member answers; `contents` is in `PROTECTED_BODY_KEYS`. Health path
 `/health` for all three (`DEFAULT_HEALTH_PATHS`); `discover_backend_models` asks the adapter first. **Video jobs**
 (migration 0018, `MediaJob`): `POST /v1/videos` routes like any media request but the adapter reads the job JSON
 (`response="json"`), `RoutedResponse.backend_id` / `upstream_model` / `route_id` / `target_slot` (`_attempt(slot=...)`

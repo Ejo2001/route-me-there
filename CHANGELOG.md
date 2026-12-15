@@ -15,6 +15,12 @@ the database, environment variables, ports or established UI features
   really serves and RMT can talk to. `GET /api/admin/backends/providers` serves it read-only, and the backend form
   reads it from there: what a provider cannot serve is disabled with the reason next to it ("Anthropic's API has no
   image endpoint"), and a new server starts with what its provider usually serves.
+- Google Gemini servers can be given text to speech and images. Speech goes to Gemini's own API (its TTS models,
+  e.g. `gemini-2.5-flash-preview-tts`) and comes back as WAV, or raw PCM with `response_format: "pcm"`; OpenAI's
+  voice names (`alloy`, ...) speak with Gemini's default voice, Gemini's own (`Kore`, `Puck`, ...) by name. Images
+  go to Google's OpenAI-compatible image endpoint (e.g. `gemini-2.5-flash-image`), so answers keep OpenAI's shape.
+  Image edits are not served there: a rule's next server answers them. The key is sent the way each endpoint wants it
+  and never appears in a URL or an error.
 - The provider picker of the backend form is grouped by what the servers do (self-hosted language models, cloud
   APIs, speech, generic), with the icons of what each provider can serve under its name.
 

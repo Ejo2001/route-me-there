@@ -75,9 +75,9 @@ async def test_invalid_capabilities_and_manual_models_are_rejected(admin_client,
 
 
 async def test_changing_the_provider_checks_the_stored_capabilities(admin_client, make_backend, fake_transport):
-    backend, _ = await _server(make_backend, fake_transport, "mixed", provider_type="openai_compat", capabilities=["chat", "image"])
+    backend, _ = await _server(make_backend, fake_transport, "mixed", provider_type="openai_compat", capabilities=["chat", "video"])
     resp = await admin_client.put(f"/api/admin/backends/{backend['id']}", json={"provider_type": "gemini", "base_url": "http://mixed.local:8080"})
-    assert resp.status_code == 422 and "gemini servers cannot serve image" in resp.text
+    assert resp.status_code == 422 and "gemini servers cannot serve video" in resp.text
     resp = await admin_client.put(f"/api/admin/backends/{backend['id']}", json={"provider_type": "gemini", "capabilities": ["chat"]})
     assert resp.status_code == 200 and resp.json()["capabilities"] == ["chat"]
 
