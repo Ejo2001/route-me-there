@@ -131,3 +131,39 @@ describe("<RoutesPage /> workspaces", () => {
     await waitFor(() => expect(screen.getAllByTestId("rule-card")).toHaveLength(3));
   });
 });
+
+describe("<RoutesPage /> rule cards for media and classification", () => {
+  it("shows a rule's scope, warns about servers that cannot serve it, and shows what an unscoped rule's servers serve", async () => {
+    window.localStorage.setItem("rmt-routes-view", "cards");
+    const voice = { ...backend, id: 7, name: "kokoro", provider_type: "openai_compat", capabilities: ["tts"], discovered_models: ["af_heart"] };
+    const llm = { ...backend, capabilities: ["chat", "completions", "embeddings"] };
+    const base = { offline_policy: "FAIL_IMMEDIATELY", fallback_wake_primary: false, fallback_wake_if_sleeping: false, is_enabled: true, workspace: "Default", fallback_backend_id: null, fallback_upstream_model: null, primary_backend_name: null, fallback_backend_name: null, created_at: "", updated_at: "" };
+    const routes = [
+      { ...base, id: 1, public_model_name: "narrator", routing_mode: "LOAD_BALANCE", primary_backend_id: null, primary_upstream_model: null, applies_to: ["tts"], race_targets: [{ backend_id: 7, upstream_model_name: "af_heart", priority_weight: 1, wake_if_sleeping: false }, { backend_id: 5, upstream_model_name: "llama3:8b", priority_weight: 1, wake_if_sleeping: false }] },
+      { ...base, id: 2, public_model_name: "speaker", routing_mode: "PRIMARY_FALLBACK", primary_backend_id: 7, primary_upstream_model: "af_heart", race_targets: [] },
+      { ...base, id: 3, public_model_name: "plain", routing_mode: "PRIMARY_FALLBACK", primary_backend_id: 5, primary_upstream_model: "llama3:8b", race_targets: [] },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+        if (url === "/api/auth/setup-status") return json({ needs_setup: false, database_url_forced: false, database_engine: "sqlite" });
+        if (url === "/api/auth/me") return json(admin);
+        if (url === "/api/admin/routes") return json(routes);
+        if (url === "/api/admin/backends") return json([llm, voice]);
+        return json({ detail: "not found" }, 404);
+      }),
+    );
+    mount();
+    await waitFor(() => expect(screen.getAllByTestId("rule-card")).toHaveLength(3));
+    const [narrator, speaker, plain] = ["narrator", "speaker", "plain"].map((name) => screen.getAllByTestId("rule-card").find((c) => c.textContent?.includes(name))!);
+    expect(narrator.querySelector("[data-testid=rule-scope]")).toHaveTextContent("🔊 Text to speech only");
+    expect(narrator.querySelector("[data-testid=rule-scope-warning]")).toHaveTextContent("1 server cannot serve all of it");
+    expect(narrator.querySelector("[data-testid=rule-scope-warning]")).toHaveAttribute("title", "gpu-box cannot serve Text to speech");
+    expect(narrator).toHaveTextContent("If a Text to speech request asks for narrator");
+    expect(speaker.querySelector("[data-testid=rule-scope]")).toBeNull();
+    expect(speaker.querySelector("[data-testid=rule-serves]")).toHaveTextContent("🔊");
+    expect(plain.querySelector("[data-testid=rule-serves]")).toBeNull(); // a plain LLM rule looks as it always did
+  });
+});

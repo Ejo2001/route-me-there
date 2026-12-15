@@ -260,3 +260,41 @@ describe("the rule form", () => {
     expect(screen.getByTestId("rule-sentence")).toHaveTextContent("If a Text to speech request asks for narrator");
   });
 });
+
+describe("layout-relevant states (no browser in CI: checked in the DOM)", () => {
+  async function testNode(flow: Flow) {
+    renderCanvas([flow]);
+    fireEvent.click(screen.getByRole("button", { name: "Add Test Request (Live Simulator)" }));
+    return within(await screen.findByTestId("test-node"));
+  }
+
+  it("keeps classification bars inside their track whatever the server sends (raw logits included)", async () => {
+    vi.spyOn(api.routes, "test").mockResolvedValue({ request_id: "r", requested_model: "v", status_code: 200, classification: [{ index: 0, label: "yes", probs: [1.7, -0.2] }] });
+    const node = await testNode(flowFromRoute(route({ public_model_name: "v", primary_backend_id: 3, applies_to: ["classify"] })));
+    fireEvent.change(node.getByLabelText("Request type"), { target: { value: "classify" } });
+    fireEvent.click(node.getByLabelText("Run Test"));
+    const bars = await waitFor(() => node.getByLabelText("Probabilities for input 1"));
+    const fills = [...bars.querySelectorAll("li span[aria-hidden] > span")] as HTMLElement[];
+    expect(fills.map((f) => f.style.width)).toEqual(["100%", "0%"]);
+    expect(bars.querySelectorAll("li")[0].textContent).toContain("yes"); // without labels the winner is named, the rest are "class N"
+    expect(bars.querySelectorAll("li")[1].textContent).toContain("class 1");
+  });
+
+  it("never draws an image type it does not know, and says why", async () => {
+    vi.spyOn(api.routes, "test").mockResolvedValue({ request_id: "r", requested_model: "n", status_code: 200, image: { content_type: "image/svg+xml", b64: "PHN2Zz4=", count: 1 } });
+    const node = await testNode(flowFromRoute(route({ applies_to: ["image"] })));
+    fireEvent.change(node.getByLabelText("Request type"), { target: { value: "image" } });
+    fireEvent.click(node.getByLabelText("Run Test"));
+    await waitFor(() => expect(node.getByTestId("test-image-type")).toHaveTextContent("PNG, JPEG, GIF and WebP only"));
+    expect(node.queryByAltText("Generated image")).toBeNull();
+  });
+
+  it("wraps warnings instead of clipping them, in light and dark mode", () => {
+    renderCanvas([flowFromRoute(route({ applies_to: ["tts"], primary_backend_id: 1 }))]);
+    const warning = screen.getByTestId("scope-warning");
+    expect(warning.className).toContain("text-amber-700");
+    expect(warning.className).toContain("dark:text-amber-300");
+    expect(warning.className).not.toContain("truncate");
+    expect(warning.className).not.toContain("whitespace-nowrap");
+  });
+});

@@ -1156,6 +1156,13 @@ function MediaResult({ test }: { test: TestRun }) {
         </figure>
       );
     }
+    if (image.b64) {
+      return (
+        <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-300" data-testid="test-image-type">
+          The server answered with an image type the test does not show (PNG, JPEG, GIF and WebP only).
+        </p>
+      );
+    }
     return (
       <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-300" data-testid="test-image-url">
         The server answered with an image URL, which the test never loads. Tick “Ask for base64”, or give this target an extra body of <code className="font-mono">{'{"response_format": "b64_json"}'}</code>.
