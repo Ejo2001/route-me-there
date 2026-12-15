@@ -15,7 +15,7 @@ from app.services import media_jobs
 from app.services.bootstrap import load_gateway_state
 from tests.fakes import VIDEO_CHUNKS
 from tests.test_media_audio import _llm, _logs, _media, _settle
-from tests.test_upgrade_no_regression import _alembic, database_at_0016  # noqa: F401 - fixture
+from tests.test_upgrade_no_regression import _alembic, database_at_0016, sync_url  # noqa: F401 - fixture
 
 VIDEO = b"".join(VIDEO_CHUNKS)
 SECRET = "video-tenant-secret"
@@ -288,7 +288,7 @@ async def test_a_job_without_an_id_is_refused(client, make_backend, make_api_key
 
 def test_migration_0018_creates_and_drops_media_jobs(database_at_0016):
     config = _alembic(database_at_0016)
-    engine = sa.create_engine(f"sqlite:///{database_at_0016}")
+    engine = sa.create_engine(sync_url(database_at_0016))
     command.upgrade(config, "head")
     with engine.connect() as conn:
         inspector = sa.inspect(conn)

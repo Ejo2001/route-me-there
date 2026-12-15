@@ -11,14 +11,15 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
-from app.db.provider_matrix import CAPABILITIES, PROVIDER_MATRIX, TEXT as DEFAULT_CAPABILITIES
+from app.db.provider_matrix import CAPABILITIES, PROVIDER_MATRIX, TEXT as DEFAULT_CAPABILITIES, scope_key
 
 
 def utcnow() -> datetime:
@@ -305,10 +306,17 @@ RACE_STRATEGIES = ("complete", "token", "ping")
 
 
 class ModelRoute(Base):
+    """A routing rule: the requests for one public model name (and, with `applies_to`, of some request types only).
+
+    Several rules may share a name as long as their `applies_to` scopes do not overlap; at most one of them leaves it
+    NULL ("every request type no other rule of the name handles"). Unique per (name, scope_key) in the database
+    (migration 0021); overlaps between different scopes are refused by the API, which serialises rule writes."""
+
     __tablename__ = "model_routes"
+    __table_args__ = (Index("uq_model_routes_name_scope", "public_model_name", "scope_key", unique=True),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    public_model_name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    public_model_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     routing_mode: Mapped[RoutingMode] = mapped_column(
         _enum(RoutingMode, "routing_mode"), default=RoutingMode.PRIMARY_FALLBACK, nullable=False
     )
@@ -344,6 +352,9 @@ class ModelRoute(Base):
     # "Applies to" (migration 0019): the capabilities (endpoint kinds) this rule routes, e.g. ["tts"]. A request of any
     # other kind does not match it and goes on to the "*" rule / smart auto-routing. NULL = every endpoint (as before).
     applies_to: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # `applies_to` as one canonical string ("" = NULL), kept in step by `_sync_scope_key` (migration 0021): the
+    # database refuses two rules of one name with the same scope, the "All other request types" one included.
+    scope_key: Mapped[str] = mapped_column(String(160), default="", server_default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -357,6 +368,11 @@ class ModelRoute(Base):
     )
     def applies_to_capability(self, capability: str) -> bool:
         return self.applies_to is None or capability in self.applies_to
+
+    @validates("applies_to")
+    def _sync_scope_key(self, _key: str, value: list[str] | None) -> list[str] | None:
+        self.scope_key = scope_key(value)
+        return value
 
     race_targets: Mapped[list["ModelRouteRaceTarget"]] = relationship(
         "ModelRouteRaceTarget",

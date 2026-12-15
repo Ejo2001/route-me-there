@@ -50,6 +50,7 @@ from app.db.models import (
     OfflinePolicy,
     RoutingMode,
 )
+from app.db.provider_matrix import CAPABILITIES
 from app.services.backend_load import BackendLoad
 from app.services.endpoints import TOKEN_ENDPOINTS, capability_of, is_media, path_of, uses_adapter
 from app.services.event_bus import InMemoryEventBus, make_event
@@ -400,22 +401,28 @@ class RouterEngine:
             session.expunge_all()
         return [b for b in backends if b.hosts_model(public_model) and (allowed is None or b.id in allowed)]
 
-    async def _select_route(self, session: AsyncSession, public_model: str) -> ModelRoute | None:
-        return (
-            await session.execute(
-                select(ModelRoute).where(ModelRoute.public_model_name == public_model, ModelRoute.is_enabled.is_(True))
-            )
-        ).scalars().unique().one_or_none()
+    async def _enabled_rules(self, session: AsyncSession, public_model: str) -> list[ModelRoute]:
+        """Every enabled rule of a name: one per request-type scope (at most one of them without a scope)."""
+        return list(
+            (
+                await session.execute(
+                    select(ModelRoute).where(ModelRoute.public_model_name == public_model, ModelRoute.is_enabled.is_(True)).order_by(ModelRoute.id)
+                )
+            ).scalars().unique().all()
+        )
+
+    async def _select_route(self, session: AsyncSession, public_model: str, capability: str | None = None) -> ModelRoute | None:
+        return pick_rule(await self._enabled_rules(session, public_model), capability)
 
     async def _load_route(self, public_model: str, allowed: set[int] | None = None, capability: str | None = None) -> ModelRoute | None:
-        """The rule for `public_model`, else the "*" catch-all rule, restricted to the caller's allowed servers. With
-        `capability`, a rule whose "Applies to" leaves it out does not count (a rule without one applies to all)."""
+        """The rule for `public_model` and this request type, else the "*" catch-all rule's, restricted to the
+        caller's allowed servers (`pick_rule`: the rule that names the type, else the one without a scope)."""
         async with self._sessions() as session:
-            route = await self._select_route(session, public_model)
+            route = await self._select_route(session, public_model, capability)
             if route is not None and capability is not None and not route.applies_to_capability(capability):
                 route = None
             if route is None and public_model != CATCH_ALL:
-                route = await self._select_route(session, CATCH_ALL)
+                route = await self._select_route(session, CATCH_ALL, capability)
                 if route is not None and capability is not None and not route.applies_to_capability(capability):
                     route = None
             if route is None:
@@ -428,14 +435,16 @@ class RouterEngine:
         return route
 
     async def _refuse_left_out(self, model: str, endpoint: str, capability: str) -> None:
-        """Nothing routes this request: when that is because the model's own rule applies to other endpoints only,
+        """Nothing routes this request: when that is because the model's own rules handle other request types only,
         say so (400) instead of "not found"."""
         async with self._sessions() as session:
-            rule = await self._select_route(session, model)
-        if rule is not None and not rule.applies_to_capability(capability):
+            rules = await self._enabled_rules(session, model)
+        if rules and pick_rule(rules, capability) is None:
+            what = " / ".join(SCOPE_LABELS.get(c, c) for c in CAPABILITIES if any(c in (r.applies_to or ()) for r in rules))
+            verb = "applies" if len(rules) == 1 else "apply"
             raise RoutingError(
                 400,
-                f"Rule '{model}' applies only to {_scope(rule)} requests, and nothing else routes {path_of(endpoint)} for '{model}'.",
+                f"{'Rule' if len(rules) == 1 else 'Rules'} '{model}' {verb} only to {what} requests, and nothing else routes {path_of(endpoint)} for '{model}'.",
                 "capability_not_supported", "invalid_request_error",
             )
 
@@ -1335,6 +1344,20 @@ SCOPE_LABELS = {
     "chat": "chat", "completions": "completions", "embeddings": "embeddings", "classify": "classification",
     "stt": "speech to text", "tts": "text to speech", "image": "image", "video": "video",
 }
+
+
+def pick_rule(rules: list[ModelRoute], capability: str | None) -> ModelRoute | None:
+    """The rule of one name a request follows: the one whose `applies_to` names the request type (scopes of one name
+    never overlap), else the one without a scope ("every other request type"). Without a request type (nothing to
+    tell them apart by), the one without a scope, else the oldest. One rule with no scope: that rule, as before."""
+    if capability is not None:
+        for rule in rules:
+            if rule.applies_to and capability in rule.applies_to:
+                return rule
+    for rule in rules:
+        if rule.applies_to is None:
+            return rule
+    return rules[0] if capability is None and rules else None
 
 
 def _scope(route: ModelRoute) -> str:

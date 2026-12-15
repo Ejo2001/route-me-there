@@ -824,6 +824,14 @@ class RaceTargetOut(RaceTargetIn):
         return _settings_out(value)
 
 
+APPLIES_TO_DOC = (
+    "The request types (capabilities) this rule handles, e.g. [\"tts\"]. Several rules may share a public_model_name, "
+    "one per request type: their applies_to must not overlap, and at most one of them may leave it out. Left out (null): "
+    "every request type no other rule of the name handles (a single rule: every request, as before). A request follows "
+    "the rule of its name that names its type, else the one without applies_to, else the \"*\" rule / Smart Auto-Routing."
+)
+
+
 class RouteBase(BaseModel):
     public_model_name: str = Field(min_length=1, max_length=255)
     routing_mode: RoutingMode = RoutingMode.PRIMARY_FALLBACK
@@ -847,9 +855,10 @@ class RouteBase(BaseModel):
     # clients never wipe them); null clears them.
     primary_params: TargetSettingsIn | None = None
     fallback_params: TargetSettingsIn | None = None
-    # "Applies to": the capabilities (endpoint kinds) this rule routes, e.g. ["tts"]; other requests for its name go on
-    # to the "*" rule / smart auto-routing. null = every endpoint. Left out on an update: what is stored stays.
-    applies_to: list[str] | None = None
+    # "Handles": the capabilities (request types) this rule routes, e.g. ["tts"]. Several rules may share a name when
+    # these do not overlap; null = every request type no other rule of the name handles. Left out on an update: what is
+    # stored stays.
+    applies_to: list[str] | None = Field(default=None, description=APPLIES_TO_DOC)
 
     @field_validator("applies_to", mode="before")
     @classmethod
@@ -944,9 +953,9 @@ class RouteOut(BaseModel):
     # Advanced Settings, header values masked (`ref` says where each is stored).
     primary_params: TargetSettingsOut | None = None
     fallback_params: TargetSettingsOut | None = None
-    # "Applies to" (capabilities). Only present when the rule has one: a rule that applies to every endpoint is
-    # returned exactly as before it existed.
-    applies_to: list[str] | None = None
+    # "Handles" (capabilities). Only present when the rule has one: a rule for every request type is returned exactly as
+    # before the field existed.
+    applies_to: list[str] | None = Field(default=None, description=APPLIES_TO_DOC)
     created_at: datetime
     updated_at: datetime
 
@@ -973,6 +982,48 @@ class RouteOut(BaseModel):
             target_out.backend_name = target.backend.name if target.backend else None
             _set_header_refs(target_out.params, f"{route.id}:b{target.backend_id}")
         return out
+
+
+class RouteGroupRule(RouteBase):
+    """One rule (one card of the visual builder) of a group save: `id` of the rule it updates, none for a new rule."""
+
+    id: int | None = None
+
+
+class RouteGroupSave(BaseModel):
+    """Every rule of one model name, saved in one transaction (PUT /api/admin/routes/group): `rules` are created (no
+    id) or updated (id), `delete` are removed. The name's rules are checked as they end up (request types do not
+    overlap, at most one without applies_to) before anything is committed: all of it is saved, or nothing."""
+
+    public_model_name: str = Field(min_length=1, max_length=255)
+    rules: list[RouteGroupRule] = Field(default_factory=list, max_length=32)
+    delete: list[int] = Field(default_factory=list, max_length=64)
+
+    @field_validator("public_model_name")
+    @classmethod
+    def _strip(cls, value: str):
+        value = value.strip()
+        if not value:
+            raise ValueError("public_model_name is required")
+        return value
+
+    @model_validator(mode="after")
+    def _one_name(self):
+        if not self.rules and not self.delete:
+            raise ValueError("nothing to save: give rules to create or update, or ids to delete")
+        if any(rule.public_model_name != self.public_model_name for rule in self.rules):
+            raise ValueError("every rule of a group save has the group's public_model_name")
+        ids = [rule.id for rule in self.rules if rule.id is not None]
+        if len(set(ids)) != len(ids) or len(set(self.delete)) != len(self.delete) or set(ids) & set(self.delete):
+            raise ValueError("each rule id may appear once, either in rules or in delete")
+        return self
+
+
+class RouteGroupOut(BaseModel):
+    public_model_name: str
+    # The saved rules, in the order of the request's `rules` (new ones with their new ids).
+    rules: list[RouteOut]
+    deleted: list[int]
 
 
 TestMode = Literal["chat", "classify", "tts", "image"]

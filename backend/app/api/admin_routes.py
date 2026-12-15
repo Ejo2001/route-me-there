@@ -19,9 +19,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_permission, require_user
-from app.api.schemas import RouteCreate, RouteOut, RouteTestRequest, RouteUpdate, TargetSettingsIn
+from app.api.schemas import RouteCreate, RouteGroupOut, RouteGroupSave, RouteOut, RouteTestRequest, RouteUpdate, TargetSettingsIn
 from app.core.security import SecretBox
-from app.db.models import BackendServer, ModelRoute, ModelRouteRaceTarget, OfflinePolicy, RoutingMode, User, acl_allows
+from app.db.models import BackendServer, GatewaySettings, ModelRoute, ModelRouteRaceTarget, OfflinePolicy, RoutingMode, User, acl_allows
+from app.db.provider_matrix import CAPABILITIES, CAPABILITY_LABELS, scope_key
 from app.services import target_settings
 from app.services.multipart import UploadError, spool_upload
 from app.services.router_engine import ProxyRequest, RoutingError
@@ -56,6 +57,44 @@ async def _get_or_404(session: AsyncSession, route_id: int) -> ModelRoute:
     if route is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Route not found")
     return route
+
+
+# Rule writes take turns, so the request types of a name are always checked against what is committed: in this
+# process a lock, across replicas (PostgreSQL / MySQL) the gateway settings row, held FOR UPDATE until the commit.
+_rules_write = asyncio.Lock()
+
+
+async def _lock_rules(session: AsyncSession) -> None:
+    await session.execute(select(GatewaySettings.id).with_for_update())
+
+
+def _scope_problem(name: str, rules: list[ModelRoute]) -> str | None:
+    """Why the rules of one name cannot stand together (None when they can): at most one without a scope ("every
+    other request type"), and each request type handled by one rule."""
+    open_ended = [r for r in rules if r.applies_to is None]
+    if len(open_ended) > 1:
+        return "public_model_name already exists"  # the answer this always was for a second rule of a name
+    for i, rule in enumerate(rules):
+        for other in rules[:i]:
+            shared = [c for c in CAPABILITIES if c in (rule.applies_to or ()) and c in (other.applies_to or ())]
+            if shared:
+                first, second = sorted((rule, other), key=lambda r: (r.id is None, r.id or 0))
+                return (
+                    f"Rule #{first.id} for '{name}' already handles {', '.join(CAPABILITY_LABELS[c] for c in shared)} requests"
+                    f"{f' (rule #{second.id} too)' if second.id else ''}: each request type of a name goes to one rule"
+                )
+    return None
+
+
+async def _check_scope(session: AsyncSession, route: ModelRoute) -> None:
+    """409 when `route` (about to be saved) would share a request type with another rule of its name."""
+    with session.no_autoflush:
+        others = (
+            await session.execute(select(ModelRoute).where(ModelRoute.public_model_name == route.public_model_name, ModelRoute.id != route.id))
+        ).scalars().unique().all()
+    problem = _scope_problem(route.public_model_name, [*others, route])
+    if problem:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=problem)
 
 
 async def _validate(session: AsyncSession, body: RouteCreate | RouteUpdate) -> None:
@@ -221,17 +260,76 @@ async def list_routes(session: AsyncSession = Depends(get_db)):
 
 @router.post("", response_model=RouteOut, status_code=status.HTTP_201_CREATED, dependencies=[manage])
 async def create_route(body: RouteCreate, request: Request, session: AsyncSession = Depends(get_db)):
-    await _validate(session, body)
-    settings = await _encode_settings(session, request.app.state.secret_box, body, None)
-    route = ModelRoute()
-    _apply(route, body, settings)
-    session.add(route)
-    try:
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="public_model_name already exists")
+    """Create a rule. A name may have several rules when their `applies_to` do not overlap (409 otherwise, and for a
+    second rule of a name without one, as always)."""
+    async with _rules_write:
+        await _lock_rules(session)
+        await _validate(session, body)
+        settings = await _encode_settings(session, request.app.state.secret_box, body, None)
+        route = ModelRoute()
+        _apply(route, body, settings)
+        await _check_scope(session, route)
+        session.add(route)
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="public_model_name already exists")
     return RouteOut.from_model(await _reload(session, route.id))
+
+
+@router.put("/group", response_model=RouteGroupOut, dependencies=[manage])
+async def save_route_group(body: RouteGroupSave, request: Request, session: AsyncSession = Depends(get_db)):
+    """Every rule of one model name (the cards of one Incoming Model Request block) in ONE transaction: create the
+    rules without an id, update those with one, delete the ids in `delete`. The name's rules are checked as they end
+    up (request types do not overlap; at most one rule without applies_to) before anything is committed, so a request
+    type can move from one rule to another in one save, and a save that fails anywhere changes nothing."""
+    async with _rules_write:
+        await _lock_rules(session)
+        ids = [rule.id for rule in body.rules if rule.id is not None] + body.delete
+        stored: dict[int, ModelRoute] = {}
+        if ids:
+            stored = {r.id: r for r in (await session.execute(select(ModelRoute).where(ModelRoute.id.in_(ids)))).scalars().unique()}
+            missing = [i for i in ids if i not in stored]
+            if missing:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Route not found: {', '.join(f'#{i}' for i in missing)}")
+        box = request.app.state.secret_box
+        encoded = []
+        for rule in body.rules:
+            await _validate(session, rule)
+            encoded.append(await _encode_settings(session, box, rule, stored.get(rule.id) if rule.id is not None else None))
+        try:
+            for route_id in body.delete:
+                await session.delete(stored[route_id])
+            # A request type moving from one rule to another would meet itself halfway (the database keeps one rule per
+            # name and scope): the rules being changed let go of their scopes first, then take the new ones.
+            for rule in body.rules:
+                if rule.id is not None:
+                    stored[rule.id].scope_key = f"~{rule.id}"
+            await session.flush()
+            saved: list[ModelRoute] = []
+            for rule, settings in zip(body.rules, encoded):
+                route = stored[rule.id] if rule.id is not None else ModelRoute()
+                _apply(route, rule, settings)
+                route.scope_key = scope_key(route.applies_to)
+                if rule.id is None:
+                    session.add(route)
+                saved.append(route)
+            await session.flush()
+            final = (await session.execute(select(ModelRoute).where(ModelRoute.public_model_name == body.public_model_name))).scalars().unique().all()
+            problem = _scope_problem(body.public_model_name, list(final))
+            if problem:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=problem)
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="public_model_name already exists")
+        except BaseException:
+            await session.rollback()
+            raise
+        saved_ids = [route.id for route in saved]
+    rules = [RouteOut.from_model(await _reload(session, route_id)) for route_id in saved_ids]
+    return RouteGroupOut(public_model_name=body.public_model_name, rules=rules, deleted=body.delete)
 
 
 def _sse(event: str, data: dict) -> bytes:
@@ -544,15 +642,22 @@ async def get_route(route_id: int, session: AsyncSession = Depends(get_db)):
 
 @router.put("/{route_id}", response_model=RouteOut, dependencies=[manage])
 async def update_route(route_id: int, body: RouteUpdate, request: Request, session: AsyncSession = Depends(get_db)):
-    route = await _get_or_404(session, route_id)
-    await _validate(session, body)
-    settings = await _encode_settings(session, request.app.state.secret_box, body, route)
-    _apply(route, body, settings)
-    try:
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="public_model_name already exists")
+    async with _rules_write:
+        await _lock_rules(session)
+        route = await _get_or_404(session, route_id)
+        await _validate(session, body)
+        settings = await _encode_settings(session, request.app.state.secret_box, body, route)
+        _apply(route, body, settings)
+        try:
+            await _check_scope(session, route)
+        except HTTPException:
+            await session.rollback()
+            raise
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="public_model_name already exists")
     return RouteOut.from_model(await _reload(session, route.id))
 
 

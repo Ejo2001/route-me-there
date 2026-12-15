@@ -39,6 +39,15 @@ the database, environment variables, ports or established UI features
   classification, speech to text, text to speech, images or video), so a name can route speech one way and chat
   another (the rest goes on to the `*` rule or Smart Auto-Routing). Migration 0019 adds `applies_to`; existing rules
   apply to every endpoint, exactly as before, and the API only returns the field when it is set.
+- One model name can have several rules, one per request type: e.g. "assistant" chat to one server and text to
+  speech to another, each with its own fallback. Their `applies_to` must not overlap and at most one of them may
+  leave it out ("every other request type"); a request follows the rule that names its type, else that one, else the
+  `*` rule / Smart Auto-Routing. The API refuses overlaps with a 409 naming the rule (a second rule of a name without
+  `applies_to` gets the same 409 as always), and `PUT /api/admin/routes/group` saves every rule of a name in one
+  transaction (create, update and delete; checked as a whole before anything is committed), so a request type can
+  move from one rule to another in one save. Rule writes take turns, also across replicas. `GET /api/admin/routes`
+  stays a flat list. Migration 0021 adds `model_routes.scope_key` and makes the name unique per scope instead of
+  alone: every existing rule stays valid and routes exactly as before.
 - The visual builder treats every capability as first-class: server pickers show what each server serves and grey
   out those that cannot serve the rule, model pickers label voices and classifiers, blocks warn when a server would
   be skipped, rule cards show the scope, and the Advanced Settings drawer switches parameters and thinking off for

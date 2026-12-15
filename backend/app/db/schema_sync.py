@@ -12,6 +12,8 @@ import logging
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
+from app.db.provider_matrix import scope_key
+
 log = logging.getLogger("rmt.db")
 
 
@@ -213,6 +215,79 @@ def apply_0020(conn: Connection) -> None:
     _add_columns(conn, "backend_servers", [sa.Column("health_check_path_custom", sa.Boolean(), nullable=True)])
 
 
+def _routes_table() -> sa.Table:
+    """The model_routes columns the 0021 indexes use, for dialect-correct CREATE / DROP INDEX statements."""
+    return sa.Table("model_routes", sa.MetaData(), sa.Column("public_model_name", sa.String(255)), sa.Column("scope_key", sa.String(160)))
+
+
+def unique_on_public_model_name(conn: Connection) -> tuple[list[str], list[str | None]]:
+    """The unique indexes and unique constraints of model_routes on `public_model_name` alone, found by inspecting
+    the database (their names differ between create_all, Alembic 0001 and hand-made schemas, and between dialects):
+    (droppable index names, constraint names: None for one SQLite has no name for, e.g. a column's own UNIQUE)."""
+    inspector = sa.inspect(conn)
+    reflected = [c["name"] for c in inspector.get_unique_constraints("model_routes") if list(c["column_names"]) == ["public_model_name"]]
+    if conn.dialect.name == "sqlite":
+        # SQLite's own catalogue sees every unique index, the automatic ones behind a UNIQUE constraint too
+        # (SQLAlchemy does not report a column's own UNIQUE): origin "c" = CREATE INDEX, "u" = a UNIQUE constraint.
+        indexes: list[str] = []
+        constraint = False
+        for row in conn.execute(sa.text("PRAGMA index_list('model_routes')")).mappings().all():
+            columns = [r["name"] for r in conn.execute(sa.text(f"PRAGMA index_info('{row['name']}')")).mappings().all()]
+            if not row["unique"] or columns != ["public_model_name"]:
+                continue
+            if row["origin"] == "c":
+                indexes.append(row["name"])
+            else:
+                constraint = True
+        return indexes, (reflected or [None]) if constraint else []
+    indexes = [
+        i["name"] for i in inspector.get_indexes("model_routes")
+        if i.get("unique") and list(i["column_names"]) == ["public_model_name"] and not i.get("duplicates_constraint")
+    ]
+    return indexes, [name for name in reflected if name not in indexes]  # MySQL lists a unique index as both
+
+
+def apply_0021(conn: Connection) -> None:
+    """Revision 0021: several rules may share a model name, one per request type. `scope_key` ("" = NULL) is the rule's
+    `applies_to` as one string; the database keeps (public_model_name, scope_key) unique instead of the name alone, so
+    every existing rule (unique names, scope "") stays valid and a second "every request type" rule of a name is still
+    refused. Every step checks first: re-running it changes nothing."""
+    if not sa.inspect(conn).has_table("model_routes"):
+        return
+    _add_columns(conn, "model_routes", [sa.Column("scope_key", sa.String(length=160), nullable=False, server_default="")])
+    for rid, raw, stored in conn.execute(sa.text("SELECT id, applies_to, scope_key FROM model_routes WHERE applies_to IS NOT NULL")).all():
+        value = json.loads(raw) if isinstance(raw, str) else raw
+        key = scope_key(value if isinstance(value, list) else None)
+        if key != stored:
+            conn.execute(sa.text("UPDATE model_routes SET scope_key = :key WHERE id = :id"), {"key": key, "id": rid})
+    table = _routes_table()
+    indexes, constraints = unique_on_public_model_name(conn)
+    if constraints and conn.dialect.name == "sqlite":
+        # A UNIQUE written into SQLite's CREATE TABLE cannot be dropped in place: the table is rebuilt from what
+        # SQLAlchemy reflects (a column's own UNIQUE is not reflected, so it is simply not rebuilt; a table-level one is
+        # dropped by name, an unnamed one by the name the convention gives it).
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+
+        convention = {"uq": "uq_%(table_name)s_%(column_0_name)s"}
+        with Operations(MigrationContext.configure(conn)).batch_alter_table("model_routes", recreate="always", naming_convention=convention) as batch:
+            for name in constraints:
+                if name is not None or sa.inspect(conn).get_unique_constraints("model_routes"):
+                    batch.drop_constraint(name or "uq_model_routes_public_model_name", type_="unique")
+    else:
+        for name in constraints:
+            conn.execute(sa.schema.DropConstraint(sa.UniqueConstraint(table.c.public_model_name, name=name)))
+    for name in indexes:
+        sa.Index(name, table.c.public_model_name).drop(conn)
+    if indexes or constraints:
+        log.info("schema upgrade: model_routes.public_model_name is unique per request-type scope now (was: %s)", indexes + constraints)
+    existing = sa.inspect(conn).get_indexes("model_routes")
+    if not any(i["name"] == "uq_model_routes_name_scope" for i in existing):
+        sa.Index("uq_model_routes_name_scope", table.c.public_model_name, table.c.scope_key, unique=True).create(conn)
+    if not any(list(i["column_names"]) == ["public_model_name"] for i in existing):
+        sa.Index("ix_model_routes_public_model_name", table.c.public_model_name).create(conn)
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -230,3 +305,4 @@ def sync_schema(conn: Connection) -> None:
     apply_0018(conn)
     apply_0019(conn)
     apply_0020(conn)
+    apply_0021(conn)

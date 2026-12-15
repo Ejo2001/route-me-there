@@ -165,6 +165,15 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
     ),
 }
 
+def scope_key(capabilities: list[str] | tuple[str, ...] | None) -> str:
+    """A rule's "Applies to" as one canonical string (capabilities in CAPABILITIES order, comma-joined); "" = NULL,
+    every request type no other rule of the same name handles. Rules of one name are unique per scope key."""
+    if not capabilities:
+        return ""
+    wanted = set(capabilities)
+    return ",".join(c for c in CAPABILITIES if c in wanted)
+
+
 for _name, _support in PROVIDER_MATRIX.items():
     assert set(_support.allowed) <= set(CAPABILITIES), _name
     assert set(_support.default) <= set(_support.allowed), _name

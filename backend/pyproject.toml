@@ -51,7 +51,10 @@ packages = ["app"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-markers = ["gateway_defaults: run with the out-of-the-box gateway settings (see tests/conftest.py)"]
+markers = [
+    "gateway_defaults: run with the out-of-the-box gateway settings (see tests/conftest.py)",
+    "external_db: run against RMT_TEST_DATABASE_URL (a PostgreSQL / MySQL server) when it is set, else SQLite (see tests/conftest.py)",
+]
 filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::pydantic.warnings.PydanticDeprecatedSince20",
