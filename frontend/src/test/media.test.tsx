@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendModal, EMPTY, validateBackend } from "@/components/BackendModal";
+import { showCapabilities } from "@/test/backend-modal-helpers";
 import { PROVIDER_META } from "@/components/ProviderIcon";
 import { TopologyGraph, type TopologyGraphProps } from "@/components/TopologyGraph";
 import { allKnownModels, modelNamesOf, type Backend } from "@/lib/api";
@@ -117,6 +118,7 @@ describe("the backend modal", () => {
     const fetchMock = saving();
     const onSaved = vi.fn();
     render(<BackendModal open onOpenChange={() => {}} backend={llm} onSaved={onSaved} />);
+    showCapabilities();
     for (const label of ["Chat", "Completions", "Embeddings"]) expect(screen.getByLabelText(label)).toBeChecked();
     for (const label of ["Speech to text", "Text to speech", "Images", "Video (experimental)"]) expect(screen.getByLabelText(label)).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -128,6 +130,7 @@ describe("the backend modal", () => {
     const fetchMock = saving();
     const onSaved = vi.fn();
     render(<BackendModal open onOpenChange={() => {}} backend={llm} onSaved={onSaved} />);
+    showCapabilities();
     fireEvent.click(screen.getByLabelText("Speech to text"));
     fireEvent.click(screen.getByLabelText("Embeddings"));
     fireEvent.change(screen.getByLabelText("Manual models / voices (optional)"), { target: { value: "whisper-1, large-v3" } });
@@ -138,6 +141,7 @@ describe("the backend modal", () => {
 
   it("disables what the provider cannot serve and says why", () => {
     render(<BackendModal open onOpenChange={() => {}} backend={{ ...llm, provider_type: "anthropic", capabilities: ["chat", "completions"] }} onSaved={() => {}} />);
+    showCapabilities();
     expect(screen.getByLabelText("Images")).toBeDisabled();
     expect(screen.getByLabelText("Images")).toHaveAccessibleDescription("Anthropic's API has no image endpoint");
     expect(screen.getByTestId("capability-option-image")).toHaveAttribute("title", "Anthropic's API has no image endpoint");
@@ -149,6 +153,7 @@ describe("the backend modal", () => {
 
   it("offers a classifier server embeddings and classification, and nothing is ever classified by default elsewhere", () => {
     render(<BackendModal open onOpenChange={() => {}} backend={{ ...llm, provider_type: "tei", capabilities: ["embeddings", "classify"] }} onSaved={() => {}} />);
+    showCapabilities();
     expect(screen.getByLabelText("Classification")).toBeChecked();
     expect(screen.getByLabelText("Classification")).toHaveAccessibleDescription("/v1/classify");
     expect(screen.getByLabelText("Chat")).toBeDisabled();
@@ -163,6 +168,7 @@ describe("the backend modal", () => {
     const fetchMock = saving();
     const onSaved = vi.fn();
     render(<BackendModal open onOpenChange={() => {}} backend={{ ...llm, provider_type: "llamacpp", capabilities: ["chat", "stt"] }} onSaved={onSaved} />);
+    showCapabilities();
     expect(screen.getByLabelText("Speech to text")).toBeChecked();
     expect(screen.getByLabelText("Speech to text")).not.toBeDisabled();
     expect(screen.getByTestId("capability-outdated-stt")).toHaveTextContent("Kept from an earlier setup: llama.cpp's server transcribes only over its realtime WebSocket");
@@ -175,6 +181,7 @@ describe("the backend modal", () => {
   it("starts a new server with what its provider serves once the matrix arrives", () => {
     primeProviderMatrix(null);
     const { rerender } = render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
+    showCapabilities();
     expect(screen.getByLabelText("Chat")).toBeChecked();
     act(() => primeProviderMatrix(M));
     rerender(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
@@ -185,12 +192,13 @@ describe("the backend modal", () => {
   it("offers only what a media server can serve and refuses saving without a capability", async () => {
     saving();
     render(<BackendModal open onOpenChange={() => {}} backend={whisper} onSaved={() => {}} />);
-    expect(screen.getByLabelText("Speech to text")).toBeChecked();
-    for (const label of ["Chat", "Text to speech", "Images"]) expect(screen.getByLabelText(label)).toBeDisabled();
-    expect(screen.getByLabelText("Manual models / voices (optional)")).toHaveValue("whisper-1");
     expect(screen.getByLabelText("Health check path")).toHaveValue("/health");
     expect(screen.getByTestId("provider-hint")).toHaveTextContent("whisper.cpp has no model list");
     expect(screen.getByLabelText("Base URL")).toHaveAttribute("placeholder", "e.g. http://localhost:8080");
+    showCapabilities();
+    expect(screen.getByLabelText("Speech to text")).toBeChecked();
+    for (const label of ["Chat", "Text to speech", "Images"]) expect(screen.getByLabelText(label)).toBeDisabled();
+    expect(screen.getByLabelText("Manual models / voices (optional)")).toHaveValue("whisper-1");
     fireEvent.click(screen.getByLabelText("Speech to text"));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Pick at least one capability");
@@ -200,6 +208,7 @@ describe("the backend modal", () => {
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
     expect(screen.queryByLabelText("Preset")).toBeNull();
     expect(screen.queryByText("Preset (optional)")).toBeNull();
+    showCapabilities();
     expect(screen.getByLabelText("Chat")).toBeChecked();
     expect(screen.getByLabelText("Text to speech")).not.toBeChecked();
   });

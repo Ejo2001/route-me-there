@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { BackendModal } from "@/components/BackendModal";
 import { PROVIDER_GROUPS, PROVIDER_META } from "@/components/ProviderIcon";
 import type { ProviderType } from "@/lib/api";
+import { showCapabilities } from "@/test/backend-modal-helpers";
 import fixture from "@/test/fixtures/provider-matrix.json";
 
 function openPicker() {
@@ -50,9 +51,10 @@ describe("the provider picker", () => {
     openPicker(); // opened with the keyboard (ArrowDown); moving between options is Radix Select's own
     fireEvent.click(screen.getByRole("option", { name: "Piper (text to speech)" }));
     expect(screen.getByRole("combobox", { name: "Provider" })).toHaveTextContent("Piper (text to speech)");
-    expect(screen.getByLabelText("Text to speech")).toBeChecked();
-    expect(screen.getByLabelText("Chat")).toBeDisabled();
     expect(screen.getByLabelText("Base URL")).toHaveAttribute("placeholder", "e.g. http://localhost:5000");
     expect(screen.getByTestId("provider-hint")).toHaveTextContent("Voices are discovered from /voices");
+    showCapabilities();
+    expect(screen.getByLabelText("Text to speech")).toBeChecked();
+    expect(screen.getByLabelText("Chat")).toBeDisabled();
   });
 });

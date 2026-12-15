@@ -12,7 +12,7 @@ export const PROVIDER_META: Record<ProviderType, { label: string; short: string;
   ollama: { label: "Ollama", short: "O", color: "text-zinc-200", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:11434", healthPath: "/api/tags", cloud: false },
   strata: { label: "Strata", short: "S", color: "text-fuchsia-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8000", healthPath: "/v1/models", cloud: false },
   openai_compat: {
-    label: "Custom (OpenAI-compatible)", short: "⌁", color: "text-teal-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8000/v1", healthPath: "/v1/models", cloud: false,
+    label: "Custom (OpenAI-compatible)", short: "⌁", color: "text-teal-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8000", healthPath: "/v1/models", cloud: false,
     hint: "Any OpenAI-compatible server (Speaches, faster-whisper-server, openedai-speech, Kokoro-FastAPI, LocalAI, ...): tick what it serves below.",
   },
   openai: { label: "OpenAI", short: "AI", color: "text-emerald-400", defaultBaseUrl: "https://api.openai.com", placeholderUrl: "https://api.openai.com", healthPath: "/v1/models", cloud: true },

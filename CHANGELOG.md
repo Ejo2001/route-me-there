@@ -60,6 +60,11 @@ the database, environment variables, ports or established UI features
 - *Add backend server* has no "Preset" picker any more: the provider you pick fills in what the presets did (its
   usual address as a placeholder, its health path and the capabilities it serves, plus a short hint for media
   servers). The lock on the health check path now reads "Provider default".
+- The backend form is a two-step dialog: *Connection* (name, provider, address, Test Connection, health path, API
+  key, concurrency limit, Wake-on-LAN) and *Capabilities & models*. Adding a server walks through both with Back /
+  Next (Next only waits for step 1's own problems, Enter goes on); editing one shows both as tabs, with Save on
+  each. A Base URL that names a path RMT adds itself (`/v1`, `/api`, `/synthesize`, `/inference`, ...) gets a
+  warning; it is still saved as typed.
 
 ### Fixed
 

@@ -111,6 +111,7 @@ describe("Wake-on-LAN: one toggle, details under Advanced", () => {
     for (const label of ["MAC address", "Broadcast IP", "UDP port", "Webhook / relay URL (Kubernetes-friendly, optional)", "Wake timeout (s)", "Sleep-safe check (s)"]) expect(screen.getByLabelText(label)).toBeInTheDocument();
     fireEvent.click(advanced);
     expect(screen.queryByLabelText("MAC address")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Next/ }));
     fireEvent.click(screen.getByRole("button", { name: "Add backend" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ wol_enabled: true, mac_address: null, broadcast_ip: "255.255.255.255", wol_port: 9 });

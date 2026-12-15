@@ -1,5 +1,5 @@
-import { CheckCircle2, ChevronDown, Eye, EyeOff, Lightbulb, Loader2, Lock, Radar, Unlock, XCircle } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Eye, EyeOff, Lightbulb, Loader2, Lock, Radar, Unlock, XCircle } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AvatarUpload } from "@/components/Avatar";
 import { CapabilityIcons } from "@/components/CapabilityIcons";
 import { CUSTOM_PROVIDER, PROVIDER_GROUPS, PROVIDER_META, ProviderIcon } from "@/components/ProviderIcon";
@@ -129,16 +129,51 @@ export function concurrencyLimit(text: string): number | null {
   return text.trim() && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-/** `kept`: what the server being edited is sent now (it may keep that even where the capability matrix no longer offers it). */
-export function validateBackend(form: FormState, matrix: ProviderMatrix | null = null, kept: readonly Capability[] = []): string[] {
+/** The two steps of the backend dialog: a new server walks through them with Next / Back, an existing one has tabs. */
+export const BACKEND_STEPS = ["Connection", "Capabilities & models"] as const;
+export type BackendStep = 0 | 1;
+
+/** Problems of step 1 "Connection": name, address, concurrency limit and the Wake-on-LAN fields. */
+export function connectionProblems(form: FormState): string[] {
   const errors: string[] = [];
   if (!form.name.trim()) errors.push("Name is required.");
   if (!/^https?:\/\//.test(form.base_url.trim())) errors.push("Base URL must start with http:// or https://.");
   const limit = form.max_concurrent.trim();
   if (limit && (!/^\d+$/.test(limit) || Number(limit) > 10000)) errors.push("Max Concurrent Requests must be a whole number from 0 to 10000 (empty or 0 = unlimited).");
-  errors.push(...capabilityProblems(form.provider_type, form.capabilities, matrix, PROVIDER_META[form.provider_type].label, kept));
-  if (parseModelList(form.manual_models).some((m) => m.length > 255)) errors.push("Manual model names may be at most 255 characters.");
   return [...errors, ...advancedWolProblems(form)];
+}
+
+/** Problems of step 2 "Capabilities & models". `kept`: what the server being edited is sent now (it may keep that
+ * even where the capability matrix no longer offers it). */
+export function capabilityStepProblems(form: FormState, matrix: ProviderMatrix | null = null, kept: readonly Capability[] = []): string[] {
+  const errors = [...capabilityProblems(form.provider_type, form.capabilities, matrix, PROVIDER_META[form.provider_type].label, kept)];
+  if (parseModelList(form.manual_models).some((m) => m.length > 255)) errors.push("Manual model names may be at most 255 characters.");
+  return errors;
+}
+
+/** Every problem of the form, step 1 first. */
+export function validateBackend(form: FormState, matrix: ProviderMatrix | null = null, kept: readonly Capability[] = []): string[] {
+  return [...connectionProblems(form), ...capabilityStepProblems(form, matrix, kept)];
+}
+
+/** Path segments RMT's adapters add themselves (OpenAI's /v1/..., Gemini's /v1beta, Ollama's /api/..., Piper's
+ * /synthesize and /voices, whisper.cpp's /inference, TEI's /predict ...). */
+const ADDED_PATHS = new Set(["v1", "v1beta", "api", "synthesize", "voices", "inference", "predict", "classify", "chat", "completions", "embeddings", "audio", "images", "models", "health"]);
+
+/**
+ * A warning (never an error) for a Base URL that names an endpoint path: RMT adds those itself, so the server's root
+ * address is wanted. A path of the admin's own (a reverse proxy prefix such as /ollama) is fine. Empty when nothing to say.
+ */
+export function baseUrlPathWarning(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return "";
+  }
+  const found = parsed.pathname.split("/").find((segment) => ADDED_PATHS.has(segment.toLowerCase()));
+  if (!found) return "";
+  return `RMT adds /${found} and the rest of each endpoint path itself: enter the server's root address (e.g. ${parsed.origin}), or requests may go to …/${found}/${found}/….`;
 }
 
 export function BackendModal({
@@ -168,7 +203,9 @@ export function BackendModal({
   const [advanced, setAdvanced] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [capsTouched, setCapsTouched] = useState(false);
+  const [step, setStep] = useState<BackendStep>(0);
   const matrix = useProviderMatrix();
+  const stepPanel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -185,9 +222,20 @@ export function BackendModal({
       setClearToken(false);
       setShowKey(false);
       setCapsTouched(false);
+      setStep(0);
     }
     // the matrix is read when the form opens; a late one is folded in below
   }, [open, backend]);
+
+  // Each step starts at its first field (Name; the first capability that can be ticked).
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setTimeout(() => {
+      const first = stepPanel.current?.querySelector<HTMLElement>(step === 0 ? "#b-name" : "input:not([disabled]), button:not([disabled])");
+      first?.focus();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [open, step]);
 
   // The capability matrix arrived after the form opened: a new server's untouched ticks follow its provider's default.
   useEffect(() => {
@@ -255,11 +303,29 @@ export function BackendModal({
     }
   };
 
-  const submit = async () => {
-    const problems = validateBackend(form, matrix, kept);
+  /** Next: only step 1's own problems keep the admin on it. */
+  const next = () => {
+    const problems = connectionProblems(form);
     setErrors(problems);
     if (advancedWolProblems(form).length) setAdvanced(true); // never hide the field that needs fixing
-    if (problems.length) return;
+    if (!problems.length) setStep(1);
+  };
+  const goTo = (target: BackendStep) => {
+    setErrors([]);
+    setStep(target);
+  };
+
+  const submit = async () => {
+    // Every step is checked; the first one with a problem is shown with its list.
+    const first = connectionProblems(form);
+    const second = capabilityStepProblems(form, matrix, kept);
+    if (advancedWolProblems(form).length) setAdvanced(true); // never hide the field that needs fixing
+    if (first.length || second.length) {
+      setStep(first.length ? 0 : 1);
+      setErrors(first.length ? first : second);
+      return;
+    }
+    setErrors([]);
     setSaving(true);
     try {
       const base: BackendInput = {
@@ -307,319 +373,343 @@ export function BackendModal({
           <DialogTitle>{backend ? `Edit ${backend.name}` : "Add backend server"}</DialogTitle>
           <DialogDescription>Inference servers and cloud providers RMT can route to. Credentials are encrypted at rest.</DialogDescription>
         </DialogHeader>
+        <StepNav step={step} editing={Boolean(backend)} onSelect={goTo} />
         <form
           className="grid gap-5"
           onSubmit={(e) => {
             e.preventDefault();
-            void submit();
+            // Enter on step 1 of a new server goes on to step 2; everywhere else it saves.
+            if (!backend && step === 0) next();
+            else void submit();
           }}
         >
-          {backend && (
-            <div className="grid gap-1.5">
-              <Label htmlFor="b-avatar">Avatar</Label>
-              <AvatarUpload
-                id="b-avatar"
-                url={avatarUrl}
-                label={`${backend.name} avatar`}
-                className="rounded-xl"
-                fallback={<ProviderIcon provider={backend.provider_type} className="h-12 w-12 text-lg" />}
-                onUpload={async (file) => {
-                  const saved = await api.backends.uploadAvatar(backend.id, file);
-                  setAvatarUrl(saved.avatar_url ?? null);
-                  onAvatarChanged?.(saved);
-                }}
-                onRemove={async () => {
-                  const saved = await api.backends.removeAvatar(backend.id);
-                  setAvatarUrl(null);
-                  onAvatarChanged?.(saved);
-                }}
-              />
-            </div>
-          )}
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="b-name">Name</Label>
-              <Input id="b-name" value={form.name} onChange={(e) => update("name", e.target.value)} placeholder="gpu-box-01" autoFocus />
-            </div>
-            <div className="grid gap-1.5">
-              <Label>Provider</Label>
-              <Select value={form.provider_type} onValueChange={(v) => onProviderChange(v as ProviderType)}>
-                <SelectTrigger aria-label="Provider">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="max-h-[min(28rem,var(--radix-select-content-available-height))]">
-                  {/* Grouped by what the servers do; under each name the capabilities it may be given (the matrix). */}
-                  {PROVIDER_GROUPS.map((group) => (
-                    <SelectGroup key={group.label}>
-                      <SelectLabel>{group.label}</SelectLabel>
-                      {group.providers.map((p) => {
-                        const caps = matrix ? providerCapabilities(p, matrix) : [];
-                        return (
-                          <SelectItem
-                            key={p}
-                            value={p}
-                            data-testid={`provider-option-${p}`}
-                            aria-describedby={caps.length ? `provider-caps-${p}` : undefined}
-                            description={caps.length ? <CapabilityIcons id={`provider-caps-${p}`} capabilities={caps} srLabel="Can serve: " className="text-muted-foreground" /> : undefined}
-                          >
-                            {PROVIDER_META[p].label}
-                          </SelectItem>
-                        );
-                      })}
-                    </SelectGroup>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {meta.hint && (
-              <p className="text-[11px] text-muted-foreground sm:col-span-2" data-testid="provider-hint">
-                {meta.hint}
-              </p>
-            )}
-            <div className="grid gap-1.5 sm:col-span-2">
-              <Label htmlFor="b-url">Base URL</Label>
-              <Input
-                id="b-url"
-                value={form.base_url}
-                onChange={(e) => {
-                  setTouchedUrl(true);
-                  setTestResult(null);
-                  update("base_url", e.target.value);
-                }}
-                placeholder={meta.placeholderUrl}
-                className="font-mono placeholder:text-muted-foreground/60"
-              />
-              <div className="flex flex-wrap items-center gap-2">
-                <Button type="button" variant="secondary" size="sm" onClick={() => void testConnection()} disabled={testing || saving}>
-                  {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />} Test Connection
-                </Button>
-                {testResult && (
-                  <span
-                    role="status"
-                    data-testid="test-connection-result"
-                    className={cn(
-                      "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium",
-                      testResult.ok ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "border-red-500/40 bg-red-500/10 text-red-500",
-                    )}
-                  >
-                    {testResult.ok ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> : <XCircle className="h-3.5 w-3.5 shrink-0" />}
-                    <span className="truncate">{testResult.detail}</span>
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="grid gap-1.5">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="b-health">Health check path</Label>
-                {form.provider_type !== CUSTOM_PROVIDER && (
-                  <button
-                    type="button"
-                    onClick={toggleOverride}
-                    className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
-                    aria-label={locked ? "Override default health path" : "Restore default health path"}
-                    aria-pressed={!locked}
-                  >
-                    {locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-                    {locked ? "Provider default" : "Custom"}
-                  </button>
-                )}
-              </div>
-              <div className="relative">
-                <Input
-                  id="b-health"
-                  value={form.health_check_path}
-                  onChange={(e) => update("health_check_path", e.target.value)}
-                  readOnly={locked}
-                  disabled={locked}
-                  aria-readonly={locked}
-                  className={locked ? "pr-8 font-mono bg-muted/50 text-muted-foreground cursor-not-allowed" : "font-mono"}
-                  title={locked ? `Locked to the ${meta.label} default. Switch to Custom (OpenAI-compatible) or click the lock to override.` : undefined}
-                />
-                {locked && <Lock className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />}
-              </div>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="b-key">API key {meta.cloud ? "" : "(optional)"}</Label>
-              <div className="relative">
-                <Input
-                  id="b-key"
-                  type={showKey ? "text" : "password"}
-                  value={form.api_key}
-                  onChange={(e) => update("api_key", e.target.value)}
-                  placeholder={backend?.has_api_key ? "•••••••• stored — leave blank to keep" : meta.cloud ? "sk-…" : "none"}
-                  className="pr-9 font-mono"
-                  autoComplete="off"
-                />
-                <button type="button" onClick={() => setShowKey((s) => !s)} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label="Toggle key visibility">
-                  {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
-              {backend?.has_api_key && (
-                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <input type="checkbox" checked={clearKey} onChange={(e) => setClearKey(e.target.checked)} className="accent-emerald-500" />
-                  Remove stored key
-                </label>
-              )}
-              {dropped.apiKey && (
-                <p role="status" className="text-xs text-amber-600 dark:text-amber-400">
-                  The stored key is only sent to the address and provider it was saved for: saving this change removes it. Enter the key again to keep one.
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div className="grid gap-1.5">
-            <Label htmlFor="b-concurrency">Max Concurrent Requests (optional)</Label>
-            <Input id="b-concurrency" inputMode="numeric" value={form.max_concurrent} onChange={(e) => update("max_concurrent", e.target.value)} placeholder="unlimited" className="font-mono" />
-            <p className="text-[11px] text-muted-foreground">At most this many requests reach the server at once, for engines that slow down under parallel batching. Further requests go to a fallback, another group member or race candidate first; with nowhere else to go they wait in a queue at the gateway (first come, first served) until a slot frees. Empty or 0 = unlimited.</p>
-          </div>
-
-          <fieldset className="rounded-lg border border-border bg-background/40 p-4" data-testid="capabilities">
-            <legend className="px-1 text-sm font-medium">Capabilities</legend>
-            <p className="text-xs text-muted-foreground">What RMT may send this server. Requests for anything else never reach it: routing rules and Smart Auto-Routing skip it for those endpoints.</p>
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
-              {CAPABILITIES.map((capability) => {
-                const offered = allowed.includes(capability);
-                // stored before the capability matrix stopped offering it: still sent, so it stays tickable here
-                const outdated = !offered && kept.includes(capability);
-                const info = CAPABILITY_META[capability];
-                const reason = offered ? "" : capabilityReason(form.provider_type, capability, matrix) || `${meta.label} servers cannot serve this`;
-                const describedBy = `b-cap-${capability}-note`;
-                return (
-                  <label
-                    key={capability}
-                    className={cn("flex items-start gap-2 text-sm", !offered && !outdated && "cursor-not-allowed opacity-50")}
-                    title={offered ? info.endpoints : reason}
-                    data-testid={`capability-option-${capability}`}
-                  >
-                    <input
-                      type="checkbox"
-                      className="mt-0.5 accent-emerald-500"
-                      checked={form.capabilities.includes(capability)}
-                      disabled={!offered && !outdated}
-                      onChange={(e) => toggleCapability(capability, e.target.checked)}
-                      aria-label={info.label}
-                      aria-describedby={describedBy}
+          <div
+            ref={stepPanel}
+            id={`backend-step-${step}`}
+            role={backend ? "tabpanel" : "group"}
+            aria-labelledby={`backend-step-tab-${step}`}
+            className="grid gap-5"
+            data-testid={`backend-step-${step === 0 ? "connection" : "capabilities"}`}
+          >
+            {step === 0 ? (
+              <>
+                {backend && (
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="b-avatar">Avatar</Label>
+                    <AvatarUpload
+                      id="b-avatar"
+                      url={avatarUrl}
+                      label={`${backend.name} avatar`}
+                      className="rounded-xl"
+                      fallback={<ProviderIcon provider={backend.provider_type} className="h-12 w-12 text-lg" />}
+                      onUpload={async (file) => {
+                        const saved = await api.backends.uploadAvatar(backend.id, file);
+                        setAvatarUrl(saved.avatar_url ?? null);
+                        onAvatarChanged?.(saved);
+                      }}
+                      onRemove={async () => {
+                        const saved = await api.backends.removeAvatar(backend.id);
+                        setAvatarUrl(null);
+                        onAvatarChanged?.(saved);
+                      }}
                     />
-                    <span className="min-w-0">
-                      <span aria-hidden>{info.icon}</span> {info.label}
-                      {offered ? (
-                        <span id={describedBy} className="block font-mono text-[10px] text-muted-foreground">
-                          {info.endpoints}
-                        </span>
-                      ) : outdated ? (
-                        <span id={describedBy} className="block text-[10px] text-amber-600 dark:text-amber-400" data-testid={`capability-outdated-${capability}`}>
-                          Kept from an earlier setup: {reason}. Untick it to stop sending these requests here.
-                        </span>
-                      ) : (
-                        <span id={describedBy} className="block text-[10px] text-muted-foreground">
-                          {reason}
-                        </span>
-                      )}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-            <div className="mt-4 grid gap-1.5">
-              <Label htmlFor="b-manual">Manual models / voices (optional)</Label>
-              <Input id="b-manual" value={form.manual_models} onChange={(e) => update("manual_models", e.target.value)} placeholder="e.g. whisper-1, tts-1" className="font-mono" />
-              <p className="text-[11px] text-muted-foreground">Comma-separated names routed to this server and listed on /v1/models, for servers without a model list (whisper.cpp) or names its list misses.</p>
-            </div>
-          </fieldset>
-
-          <div className="rounded-lg border border-border bg-background/40 p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="text-sm font-medium">Supports Wake-on-LAN</div>
-                <div className="text-xs text-muted-foreground">This server can be woken remotely via Magic Packet (UDP) or webhook when sleeping.</div>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {form.wol_enabled && (
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setAdvanced((a) => !a)} aria-expanded={advanced} aria-controls="wol-advanced">
-                    Advanced <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", advanced && "rotate-180")} />
-                  </Button>
+                  </div>
                 )}
-                <Switch checked={form.wol_enabled} onCheckedChange={(v) => update("wol_enabled", v)} aria-label="Supports Wake-on-LAN" />
-              </div>
-            </div>
-            {form.wol_enabled && (
-              <div className="mt-3 text-xs text-muted-foreground" data-testid="wol-summary">
-                Works out of the box: standard UDP magic packet to <code className="font-mono">{form.broadcast_ip || "255.255.255.255"}:{form.wol_port || "9"}</code>
-                {" · "}
-                {form.mac_address.trim() ? (
-                  <>
-                    MAC <code className="font-mono">{form.mac_address.trim().toUpperCase()}</code>
-                  </>
-                ) : (
-                  "MAC address detected automatically when saved (server must be online on the same LAN)"
-                )}
-                {form.wol_webhook_url.trim() ? " · plus webhook relay" : ""}
-              </div>
-            )}
-            {form.wol_enabled && (
-              <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300" role="note">
-                <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>
-                  <strong>Tip:</strong> Ensure your server's network card is set to wake only on Magic Packets (<code className="font-mono">sudo ethtool -s &lt;nic&gt; wol g</code>) so normal LAN
-                  traffic doesn't wake it. RMT only probes WoL servers with a bare TCP connect (no HTTP) every sleep-safe interval, so idle-shutdown timers are not reset.
-                </span>
-              </div>
-            )}
-            {form.wol_enabled && advanced && (
-              <div id="wol-advanced" className="mt-4 grid gap-4 border-t border-border pt-4 sm:grid-cols-2" data-testid="wol-advanced">
-                <div className="grid gap-1.5">
-                  <Label htmlFor="b-mac">MAC address</Label>
-                  <Input id="b-mac" value={form.mac_address} onChange={(e) => update("mac_address", e.target.value)} placeholder="auto-detect" className="font-mono uppercase placeholder:normal-case" />
-                </div>
-                <div className="grid grid-cols-[1fr_90px] gap-2">
+                <div className="grid gap-4 sm:grid-cols-2">
                   <div className="grid gap-1.5">
-                    <Label htmlFor="b-bcast">Broadcast IP</Label>
-                    <Input id="b-bcast" value={form.broadcast_ip} onChange={(e) => update("broadcast_ip", e.target.value)} className="font-mono" />
+                    <Label htmlFor="b-name">Name</Label>
+                    <Input id="b-name" value={form.name} onChange={(e) => update("name", e.target.value)} placeholder="gpu-box-01" />
                   </div>
                   <div className="grid gap-1.5">
-                    <Label htmlFor="b-port">UDP port</Label>
-                    <Input id="b-port" value={form.wol_port} onChange={(e) => update("wol_port", e.target.value)} className="font-mono" />
+                    <Label>Provider</Label>
+                    <Select value={form.provider_type} onValueChange={(v) => onProviderChange(v as ProviderType)}>
+                      <SelectTrigger aria-label="Provider">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="max-h-[min(28rem,var(--radix-select-content-available-height))]">
+                        {/* Grouped by what the servers do; under each name the capabilities it may be given (the matrix). */}
+                        {PROVIDER_GROUPS.map((group) => (
+                          <SelectGroup key={group.label}>
+                            <SelectLabel>{group.label}</SelectLabel>
+                            {group.providers.map((p) => {
+                              const caps = matrix ? providerCapabilities(p, matrix) : [];
+                              return (
+                                <SelectItem
+                                  key={p}
+                                  value={p}
+                                  data-testid={`provider-option-${p}`}
+                                  aria-describedby={caps.length ? `provider-caps-${p}` : undefined}
+                                  description={caps.length ? <CapabilityIcons id={`provider-caps-${p}`} capabilities={caps} srLabel="Can serve: " className="text-muted-foreground" /> : undefined}
+                                >
+                                  {PROVIDER_META[p].label}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectGroup>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
-                </div>
-                <div className="grid gap-1.5 sm:col-span-2">
-                  <Label htmlFor="b-hook">Webhook / relay URL (Kubernetes-friendly, optional)</Label>
-                  <Input id="b-hook" value={form.wol_webhook_url} onChange={(e) => update("wol_webhook_url", e.target.value)} placeholder="https://lan-relay.local/wake" className="font-mono" />
-                </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="b-hook-token">Webhook bearer token</Label>
-                  <Input
-                    id="b-hook-token"
-                    type="password"
-                    value={form.wol_webhook_token}
-                    onChange={(e) => update("wol_webhook_token", e.target.value)}
-                    placeholder={backend?.has_webhook_token ? "•••••••• stored — leave blank to keep" : "optional"}
-                    className="font-mono"
-                    autoComplete="off"
-                  />
-                  {backend?.has_webhook_token && (
-                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <input type="checkbox" checked={clearToken} onChange={(e) => setClearToken(e.target.checked)} className="accent-emerald-500" />
-                      Remove stored token
-                    </label>
-                  )}
-                  {dropped.webhookToken && (
-                    <p role="status" className="text-xs text-amber-600 dark:text-amber-400">
-                      The stored token is only sent to the webhook URL it was saved for: saving this change removes it. Enter the token again to keep one.
+                  {meta.hint && (
+                    <p className="text-[11px] text-muted-foreground sm:col-span-2" data-testid="provider-hint">
+                      {meta.hint}
                     </p>
                   )}
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="b-timeout">Wake timeout (s)</Label>
-                    <Input id="b-timeout" value={form.wol_timeout_seconds} onChange={(e) => update("wol_timeout_seconds", e.target.value)} className="font-mono" />
+                  <div className="grid gap-1.5 sm:col-span-2">
+                    <Label htmlFor="b-url">Base URL</Label>
+                    <Input
+                      id="b-url"
+                      value={form.base_url}
+                      onChange={(e) => {
+                        setTouchedUrl(true);
+                        setTestResult(null);
+                        update("base_url", e.target.value);
+                      }}
+                      placeholder={meta.placeholderUrl}
+                      className="font-mono placeholder:text-muted-foreground/60"
+                    />
+                    {baseUrlPathWarning(form.base_url) && (
+                      <p role="note" data-testid="base-url-warning" className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                        <span>{baseUrlPathWarning(form.base_url)}</span>
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button type="button" variant="secondary" size="sm" onClick={() => void testConnection()} disabled={testing || saving}>
+                        {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />} Test Connection
+                      </Button>
+                      {testResult && (
+                        <span
+                          role="status"
+                          data-testid="test-connection-result"
+                          className={cn(
+                            "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium",
+                            testResult.ok ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "border-red-500/40 bg-red-500/10 text-red-500",
+                          )}
+                        >
+                          {testResult.ok ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> : <XCircle className="h-3.5 w-3.5 shrink-0" />}
+                          <span className="truncate">{testResult.detail}</span>
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <div className="grid gap-1.5">
-                    <Label htmlFor="b-interval">Sleep-safe check (s)</Label>
-                    <Input id="b-interval" value={form.wol_check_interval_seconds} onChange={(e) => update("wol_check_interval_seconds", e.target.value)} className="font-mono" title="How often RMT performs a bare TCP connect check while this server may be sleeping" />
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="b-health">Health check path</Label>
+                      {form.provider_type !== CUSTOM_PROVIDER && (
+                        <button
+                          type="button"
+                          onClick={toggleOverride}
+                          className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                          aria-label={locked ? "Override default health path" : "Restore default health path"}
+                          aria-pressed={!locked}
+                        >
+                          {locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                          {locked ? "Provider default" : "Custom"}
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <Input
+                        id="b-health"
+                        value={form.health_check_path}
+                        onChange={(e) => update("health_check_path", e.target.value)}
+                        readOnly={locked}
+                        disabled={locked}
+                        aria-readonly={locked}
+                        className={locked ? "pr-8 font-mono bg-muted/50 text-muted-foreground cursor-not-allowed" : "font-mono"}
+                        title={locked ? `Locked to the ${meta.label} default. Switch to Custom (OpenAI-compatible) or click the lock to override.` : undefined}
+                      />
+                      {locked && <Lock className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />}
+                    </div>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="b-key">API key {meta.cloud ? "" : "(optional)"}</Label>
+                    <div className="relative">
+                      <Input
+                        id="b-key"
+                        type={showKey ? "text" : "password"}
+                        value={form.api_key}
+                        onChange={(e) => update("api_key", e.target.value)}
+                        placeholder={backend?.has_api_key ? "•••••••• stored — leave blank to keep" : meta.cloud ? "sk-…" : "none"}
+                        className="pr-9 font-mono"
+                        autoComplete="off"
+                      />
+                      <button type="button" onClick={() => setShowKey((s) => !s)} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label="Toggle key visibility">
+                        {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    {backend?.has_api_key && (
+                      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <input type="checkbox" checked={clearKey} onChange={(e) => setClearKey(e.target.checked)} className="accent-emerald-500" />
+                        Remove stored key
+                      </label>
+                    )}
+                    {dropped.apiKey && (
+                      <p role="status" className="text-xs text-amber-600 dark:text-amber-400">
+                        The stored key is only sent to the address and provider it was saved for: saving this change removes it. Enter the key again to keep one.
+                      </p>
+                    )}
                   </div>
                 </div>
-              </div>
+
+                <div className="grid gap-1.5">
+                  <Label htmlFor="b-concurrency">Max Concurrent Requests (optional)</Label>
+                  <Input id="b-concurrency" inputMode="numeric" value={form.max_concurrent} onChange={(e) => update("max_concurrent", e.target.value)} placeholder="unlimited" className="font-mono" />
+                  <p className="text-[11px] text-muted-foreground">At most this many requests reach the server at once, for engines that slow down under parallel batching. Further requests go to a fallback, another group member or race candidate first; with nowhere else to go they wait in a queue at the gateway (first come, first served) until a slot frees. Empty or 0 = unlimited.</p>
+                </div>
+
+                <div className="rounded-lg border border-border bg-background/40 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-medium">Supports Wake-on-LAN</div>
+                      <div className="text-xs text-muted-foreground">This server can be woken remotely via Magic Packet (UDP) or webhook when sleeping.</div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {form.wol_enabled && (
+                        <Button type="button" variant="ghost" size="sm" onClick={() => setAdvanced((a) => !a)} aria-expanded={advanced} aria-controls="wol-advanced">
+                          Advanced <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", advanced && "rotate-180")} />
+                        </Button>
+                      )}
+                      <Switch checked={form.wol_enabled} onCheckedChange={(v) => update("wol_enabled", v)} aria-label="Supports Wake-on-LAN" />
+                    </div>
+                  </div>
+                  {form.wol_enabled && (
+                    <div className="mt-3 text-xs text-muted-foreground" data-testid="wol-summary">
+                      Works out of the box: standard UDP magic packet to <code className="font-mono">{form.broadcast_ip || "255.255.255.255"}:{form.wol_port || "9"}</code>
+                      {" · "}
+                      {form.mac_address.trim() ? (
+                        <>
+                          MAC <code className="font-mono">{form.mac_address.trim().toUpperCase()}</code>
+                        </>
+                      ) : (
+                        "MAC address detected automatically when saved (server must be online on the same LAN)"
+                      )}
+                      {form.wol_webhook_url.trim() ? " · plus webhook relay" : ""}
+                    </div>
+                  )}
+                  {form.wol_enabled && (
+                    <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300" role="note">
+                      <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        <strong>Tip:</strong> Ensure your server's network card is set to wake only on Magic Packets (<code className="font-mono">sudo ethtool -s &lt;nic&gt; wol g</code>) so normal LAN
+                        traffic doesn't wake it. RMT only probes WoL servers with a bare TCP connect (no HTTP) every sleep-safe interval, so idle-shutdown timers are not reset.
+                      </span>
+                    </div>
+                  )}
+                  {form.wol_enabled && advanced && (
+                    <div id="wol-advanced" className="mt-4 grid gap-4 border-t border-border pt-4 sm:grid-cols-2" data-testid="wol-advanced">
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="b-mac">MAC address</Label>
+                        <Input id="b-mac" value={form.mac_address} onChange={(e) => update("mac_address", e.target.value)} placeholder="auto-detect" className="font-mono uppercase placeholder:normal-case" />
+                      </div>
+                      <div className="grid grid-cols-[1fr_90px] gap-2">
+                        <div className="grid gap-1.5">
+                          <Label htmlFor="b-bcast">Broadcast IP</Label>
+                          <Input id="b-bcast" value={form.broadcast_ip} onChange={(e) => update("broadcast_ip", e.target.value)} className="font-mono" />
+                        </div>
+                        <div className="grid gap-1.5">
+                          <Label htmlFor="b-port">UDP port</Label>
+                          <Input id="b-port" value={form.wol_port} onChange={(e) => update("wol_port", e.target.value)} className="font-mono" />
+                        </div>
+                      </div>
+                      <div className="grid gap-1.5 sm:col-span-2">
+                        <Label htmlFor="b-hook">Webhook / relay URL (Kubernetes-friendly, optional)</Label>
+                        <Input id="b-hook" value={form.wol_webhook_url} onChange={(e) => update("wol_webhook_url", e.target.value)} placeholder="https://lan-relay.local/wake" className="font-mono" />
+                      </div>
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="b-hook-token">Webhook bearer token</Label>
+                        <Input
+                          id="b-hook-token"
+                          type="password"
+                          value={form.wol_webhook_token}
+                          onChange={(e) => update("wol_webhook_token", e.target.value)}
+                          placeholder={backend?.has_webhook_token ? "•••••••• stored — leave blank to keep" : "optional"}
+                          className="font-mono"
+                          autoComplete="off"
+                        />
+                        {backend?.has_webhook_token && (
+                          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <input type="checkbox" checked={clearToken} onChange={(e) => setClearToken(e.target.checked)} className="accent-emerald-500" />
+                            Remove stored token
+                          </label>
+                        )}
+                        {dropped.webhookToken && (
+                          <p role="status" className="text-xs text-amber-600 dark:text-amber-400">
+                            The stored token is only sent to the webhook URL it was saved for: saving this change removes it. Enter the token again to keep one.
+                          </p>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="grid gap-1.5">
+                          <Label htmlFor="b-timeout">Wake timeout (s)</Label>
+                          <Input id="b-timeout" value={form.wol_timeout_seconds} onChange={(e) => update("wol_timeout_seconds", e.target.value)} className="font-mono" />
+                        </div>
+                        <div className="grid gap-1.5">
+                          <Label htmlFor="b-interval">Sleep-safe check (s)</Label>
+                          <Input id="b-interval" value={form.wol_check_interval_seconds} onChange={(e) => update("wol_check_interval_seconds", e.target.value)} className="font-mono" title="How often RMT performs a bare TCP connect check while this server may be sleeping" />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <fieldset className="rounded-lg border border-border bg-background/40 p-4" data-testid="capabilities">
+                  <legend className="px-1 text-sm font-medium">Capabilities</legend>
+                  <p className="text-xs text-muted-foreground">What RMT may send this server. Requests for anything else never reach it: routing rules and Smart Auto-Routing skip it for those endpoints.</p>
+                  <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                    {CAPABILITIES.map((capability) => {
+                      const offered = allowed.includes(capability);
+                      // stored before the capability matrix stopped offering it: still sent, so it stays tickable here
+                      const outdated = !offered && kept.includes(capability);
+                      const info = CAPABILITY_META[capability];
+                      const reason = offered ? "" : capabilityReason(form.provider_type, capability, matrix) || `${meta.label} servers cannot serve this`;
+                      const describedBy = `b-cap-${capability}-note`;
+                      return (
+                        <label
+                          key={capability}
+                          className={cn("flex items-start gap-2 text-sm", !offered && !outdated && "cursor-not-allowed opacity-50")}
+                          title={offered ? info.endpoints : reason}
+                          data-testid={`capability-option-${capability}`}
+                        >
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 accent-emerald-500"
+                            checked={form.capabilities.includes(capability)}
+                            disabled={!offered && !outdated}
+                            onChange={(e) => toggleCapability(capability, e.target.checked)}
+                            aria-label={info.label}
+                            aria-describedby={describedBy}
+                          />
+                          <span className="min-w-0">
+                            <span aria-hidden>{info.icon}</span> {info.label}
+                            {offered ? (
+                              <span id={describedBy} className="block font-mono text-[10px] text-muted-foreground">
+                                {info.endpoints}
+                              </span>
+                            ) : outdated ? (
+                              <span id={describedBy} className="block text-[10px] text-amber-600 dark:text-amber-400" data-testid={`capability-outdated-${capability}`}>
+                                Kept from an earlier setup: {reason}. Untick it to stop sending these requests here.
+                              </span>
+                            ) : (
+                              <span id={describedBy} className="block text-[10px] text-muted-foreground">
+                                {reason}
+                              </span>
+                            )}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-4 grid gap-1.5">
+                    <Label htmlFor="b-manual">Manual models / voices (optional)</Label>
+                    <Input id="b-manual" value={form.manual_models} onChange={(e) => update("manual_models", e.target.value)} placeholder="e.g. whisper-1, tts-1" className="font-mono" />
+                    <p className="text-[11px] text-muted-foreground">Comma-separated names routed to this server and listed on /v1/models, for servers without a model list (whisper.cpp) or names its list misses.</p>
+                  </div>
+                </fieldset>
+              </>
             )}
           </div>
 
@@ -631,17 +721,92 @@ export function BackendModal({
             </ul>
           )}
 
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-              {backend ? "Save changes" : "Add backend"}
-            </Button>
+          <DialogFooter className="gap-2 sm:justify-between">
+            <div className="flex gap-2">
+              {!backend && step === 1 && (
+                <Button type="button" variant="outline" onClick={() => goTo(0)} disabled={saving}>
+                  <ChevronLeft className="h-4 w-4" /> Back
+                </Button>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+                Cancel
+              </Button>
+              {!backend && step === 0 ? (
+                <Button type="button" onClick={next}>
+                  Next <ChevronRight className="h-4 w-4" />
+                </Button>
+              ) : (
+                <Button type="submit" disabled={saving}>
+                  {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {backend ? "Save changes" : "Add backend"}
+                </Button>
+              )}
+            </div>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * The steps of the dialog. A new server: an indicator ("1 Connection · 2 Capabilities & models", the current one
+ * marked) whose finished step can be clicked to go back; going on is Next. An existing server: tabs, both reachable.
+ */
+function StepNav({ step, editing, onSelect }: { step: BackendStep; editing: boolean; onSelect: (step: BackendStep) => void }) {
+  if (editing)
+    return (
+      <div role="tablist" aria-label="Backend settings" className="flex gap-1 rounded-lg border border-border bg-muted/40 p-1" data-testid="backend-steps">
+        {BACKEND_STEPS.map((label, i) => (
+          <button
+            key={label}
+            id={`backend-step-tab-${i}`}
+            type="button"
+            role="tab"
+            aria-selected={step === i}
+            aria-controls={`backend-step-${i}`}
+            tabIndex={step === i ? 0 : -1}
+            onClick={() => onSelect(i as BackendStep)}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+              e.preventDefault();
+              const other = (step === 0 ? 1 : 0) as BackendStep;
+              onSelect(other);
+              document.getElementById(`backend-step-tab-${other}`)?.focus();
+            }}
+            className={cn("flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors", step === i ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    );
+  return (
+    <ol aria-label="Steps" className="flex flex-wrap items-center gap-2 text-sm" data-testid="backend-steps">
+      {BACKEND_STEPS.map((label, i) => {
+        const done = i < step;
+        const current = i === step;
+        return (
+          <li key={label} className="flex items-center gap-2">
+            {i > 0 && <span className="h-px w-6 bg-border" aria-hidden />}
+            <button
+              id={`backend-step-tab-${i}`}
+              type="button"
+              aria-current={current ? "step" : undefined}
+              disabled={!done}
+              onClick={() => onSelect(i as BackendStep)}
+              className={cn("flex items-center gap-2 rounded-md px-1.5 py-0.5", current ? "font-semibold text-foreground" : done ? "text-muted-foreground hover:text-foreground" : "text-muted-foreground disabled:cursor-default")}
+            >
+              <span className={cn("flex h-6 w-6 items-center justify-center rounded-full border text-xs", current ? "border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : done ? "border-emerald-500/60 text-emerald-600 dark:text-emerald-400" : "border-border")}>
+                {done ? <Check className="h-3.5 w-3.5" aria-hidden /> : i + 1}
+              </span>
+              {label}
+            </button>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
