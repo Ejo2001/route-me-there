@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  appliedSentence,
+  B64_EXTRA_BODY,
   draftFromSettings,
+  extraBodyPlaceholder,
   headerNameProblem,
   headerValueProblem,
   MASK,
@@ -8,15 +11,35 @@ import {
   PARAM_SPECS,
   parseExtraBody,
   parseParamValue,
+  partsFor,
+  partsSummary,
   providerNotes,
   scrubHeaderValues,
   settingsFromDraft,
   settingsProblems,
   settingsSummary,
 } from "@/lib/advanced";
-import type { Backend, Route, TargetSettings } from "@/lib/api";
+import type { Backend, Capability, Route, TargetSettings } from "@/lib/api";
 import { routeToInput } from "@/lib/api";
-import { compileFlow, copySettingsToMembers, flowFromRoute, isDirty, linkBlock, newFlow, newStep, nodeId, planTestRun, scrubFlowSecrets, setStepSettings, syncLinked, type Flow } from "@/lib/flow";
+import {
+  cardRequestTypes,
+  compileCards,
+  compileFlow,
+  copySettingsToMembers,
+  flowFromRoute,
+  groupCards,
+  isDirty,
+  linkBlock,
+  newFlow,
+  newStep,
+  nodeId,
+  planTestRun,
+  scrubFlowSecrets,
+  setStepSettings,
+  syncLinked,
+  targetRequestTypes,
+  type Flow,
+} from "@/lib/flow";
 
 const backend = (id: number, name: string): Backend => ({
   id, name, provider_type: "vllm", base_url: `http://${name}:8000`, health_check_path: "/health", status: "ONLINE", last_latency_ms: 5,
@@ -80,8 +103,24 @@ describe("advanced settings: shape", () => {
     expect(normalizeSettings(null)).toBeNull();
     expect(normalizeSettings({ v: 1, params: [], headers: [], extra_body: {} })).toBeNull();
     expect(normalizeSettings(stored)).toEqual(stored);
-    expect(settingsSummary(stored)).toBe("temperature, 1 header");
-    expect(settingsSummary({ ...stored, thinking: { level: "off", mode: "default" } })).not.toContain("X-Tenant");
+    expect(settingsSummary(stored)).toBe("temp 0.2 · 1 header");
+  });
+
+  it("sums a target's settings up for its card: thinking first, values, never a header name or value", () => {
+    const secret: TargetSettings = {
+      v: 1,
+      params: [{ name: "temperature", value: 0.2, mode: "override" }, { name: "max_tokens", value: 512, mode: "default" }, { name: "stop", value: ["</s>", "###"], mode: "override" }],
+      thinking: { level: "off", mode: "override" },
+      extra_body: { response_format: "b64_json" },
+      headers: [{ name: "X-Tenant", value: MASK, ref: "7:primary" }, { name: "X-Typed", value: "typed-secret" }],
+    };
+    const summary = settingsSummary(secret);
+    expect(summary).toBe("Thinking off · temp 0.2 · max tokens 512 · 2 stop sequences · extra body · 2 headers");
+    for (const leak of ["X-Tenant", "X-Typed", "typed-secret", MASK]) expect(summary).not.toContain(leak);
+    expect(settingsSummary({ v: 1, params: [{ name: "stop", value: "</s>", mode: "override" }] })).toBe("1 stop sequence");
+    expect(partsSummary(secret, new Set(["params", "thinking"]))).toEqual(["temp 0.2", "max tokens 512", "2 stop sequences", "thinking off"]);
+    expect(partsSummary(secret, new Set(["headers"]))).toEqual(["2 headers"]);
+    expect(partsSummary(null, new Set(["params"]))).toEqual([]);
   });
 
   it("round-trips through the drawer draft", () => {
@@ -108,6 +147,47 @@ describe("advanced settings: shape", () => {
     expect(providerNotes("anthropic").thinking).toMatch(/adaptive/);
     expect(providerNotes("gemini").thinking).toMatch(/thinkingLevel/);
     expect(providerNotes(undefined).unsupported).toEqual([]);
+  });
+
+  it("says per request type what is applied, as the server applies it", () => {
+    const parts = (caps?: Capability[]) => [...partsFor(caps)].sort();
+    expect(parts(["chat"])).toEqual(["extraBody", "headers", "params", "thinking"]);
+    expect(parts(["completions"])).toEqual(["extraBody", "headers", "params"]);
+    expect(parts(["tts"])).toEqual(["extraBody", "headers"]);
+    expect(parts(["stt"])).toEqual(["headers"]); // always an upload
+    expect(parts(["embeddings"])).toEqual([]);
+    expect(parts(undefined)).toEqual(["extraBody", "headers", "params", "thinking"]);
+
+    expect(appliedSentence(["tts"])).toBe("Applied to the text-to-speech requests RMT sends to this target: custom headers and extra body.");
+    expect(appliedSentence(["chat", "completions", "embeddings"])).toBe(
+      "Applied to the chat and completions requests RMT sends to this target: parameters, thinking (chat only), custom headers and extra body. Embeddings requests pass unchanged.",
+    );
+    expect(appliedSentence(["chat"])).toBe("Applied to the chat requests RMT sends to this target: parameters, thinking, custom headers and extra body.");
+    expect(appliedSentence(["completions"])).toBe("Applied to the completions requests RMT sends to this target: parameters, custom headers and extra body.");
+    expect(appliedSentence(["stt"])).toBe("Applied to the speech-to-text requests RMT sends to this target: custom headers (uploads take no extra body).");
+    expect(appliedSentence(["image"])).toBe("Applied to the image requests RMT sends to this target: custom headers and extra body. An image edit is an upload: it gets the custom headers only.");
+    expect(appliedSentence(["classify", "tts"])).toBe("Applied to the classification and text-to-speech requests RMT sends to this target: custom headers and extra body.");
+    expect(appliedSentence(["chat", "completions", "stt", "tts"])).toBe(
+      "Applied to the requests RMT sends to this target: chat and completions get parameters, thinking (chat only), custom headers and extra body; speech-to-text gets custom headers (uploads take no extra body); text-to-speech gets custom headers and extra body.",
+    );
+    expect(appliedSentence(["embeddings"])).toBe("This target is sent embeddings requests here, and they pass unchanged: none of these settings are applied.");
+    expect(appliedSentence(undefined)).toMatch(/^Applied only to the requests RMT sends to this target: parameters and thinking to chat and completions/);
+  });
+
+  it("suggests an extra body that fits the target, as a placeholder only", () => {
+    expect(extraBodyPlaceholder(["chat", "completions"], "vllm")).toContain('"chat_template_kwargs": { "enable_thinking": false }');
+    expect(extraBodyPlaceholder(["chat"], "llamacpp")).toContain("enable_thinking");
+    expect(extraBodyPlaceholder(undefined, undefined)).toContain("enable_thinking");
+    expect(JSON.parse(extraBodyPlaceholder(["chat"], "ollama"))).toEqual({ reasoning_effort: "none" });
+    expect(JSON.parse(extraBodyPlaceholder(["chat"], "openai"))).toEqual({ reasoning_effort: "none" });
+    expect(JSON.parse(extraBodyPlaceholder(["chat"], "anthropic"))).toEqual({ thinking: { type: "disabled" } });
+    expect(JSON.parse(extraBodyPlaceholder(["chat"], "gemini"))).toEqual({ generationConfig: { thinkingConfig: { thinkingLevel: "MINIMAL" } } });
+    expect(extraBodyPlaceholder(["chat", "image"], "gemini")).toContain("thinkingConfig"); // chat comes first
+    expect(extraBodyPlaceholder(["image"], "openai_compat")).toBe(B64_EXTRA_BODY);
+    expect(JSON.parse(extraBodyPlaceholder(["tts"], "piper"))).toEqual({ field: "value" });
+    expect(JSON.parse(extraBodyPlaceholder(["classify"], "tei"))).toEqual({ field: "value" });
+    expect(extraBodyPlaceholder(["stt"], "whispercpp")).toBe("");
+    expect(extraBodyPlaceholder(["embeddings"], "tei")).toBe("");
   });
 
   it("never keeps a typed header value in a persisted draft", () => {
@@ -176,5 +256,43 @@ describe("advanced settings in flows", () => {
   it("sends a wired draft's settings with the live test request", () => {
     const draft = newFlow({ key: "t", model: "assist", primary: newStep({ backend_id: 1, settings: noThinking }) });
     expect(planTestRun(draft, "", [draft], byId).route?.primary_params).toEqual(noThinking);
+  });
+
+  it("round-trips every card's settings through the group save (flowFromRoute → groupCards → compileCards)", () => {
+    const voice = { ...backend(4, "piper"), provider_type: "piper" as const, capabilities: ["tts" as const] };
+    const ids = new Map([...byId, [4, voice]]);
+    const chatCard = route({ id: 7, primary_params: stored, fallback_backend_id: 2, fallback_upstream_model: "assist", offline_policy: "FALLBACK_MODEL", fallback_params: noThinking });
+    const ttsCard = route({ id: 8, primary_backend_id: 4, primary_upstream_model: "voice", applies_to: ["tts"], primary_params: { v: 1, headers: [{ name: "X-Voice", value: MASK, ref: "8:primary" }], extra_body: { speed: 1.2 } } });
+    const raceCard = route({ id: 9, routing_mode: "RACE_FASTEST", primary_backend_id: null, primary_upstream_model: null, applies_to: ["embeddings"], race_targets: [
+      { backend_id: 1, upstream_model_name: "assist", priority_weight: 1, wake_if_sleeping: false, params: { v: 1, headers: [{ name: "X-A", value: MASK, ref: "9:b1" }] } },
+      { backend_id: 3, upstream_model_name: "assist", priority_weight: 1, wake_if_sleeping: false, params: null },
+    ] });
+    const cards = groupCards([flowFromRoute(chatCard), flowFromRoute(ttsCard), flowFromRoute(raceCard)]);
+    expect(cards.slice(1).every((c) => c.trigger === cards[0].key)).toBe(true); // one trigger, three cards
+    const { inputs, problems } = compileCards(cards, ids);
+    expect(problems).toEqual([]);
+    expect(inputs!.map((i) => [i.primary_params, i.fallback_params])).toEqual([[stored, noThinking], [ttsCard.primary_params, null], [null, null]]);
+    expect(inputs![2].race_targets.map((t) => t.params)).toEqual([raceCard.race_targets[0].params, null]);
+  });
+
+  it("sends a target only what its card handles: a card for every other type leaves out what other cards handle", () => {
+    const llm = { ...backend(1, "llm"), capabilities: ["chat", "completions", "embeddings", "tts"] as Capability[] };
+    const voice = { ...backend(2, "piper"), provider_type: "piper" as const, capabilities: ["tts"] as Capability[] };
+    const host = newFlow({ key: "h", model: "assistant", primary: newStep({ key: "p", backend_id: 1 }), fallback: newStep({ key: "f", backend_id: 1 }) });
+    const tts = newFlow({ key: "c", model: "assistant", trigger: "h", appliesTo: ["tts"], primary: newStep({ key: "q", backend_id: 2 }) });
+    const cards = [host, tts];
+    expect(cardRequestTypes(cards, host)).toEqual(["chat", "completions", "embeddings", "classify", "stt", "image", "video"]);
+    expect(cardRequestTypes(cards, tts)).toEqual(["tts"]);
+    expect(targetRequestTypes(cards, host, llm)).toEqual(["chat", "completions", "embeddings"]); // not tts: the Piper card has it
+    expect(targetRequestTypes(cards, tts, voice)).toEqual(["tts"]);
+    expect(targetRequestTypes(cards, host, undefined)).toBeUndefined(); // no server yet: not known
+    expect(targetRequestTypes(cards, tts, llm)).toEqual(["tts"]);
+    // the only card of a trigger takes every type; a list not chosen yet counts as what the trigger takes
+    expect(cardRequestTypes([host], host)).toBeNull();
+    expect(targetRequestTypes([host], host, llm)).toEqual(["chat", "completions", "embeddings", "tts"]);
+    expect(cardRequestTypes([{ ...host, appliesTo: [] }], { ...host, appliesTo: [] })).toBeNull();
+    expect(cardRequestTypes([{ ...host, appliesTo: [] }, tts], { ...host, appliesTo: [] })).toEqual(["tts"]);
+    // a server that serves none of it: not known what it would get, so nothing is hidden
+    expect(targetRequestTypes(cards, tts, { ...backend(3, "gpu"), capabilities: ["chat"] })).toBeUndefined();
   });
 });

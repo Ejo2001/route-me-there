@@ -540,6 +540,13 @@ per-attempt copy, after the adapter's mapping; it never replaces the text being 
 `{"response_format": "b64_json"}` on an image target, so image answers are inline and clients never receive URLs that
 point at an internal server.
 
+**In the builder**, the drawer of a target shows only what its requests get (`lib/advanced.PARTS_BY_TYPE`, a copy of
+the rules above): the request types are what the target's card handles (its own list, or for a card for every other
+type what no other card of its trigger handles) that its server serves (`lib/flow.targetRequestTypes`). Parameters
+and Thinking show when that includes chat or completions; custom headers for anything but embeddings; the extra body
+for anything with a JSON body (not speech to text, always an upload). The subtitle names the request types and what
+each gets, and settings stored in a section that is not shown are listed with *Clear them* rather than dropped.
+
 **Video jobs (experimental).** OpenAI shut its own Videos API down in September 2026. RMT follows that API's job shape
 without assuming a standard exists:
 

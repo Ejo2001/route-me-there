@@ -232,28 +232,104 @@ describe("the live test's request types", () => {
 });
 
 describe("Advanced Settings of a media or classification target", () => {
-  it("switches parameters and thinking off with a note, and keeps headers and the extra body", () => {
-    render(<AdvancedSettingsDrawer open onOpenChange={() => {}} target="Route to Server · kokoro" backend={kokoro} settings={null} onApply={() => {}} capabilities={["tts"]} />);
-    expect(screen.getByTestId("media-target-note")).toHaveTextContent("This target serves Text to speech here");
-    expect(screen.getByTestId("chat-only-settings")).toBeDisabled();
-    expect(screen.getByLabelText("Set Temperature")).toBeDisabled();
-    expect(screen.getByLabelText("Thinking level")).toBeDisabled();
+  const open = (props: Partial<React.ComponentProps<typeof AdvancedSettingsDrawer>>) => {
+    const onApply = vi.fn();
+    render(<AdvancedSettingsDrawer open onOpenChange={() => {}} target="Route to Server · kokoro" backend={kokoro} settings={null} onApply={onApply} {...props} />);
+    return { onApply, sheet: screen.getByTestId("advanced-settings") };
+  };
+  const extraBody = () => screen.getByLabelText("Extra body (JSON)") as HTMLTextAreaElement;
+
+  it("shows a text-to-speech target only what it gets: no Parameters or Thinking, a note with a Why?, headers and the extra body", () => {
+    const { sheet } = open({ capabilities: ["tts"] });
+    expect(sheet).toHaveTextContent("Route to Server · kokoro. Applied to the text-to-speech requests RMT sends to this target: custom headers and extra body.");
+    expect(screen.getByTestId("media-target-note")).toHaveTextContent("This target serves Text to speech here: parameters and thinking apply to chat and completions only, so they are not shown.");
+    expect(within(screen.getByTestId("media-why")).getByText("Why?")).toBeInTheDocument();
+    for (const kept of ["Custom headers", "Extra body"]) expect(within(sheet).getByRole("region", { name: kept })).toBeInTheDocument();
+    for (const gone of ["Parameters", "Thinking"]) expect(within(sheet).queryByRole("region", { name: gone })).toBeNull();
+    expect(screen.queryByLabelText("Set Temperature")).toBeNull();
+    expect(screen.queryByLabelText("Thinking level")).toBeNull();
+    expect(screen.queryByTestId("chat-only-note")).toBeNull();
     expect(screen.getByRole("button", { name: /Add header/ })).toBeEnabled();
-    expect(screen.getByLabelText("Extra body (JSON)")).toBeEnabled();
+    expect(extraBody()).toBeEnabled();
+    expect(JSON.parse(extraBody().placeholder)).toEqual({ field: "value" }); // a neutral example, never chat_template_kwargs
+    expect(extraBody().value).toBe("");
     expect(screen.queryByTestId("b64-suggestion")).toBeNull();
+    expect(screen.queryByTestId("hidden-settings")).toBeNull();
   });
 
-  it("suggests base64 images for an image target", () => {
-    render(<AdvancedSettingsDrawer open onOpenChange={() => {}} target="Route to Server · sdxl" backend={kokoro} settings={null} onApply={() => {}} capabilities={["image"]} />);
+  it("suggests base64 images for an image target, in the placeholder and on request only", () => {
+    open({ capabilities: ["image"] });
+    expect(screen.getByTestId("advanced-settings")).toHaveTextContent("Applied to the image requests RMT sends to this target: custom headers and extra body. An image edit is an upload: it gets the custom headers only.");
+    expect(JSON.parse(extraBody().placeholder)).toEqual({ response_format: "b64_json" });
+    expect(extraBody().value).toBe(""); // a placeholder, never a default value
     fireEvent.click(screen.getByRole("button", { name: "Use it" }));
-    expect(JSON.parse((screen.getByLabelText("Extra body (JSON)") as HTMLTextAreaElement).value)).toEqual({ response_format: "b64_json" });
+    expect(JSON.parse(extraBody().value)).toEqual({ response_format: "b64_json" });
     expect(screen.queryByTestId("b64-suggestion")).toBeNull();
   });
 
-  it("leaves a chat target as it was", () => {
-    render(<AdvancedSettingsDrawer open onOpenChange={() => {}} target="Route to Server · gpu-box" backend={llm} settings={null} onApply={() => {}} capabilities={["chat", "completions", "embeddings"]} />);
+  it("leaves a speech-to-text target the custom headers only (uploads take no extra body)", () => {
+    open({ capabilities: ["stt"] });
+    expect(screen.getByTestId("advanced-settings")).toHaveTextContent("Applied to the speech-to-text requests RMT sends to this target: custom headers (uploads take no extra body).");
+    expect(screen.getByTestId("media-target-note")).toHaveTextContent("Speech-to-text requests are uploads, so the extra body is not shown either.");
+    expect(screen.getByRole("button", { name: /Add header/ })).toBeEnabled();
+    expect(screen.queryByLabelText("Extra body (JSON)")).toBeNull();
+  });
+
+  it("says an embeddings-only target gets nothing at all", () => {
+    open({ capabilities: ["embeddings"], backend: judge });
+    expect(screen.getByTestId("media-target-note")).toHaveTextContent("embeddings requests pass unchanged: none of these settings are applied, so none are shown.");
+    expect(screen.queryByRole("button", { name: /Add header/ })).toBeNull();
+    expect(screen.queryByLabelText("Extra body (JSON)")).toBeNull();
+  });
+
+  it("keeps settings a target no longer gets visible and clearable, and never drops them behind the user's back", () => {
+    const settings = { v: 1 as const, params: [{ name: "temperature" as const, value: 0.2, mode: "override" as const }], thinking: { level: "off" as const, mode: "override" as const }, extra_body: { speed: 1.1 } };
+    const { onApply } = open({ capabilities: ["tts"], settings });
+    expect(screen.getByTestId("hidden-settings")).toHaveTextContent("Also stored here but never sent to this target: temp 0.2, thinking off.");
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onApply).toHaveBeenLastCalledWith(settings); // untouched while not cleared
+    fireEvent.click(screen.getByRole("button", { name: "Clear them" }));
+    expect(screen.queryByTestId("hidden-settings")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onApply).toHaveBeenLastCalledWith({ v: 1, extra_body: { speed: 1.1 } }); // the extra body applies to speech: kept
+  });
+
+  it("shows a target sent chat and speech everything, with a note on the chat-only sections", () => {
+    const { sheet } = open({ capabilities: ["chat", "tts"], backend: mixed, target: "Route to Server · omni" });
+    expect(sheet).toHaveTextContent("chat gets parameters, thinking, custom headers and extra body; text-to-speech gets custom headers and extra body.");
     expect(screen.queryByTestId("media-target-note")).toBeNull();
     expect(screen.getByLabelText("Set Temperature")).toBeEnabled();
+    expect(screen.getByLabelText("Thinking level")).toBeEnabled();
+    expect(screen.getAllByTestId("chat-only-note").map((n) => n.textContent)).toEqual([
+      "Chat and completions only: this target's text-to-speech requests never get them.",
+      "Chat only: this target's text-to-speech requests never get it.",
+    ]);
+  });
+
+  it("leaves a chat target as it was, with its provider's thinking switch as the extra body's example", () => {
+    const { sheet } = open({ capabilities: ["chat", "completions", "embeddings"], backend: llm, target: "Route to Server · gpu-box" });
+    expect(sheet).toHaveTextContent("Applied to the chat and completions requests RMT sends to this target: parameters, thinking (chat only), custom headers and extra body. Embeddings requests pass unchanged.");
+    expect(screen.queryByTestId("media-target-note")).toBeNull();
+    expect(screen.queryByTestId("chat-only-note")).toBeNull(); // embeddings are not media: no noise on an LLM card
+    expect(screen.getByLabelText("Set Temperature")).toBeEnabled();
+    expect(JSON.parse(extraBody().placeholder)).toEqual({ chat_template_kwargs: { enable_thinking: false } });
+  });
+
+  it("lays every parameter out on one row: switch, name with its range, value and a short mode", () => {
+    open({ capabilities: ["chat"], backend: llm });
+    const rows = screen.getAllByTestId("param-row");
+    expect(rows).toHaveLength(10);
+    const temperature = rows[0];
+    expect(temperature).toHaveTextContent("Temperature0 to 2");
+    expect(within(temperature).getByText("Temperature").parentElement).toHaveAttribute("title", "0 to 2. Lower is more focused, higher more varied.");
+    for (const label of ["Set Temperature", "Temperature value", "Temperature mode"]) expect(within(temperature).getByLabelText(label)).toBeInTheDocument();
+    expect([...within(temperature).getByLabelText("Temperature mode").querySelectorAll("option")].map((o) => [o.textContent, o.title])).toEqual([
+      ["Override", "Override: always replaces what the client sent"],
+      ["Default", "Default: only fills it in when the client sent nothing"],
+    ]);
+    expect(rows.map((r) => r.querySelector("span > span:last-child")?.textContent)).toEqual([
+      "0 to 2", "0 to 1", "whole, 0 or more", "0 to 1", "whole, 1 or more", "-2 to 2", "-2 to 2", "more than 0 (1 = none)", "whole number", "up to 4, one per line",
+    ]);
   });
 });
 

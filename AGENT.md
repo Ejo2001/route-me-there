@@ -601,14 +601,15 @@ serve that the trigger does not take, `single` = no chips (the trigger's are its
 a card that had no server before. `HandlesChips` on card blocks next to other cards (and the cable chips on the
 trigger's wires). Model pickers: `lib/media` `modelSuggestions(backends, scope, extra)` (enabled servers of the
 selected types, grouped per type in chip order, each name once, tags model / voice / classifier + " · manual", rule
-names in "Routing rules" under All only) for *When a client asks for*, `serverSuggestions(backend, card scope else
-selection)` for every *Model on Server*; `ModelCombobox` `groups` (`role="group"` + presentation heading, keyboard over
+names in "Routing rules" under All only) for *When a client asks for*, `serverSuggestions(backend,
+flow.cardRequestTypes)` for every *Model on Server* (`Shared.handled`: the card's list, else what no other card of its
+trigger handles, null = every type); `ModelCombobox` `groups` (`role="group"` + presentation heading, keyboard over
 the flat list). `lib/media` `scopeLabel` / `scopeFit` / `scopeFitReason`,
 `flow.scopeWarnings`, `ServerItem` (capability icons, greyed when the server serves none of the scope, never the
 server already picked), `ScopeWarning` on server blocks, group members and load balancer members, rule cards
 (`RuleScope` "Handles: …", one card per name with a row per rule), `RuleBuilderModal`'s `HandlesField`, *Save cards*
-(`onSaveCards` → RoutesPage `saveCards` → the group endpoint), and the Advanced Settings drawer's `capabilities` prop (parameters / thinking disabled for targets without chat or
-completions, a `b64_json` suggestion for image targets). `describeFlow` reads "If a Text to speech request asks for …"
+(`onSaveCards` → RoutesPage `saveCards` → the group endpoint), and the Advanced Settings drawer's `capabilities` prop
+(`flow.targetRequestTypes`: what the card is sent that the target's server serves; see **Advanced Settings** below). `describeFlow` reads "If a Text to speech request asks for …"
 for a scoped rule. **Wiring:** `connect` / `connectAcrossWhy` / `linkBlockWhy` return `{flow, refused?, note?}`
 (`connectBlocks` / `connectAcross` / `linkBlock` wrap them); every refusal has a reason the canvas shows in the
 readout (`notice`); nothing becomes a race or a load balancer implicitly (*Race with…* / *Load-balance with…* on a
@@ -652,9 +653,18 @@ to any number of Route to Server blocks (`balancer:out`, `balancer->backend`, me
 no model list and no backup port, and compiles to `BALANCER` with the members as `race_targets`.
 **Advanced Settings** (see §2 **Advanced Settings (per target)**): `FlowStep.settings` (group members too) round-trips
 through `flowFromRoute` / `compileFlow` (always emitted, `null` = none, so clearing reaches the server; problems from
-`lib/advanced.settingsProblems` block saving and `isDirty` sees changes). A gear (`TuneButton`, `Frame`'s `actions`
-slot; aria-label "Advanced settings", group rows "Advanced settings for group server N") opens
-`AdvancedSettingsDrawer` (state in `CanvasInner`, `Shared.onTune`); `data-testid="settings-dot"` marks tuned targets.
+`lib/advanced.settingsProblems` block saving and `isDirty` sees changes). A labelled button (`AdvancedSettingsButton`,
+styled like *Race with…*: its own row on every server block, a third row on group members; aria-label "Advanced
+settings", group rows "Advanced settings for group server N") opens `AdvancedSettingsDrawer` (state in `CanvasInner`,
+`Shared.onTune`); `data-testid="settings-summary"` next to it is `advanced.settingsSummary` ("Thinking off · temp 0.2 ·
+2 headers", header count only). The drawer shows only what the target's requests get (`advanced.PARTS_BY_TYPE`,
+mirroring `target_settings.resolve`; `capabilities` from `flow.targetRequestTypes`, undefined = every section):
+Parameters / Thinking only with chat or completions (else `media-target-note` with a `<details>` *Why?*; with media
+too, a `chat-only-note` per section), headers unless embeddings only, the extra body unless speech to text / embeddings
+only; hidden sections that hold values are listed in `hidden-settings` with *Clear them*. `advanced.appliedSentence` is
+the subtitle, `extraBodyPlaceholder` the placeholder (provider thinking switch for chat, `b64_json` for images; never a
+value), parameter rows are one `param-row` line each (`ParamSpec.range`, short `MODE_LABELS` + `MODE_HINTS`). The
+button row made server blocks taller: `NODE_H` 310, `RACE_STEP_H` 330, `GROUP_MEMBER_H` 126.
 Race, balancer and group members offer *Copy to all members* (`copySettingsToMembers`; masked headers carry their
 `ref`). `settings` is a `SHARED_FIELDS` entry (compared as JSON). `RoutesPage` writes drafts through
 `scrubFlowSecrets`: typed header values never reach localStorage. The topology keeps `InFlightStream.tuned` per

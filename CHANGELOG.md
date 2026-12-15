@@ -115,6 +115,19 @@ the database, environment variables, ports or established UI features
   0020 adds `backend_servers.health_check_path_custom`: NULL for every existing server, which keeps probing exactly
   what it probed before. The API takes `health_check_path_custom` on create, update and test-config, and returns it
   only while it is true.
+- Advanced Settings in the visual builder: every server block (target, fallback, race, load balancer and group
+  members) has a labelled *Advanced settings* button instead of the small gear, and a block with settings shows a
+  short summary of them ("Thinking off · temp 0.2 · 2 headers"; header names and values never). The drawer shows a
+  target only what its requests get, worked out from what its card handles and its server serves. A target sent only
+  speech, images, video or classification has no Parameters or Thinking section: a one-line note says why (with a
+  *Why?*), then its custom headers and extra body. A speech-to-text target has no extra body either: uploads never get
+  one. Settings stored on a target that no longer gets them stay listed, with *Clear them*. A target sent chat and
+  media shows everything, with a note on the chat-only sections. The subtitle says what is applied to which of the
+  target's request types ("Applied to the text-to-speech requests RMT sends to this target: custom headers and extra
+  body."). The extra body's example fits the target: its provider's thinking switch for chat
+  (`chat_template_kwargs`, `reasoning_effort`, Claude's `thinking`, Gemini's `thinkingConfig`), `{"response_format":
+  "b64_json"}` for images; it stays a placeholder, never a value. Parameter rows take one line each (switch, name with
+  its range, value, *Override* / *Default*).
 
 ### Fixed
 
@@ -128,6 +141,9 @@ the database, environment variables, ports or established UI features
 - Visual builder: a dropped or clicked block lands where it was dropped, or on the nearest free spot when that is on
   another block, and nothing else on the canvas moves. A block RMT places itself (a new Race block in front of a
   server, a block just wired in) never covers a block you placed.
+- Visual builder: a card for every other request type next to other cards of its trigger counted what those cards
+  handle as its own. Its Advanced Settings drawer said an LLM card next to a Piper card would get text-to-speech
+  requests, and its *Model on Server* suggestions listed names under request types another card handles.
 
 - Existing MySQL 8 databases can now be upgraded through the migrations. MySQL refuses a literal default on a JSON
   column, which the upgrade steps add (`server_default='[]'` from Alembic 0003 on), so an upgrade stopped there; RMT

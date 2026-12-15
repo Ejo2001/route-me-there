@@ -9,6 +9,15 @@ import type { Backend, TargetSettings } from "@/lib/api";
 import { initialRealtimeState, realtimeReducer, type BackendLive, type LiveEvent } from "@/lib/events";
 import { newFlow, newStep, type Flow } from "@/lib/flow";
 
+/** The visible text of a combobox's groups: [heading, ...options with their tags]. */
+function groupsOf(input: HTMLElement): string[][] {
+  fireEvent.focus(input);
+  const list = document.getElementById(input.getAttribute("aria-controls")!)!;
+  return within(list)
+    .queryAllByTestId("model-group")
+    .map((g) => [document.getElementById(g.getAttribute("aria-labelledby")!)!.textContent!, ...[...g.querySelectorAll("[role=option]")].map((o) => o.textContent!)]);
+}
+
 const backend: Backend = {
   id: 1, name: "gpu-node-1", provider_type: "vllm", base_url: "http://gpu:8000", health_check_path: "/health", status: "ONLINE", last_latency_ms: 10,
   last_checked_at: null, wol_enabled: false, mac_address: null, broadcast_ip: "255.255.255.255", wol_port: 9, wol_webhook_url: null,
@@ -26,7 +35,7 @@ describe("<AdvancedSettingsDrawer />", () => {
     const onApply = drawer(null);
     fireEvent.click(screen.getByLabelText("Set Temperature"));
     expect(screen.getByLabelText("Temperature mode")).toHaveValue("override");
-    expect(screen.getAllByRole("option", { name: "Override (always)" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("option", { name: "Override" }).length).toBeGreaterThan(0);
     fireEvent.change(screen.getByLabelText("Temperature value"), { target: { value: "0.2" } });
     fireEvent.change(screen.getByLabelText("Thinking level"), { target: { value: "off" } });
     expect(screen.getByTestId("thinking-note")).toHaveTextContent("enable_thinking");
@@ -62,17 +71,91 @@ describe("<AdvancedSettingsDrawer />", () => {
 });
 
 describe("advanced settings on the canvas", () => {
-  it("shows a dot on tuned blocks and opens the drawer from the gear", () => {
+  // React Flow keeps blocks hidden until it has measured them (never, in jsdom), so they have no accessible names:
+  // the buttons inside are found by their aria-label.
+  const canvas = (flows: Flow[], backends: Backend[] = [backend]) => {
     const onChange = vi.fn<(flow: Flow) => void>();
-    const flow = newFlow({ key: "f1", model: "assist", primary: newStep({ key: "p", backend_id: 1, settings: { v: 1, thinking: { level: "off", mode: "override" } } }), fallback: newStep({ key: "b", backend_id: 1 }) });
-    render(<FlowCanvas flows={[flow]} dirtyKeys={new Set()} activeKey={null} backends={[backend]} allModels={["qwen3"]} savingKey={null} onChange={onChange} onActivate={vi.fn()} onSave={vi.fn()} onDiscard={vi.fn()} onDelete={vi.fn()} onOpenBuilder={vi.fn()} />);
-    expect(screen.getAllByTestId("settings-dot")).toHaveLength(1);
-    fireEvent.click(screen.getAllByLabelText("Advanced settings")[0]);
+    render(<FlowCanvas flows={flows} dirtyKeys={new Set()} activeKey={null} backends={backends} allModels={["qwen3"]} savingKey={null} onChange={onChange} onActivate={vi.fn()} onSave={vi.fn()} onDiscard={vi.fn()} onDelete={vi.fn()} onOpenBuilder={vi.fn()} />);
+    return onChange;
+  };
+
+  it("puts a labelled Advanced settings button on every server block, a summary on tuned ones, and opens the drawer from it", () => {
+    const settings: TargetSettings = { v: 1, params: [{ name: "temperature", value: 0.2, mode: "override" }], thinking: { level: "off", mode: "override" }, headers: [{ name: "X-Tenant", value: MASK, ref: "7:primary" }, { name: "X-Other", value: MASK, ref: "7:primary" }] };
+    const onChange = canvas([newFlow({ key: "f1", model: "assist", primary: newStep({ key: "p", backend_id: 1, settings }), fallback: newStep({ key: "b", backend_id: 1 }) })]);
+    const buttons = screen.getAllByLabelText("Advanced settings");
+    expect(buttons).toHaveLength(2); // the target and its fallback
+    for (const b of buttons) {
+      expect(b.tagName).toBe("BUTTON");
+      expect(b).toHaveTextContent("Advanced settings"); // a label, not an icon only
+    }
+    const summaries = screen.getAllByTestId("settings-summary");
+    expect(summaries.map((s) => s.textContent)).toEqual(["Thinking off · temp 0.2 · 2 headers"]);
+    for (const leak of ["X-Tenant", "X-Other", MASK]) expect(document.body.textContent).not.toContain(leak);
+    fireEvent.click(buttons[0]);
     const sheet = screen.getByTestId("advanced-settings");
     expect(within(sheet).getByLabelText("Thinking level")).toHaveValue("off");
     fireEvent.change(within(sheet).getByLabelText("Thinking level"), { target: { value: "" } });
     fireEvent.click(within(sheet).getByRole("button", { name: "Apply" }));
-    expect(onChange.mock.calls.at(-1)![0].primary?.settings).toBeNull();
+    expect(onChange.mock.calls.at(-1)![0].primary?.settings).toEqual({ v: 1, params: settings.params, headers: settings.headers });
+  });
+
+  it("gives every group member its own labelled button and summary", () => {
+    const flow = newFlow({ key: "g", model: "assist", kind: "group", group: { key: "grp", members: [newStep({ key: "m1", backend_id: 1, settings: { v: 1, extra_body: { top_a: 0.1 } } }), newStep({ key: "m2", backend_id: 1 })] } });
+    canvas([flow]);
+    expect(screen.getByLabelText("Advanced settings for group server 1")).toHaveTextContent("Advanced settings");
+    expect(screen.getByLabelText("Advanced settings for group server 2")).toHaveTextContent("Advanced settings");
+    expect(screen.getAllByTestId("settings-summary").map((s) => s.textContent)).toEqual(["extra body"]);
+  });
+
+  it("keeps a server's settings when Race with… puts a Race block in front of it", () => {
+    const settings: TargetSettings = { v: 1, thinking: { level: "off", mode: "override" }, headers: [{ name: "X-Tenant", value: MASK, ref: "7:primary" }] };
+    const onChange = canvas([newFlow({ key: "f1", model: "assist", primary: newStep({ key: "p", backend_id: 1, settings }) })]);
+    fireEvent.click(screen.getByText("Race with…"));
+    const raced = onChange.mock.calls.at(-1)![0];
+    expect(raced.kind).toBe("race");
+    expect(raced.race.map((s) => s.settings ?? null)).toEqual([settings, null]);
+  });
+
+  describe("a card for every other request type next to a text-to-speech card", () => {
+    const llm: Backend = { ...backend, capabilities: ["chat", "completions", "embeddings", "tts", "image"], discovered_models: ["qwen3"] };
+    const piper: Backend = { ...backend, id: 2, name: "piper", provider_type: "piper", capabilities: ["tts"], discovered_models: ["en_US-lessac"] };
+    const cards = () => [
+      newFlow({ key: "h", model: "assistant", primary: newStep({ key: "p", backend_id: 1 }) }),
+      newFlow({ key: "c", model: "assistant", trigger: "h", appliesTo: ["tts"], primary: newStep({ key: "q", backend_id: 2 }) }),
+    ];
+    const drawerOf = (index: number) => {
+      fireEvent.click(screen.getAllByLabelText("Advanced settings")[index]);
+      return screen.getByTestId("advanced-settings");
+    };
+
+    it("tells the LLM card what it is sent, not the speech the other card handles", () => {
+      canvas(cards(), [llm, piper]);
+      const sheet = drawerOf(0);
+      expect(sheet).toHaveTextContent("Route to Server (target) · gpu-node-1 · rule assistant.");
+      expect(sheet).toHaveTextContent("chat and completions get parameters, thinking (chat only), custom headers and extra body; image gets custom headers and extra body.");
+      expect(sheet).not.toHaveTextContent("text-to-speech");
+      expect(within(sheet).getAllByTestId("chat-only-note").map((n) => n.textContent)).toEqual([
+        "Chat and completions only: this target's image requests never get them.",
+        "Chat only: this target's completions and image requests never get it.",
+      ]);
+    });
+
+    it("shows the speech card the text-to-speech layout", () => {
+      canvas(cards(), [llm, piper]);
+      const sheet = drawerOf(1);
+      expect(sheet).toHaveTextContent("Applied to the text-to-speech requests RMT sends to this target: custom headers and extra body.");
+      expect(within(sheet).getByTestId("media-target-note")).toBeInTheDocument();
+      expect(within(sheet).queryByLabelText("Set Temperature")).toBeNull();
+    });
+
+    it("suggests the names of a server under what its card is sent", () => {
+      // a server for speech and images on the card for every other type: speech goes to the Piper card, so its names
+      // come under Images, never under Text to speech
+      const studio: Backend = { ...backend, id: 3, name: "studio", provider_type: "openai_compat", capabilities: ["tts", "image"], discovered_models: ["studio-1"] };
+      canvas([newFlow({ key: "h", model: "assistant", primary: newStep({ key: "p", backend_id: 3 }) }), cards()[1]], [studio, piper]);
+      expect(groupsOf(screen.getAllByLabelText("Model on this server")[0]).map((g) => g[0])).toEqual(["Images"]);
+      expect(groupsOf(screen.getAllByLabelText("Model on this server")[1]).map((g) => g[0])).toEqual(["Text to speech"]);
+    });
   });
 });
 

@@ -245,6 +245,52 @@ async def test_resaving_a_race_rule_keeps_every_members_settings(app, admin_clie
     assert direct.json()["primary_params"] is None
 
 
+async def test_a_group_save_keeps_each_cards_settings_and_each_card_sends_only_its_own(app, admin_client, client, make_backend, make_api_key, fake_transport, auth_header):
+    """The builder saves every card of a name in one PUT /api/admin/routes/group: each card's settings are stored
+    (header values encrypted), come back masked, survive a re-save that moves a request type, and reach only the
+    requests of that card's server."""
+    llm, f_llm = await _server(make_backend, fake_transport, "llm")
+    f_voice = fake_transport.add(FakeBackend("voice.local", kind="media"))
+    voice = await make_backend("voice", base_url="http://voice.local:8000", provider_type="openai_compat", capabilities=["stt", "tts"])
+    chat_card = {"public_model_name": MODEL, "primary_backend_id": llm["id"], "primary_upstream_model": "qwen3", "primary_params": S(P("temperature", 0.2), thinking="off", headers={"X-Tenant": SECRET})}
+    voice_card = {
+        "public_model_name": MODEL, "primary_backend_id": voice["id"], "primary_upstream_model": "kokoro", "applies_to": ["tts"],
+        "primary_params": S(extra_body={"sample_rate": 24000}, headers={"X-Voice": "voice-secret"}),
+    }
+    resp = await admin_client.put("/api/admin/routes/group", json={"public_model_name": MODEL, "rules": [chat_card, voice_card]})
+    assert resp.status_code == 200, resp.text
+    first, second = resp.json()["rules"]
+    assert SECRET not in resp.text and "voice-secret" not in resp.text
+    assert first["primary_params"]["headers"] == [{"name": "X-Tenant", "value": MASK, "ref": f"{first['id']}:primary"}]
+    assert first["primary_params"]["thinking"] == {"level": "off", "mode": "override"} and first["primary_params"]["params"] == [P("temperature", 0.2)]
+    assert second["primary_params"]["extra_body"] == {"sample_rate": 24000} and second["primary_params"]["headers"][0]["value"] == MASK
+    tokens = [(await _stored(app, r["id"]))[0]["headers"][0]["value_encrypted"] for r in (first, second)]
+    assert app.state.secret_box.decrypt(tokens[0]) == SECRET and app.state.secret_box.decrypt(tokens[1]) == "voice-secret"
+
+    # Saved back the way the builder does (every card echoes its masks and refs), speech to text moving to the voice card.
+    keys = ("public_model_name", "primary_backend_id", "primary_upstream_model", "primary_params")
+    resave = {"public_model_name": MODEL, "rules": [
+        {**{k: first[k] for k in keys}, "id": first["id"]},
+        {**{k: second[k] for k in keys}, "applies_to": ["stt", "tts"], "id": second["id"]},
+    ]}
+    resp = await admin_client.put("/api/admin/routes/group", json=resave)
+    assert resp.status_code == 200, resp.text
+    assert [(await _stored(app, r["id"]))[0]["headers"][0]["value_encrypted"] for r in (first, second)] == tokens
+
+    key = await make_api_key()
+    assert (await _chat(client, key, auth_header)).status_code == 200
+    body, headers = _body(f_llm), _headers(f_llm)
+    assert body["temperature"] == 0.2 and body["chat_template_kwargs"] == {"enable_thinking": False} and body["reasoning_effort"] == "none"
+    assert headers["x-tenant"] == SECRET and "x-voice" not in headers
+    resp = await client.post("/v1/audio/speech", json={"model": MODEL, "input": "Hi", "voice": "alloy"}, headers=auth_header(key["raw_key"]))
+    assert resp.status_code == 200 and resp.headers["x-rmt-routed-backend"] == "voice"
+    assert _body(f_voice, -1)["sample_rate"] == 24000 and "temperature" not in _body(f_voice, -1)
+    assert _headers(f_voice, -1)["x-voice"] == "voice-secret" and "x-tenant" not in _headers(f_voice, -1)
+    resp = await client.post("/v1/audio/transcriptions", data={"model": MODEL}, files={"file": ("clip.wav", b"RIFF" + bytes(64), "audio/wav")}, headers=auth_header(key["raw_key"]))
+    assert resp.status_code == 200 and resp.headers["x-rmt-routed-backend"] == "voice"
+    assert _body(f_voice, -1)["fields"] == {"model": "kokoro"} and _headers(f_voice, -1)["x-voice"] == "voice-secret"  # an upload: headers only
+
+
 async def test_permissions_and_masked_reads(app, admin_client, make_backend, make_route, fake_transport):
     from tests.test_users_and_acl import _login
 

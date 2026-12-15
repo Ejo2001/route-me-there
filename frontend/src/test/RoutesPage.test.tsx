@@ -177,7 +177,7 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
     { ...base, id: 3, public_model_name: "plain", primary_backend_id: 5, primary_upstream_model: "llama3:8b" },
   ];
 
-  function stub(onGroup?: (body: unknown) => unknown) {
+  function stub(onGroup?: (body: unknown) => unknown, list: object[] = routes) {
     const calls: Array<{ url: string; method: string; body: unknown }> = [];
     vi.stubGlobal(
       "fetch",
@@ -190,7 +190,7 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
         if (url === "/api/auth/setup-status") return json({ needs_setup: false, database_url_forced: false, database_engine: "sqlite" });
         if (url === "/api/auth/me") return json(admin);
         if (url === "/api/admin/routes/group" && method === "PUT") return json(onGroup?.(body) ?? {});
-        if (url === "/api/admin/routes" && method === "GET") return json(routes);
+        if (url === "/api/admin/routes" && method === "GET") return json(list);
         if (url === "/api/admin/routes/2" && method === "DELETE") return new Response(null, { status: 204 });
         if (url === "/api/admin/backends") return json([backend, voice]);
         return json({ detail: "not found" }, 404);
@@ -261,5 +261,31 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
     expect(sent.public_model_name).toBe("assistant");
     expect(sent.rules.map((r) => [r.id, r.primary_backend_id, r.applies_to])).toEqual([[1, 5, undefined], [2, 7, ["tts"]], [undefined, 7, ["stt"]]]);
     expect(calls.filter((c) => (c.method === "POST" || c.method === "PUT") && c.url !== "/api/admin/routes/group")).toEqual([]); // nothing saved one by one
+  });
+
+  it("sends every card's Advanced Settings with the group save, masked header values with their ref", async () => {
+    const MASK = "•".repeat(8);
+    const chatParams = { v: 1, thinking: { level: "off", mode: "override" }, params: [{ name: "temperature", value: 0.2, mode: "override" }], headers: [{ name: "X-Tenant", value: MASK, ref: "1:primary" }] };
+    const ttsParams = { v: 1, headers: [{ name: "X-Voice", value: MASK, ref: "2:primary" }], extra_body: { speed: 1.1 } };
+    const tuned = [{ ...routes[0], primary_params: chatParams }, { ...routes[1], primary_params: ttsParams }, routes[2]];
+    // an unsaved speech-to-text card whose header was copied from the speech card (a mask and its ref, never a value)
+    const draftParams = { v: 1, headers: [{ name: "X-Voice", value: MASK, ref: "2:primary" }] };
+    const draft = { key: "fNew", routeId: null, model: "assistant", kind: "direct", primary: { key: "s1", backend_id: 7, upstream_model: "en_US-lessac", wake: false, settings: draftParams }, fallback: null, race: [], loose: [], enabled: true, workspace: "Default", trigger: "route-1", appliesTo: ["stt"] };
+    window.localStorage.setItem(DRAFTS_KEY, JSON.stringify({ fNew: draft }));
+    const calls = stub((body) => ({ public_model_name: "assistant", rules: (body as { rules: object[] }).rules.map((r, i) => ({ ...routes[0], ...r, id: i + 1 })), deleted: [] }), tuned);
+    mount();
+    await screen.findByTestId("flow-canvas");
+    const node = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(`.react-flow__node[data-id="fNew:step:s1"]`);
+      if (!el) throw new Error("no node yet");
+      return el;
+    });
+    fireEvent.click(node);
+    const save = await screen.findByRole("button", { name: /Save cards/ });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/admin/routes/group")).toBe(true));
+    const sent = calls.find((c) => c.url === "/api/admin/routes/group")!.body as { rules: Array<Record<string, unknown>> };
+    expect(sent.rules.map((r) => [r.id, r.primary_params, r.fallback_params])).toEqual([[1, chatParams, null], [2, ttsParams, null], [undefined, draftParams, null]]);
   });
 });

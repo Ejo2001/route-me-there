@@ -750,6 +750,31 @@ export function cardHandles(cards: Flow[], flow: Flow, backendsById: Map<number,
   return { explicit, options, handles, claimedBy, conflict, single: others.length === 0, locked, outside: scope === null ? [] : serves.filter((c) => !scope.includes(c)) };
 }
 
+/**
+ * The request types the blocks of `flow` are sent: its card's own list; without one, what its trigger takes that no
+ * other card of it handles ("every other request type"); null = every request type (the only card of a trigger
+ * without a list, a block on its own). A list not chosen yet ([]) counts as what the trigger takes (every type when
+ * that is nothing yet either).
+ */
+export function cardRequestTypes(cards: Flow[], flow: Flow): Capability[] | null {
+  if (flow.appliesTo?.length) return canonicalCapabilities(flow.appliesTo);
+  if (flow.appliesTo) {
+    const scope = triggerScope(cards);
+    return scope?.length ? scope : null;
+  }
+  const claimed = new Set(cards.filter((f) => f.key !== flow.key && hasCard(f)).flatMap((f) => explicitOf(f) ?? []));
+  return claimed.size ? CAPABILITIES.filter((c) => !claimed.has(c)) : null;
+}
+
+/** What RMT may send one target of `flow` (its server `backend`): what the card is sent that the server serves.
+ * undefined while that is not known (no server picked) or when it is nothing. */
+export function targetRequestTypes(cards: Flow[], flow: Flow, backend: Backend | undefined): Capability[] | undefined {
+  if (!backend) return undefined;
+  const handled = cardRequestTypes(cards, flow);
+  const serves = capabilitiesOf(backend).filter((c) => !handled || handled.includes(c));
+  return serves.length ? serves : undefined;
+}
+
 /** What a new card handles at first, within what its trigger takes: what its servers serve and no other card handles
  * (all of that if every type is taken, so the conflict shows); [] while it has no server yet, or when the trigger
  * takes none of what it serves. */
@@ -1325,13 +1350,14 @@ export const COLUMN_X = [0, 520, 1040, 1560];
 export const ROW_GAP = 200;
 /** All Flows: vertical space between the bands of two workspaces (each band holds one workspace's rules). */
 export const WORKSPACE_GAP = 260;
-/** Height a block is assumed to take (server blocks with a model picker and wake toggle are ~260px). */
-export const NODE_H = 280;
-export const RACE_STEP_H = 300;
+/** Height a block is assumed to take (server blocks with a model picker, wake toggle and Advanced settings row are
+ * ~292px). */
+export const NODE_H = 310;
+export const RACE_STEP_H = 330;
 /** The "If Offline / Fails" port sits bottom-right, so the backup block is placed one step lower by default. */
 export const FALLBACK_DROP = 120;
-/** Extra height of an expanded Group block per server inside it. */
-export const GROUP_MEMBER_H = 96;
+/** Extra height of an expanded Group block per server inside it (server, model and Advanced settings rows). */
+export const GROUP_MEMBER_H = 126;
 /** Vertical space between two cards of one trigger, stacked below each other: a card's server block is taller than
  * NODE_H by its Handles chips and its Race with… / Load-balance with… row (~90px), and still keeps ~30px of air. */
 export const CARD_GAP = 120;

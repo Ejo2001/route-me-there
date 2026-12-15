@@ -48,6 +48,7 @@ import {
   addGroupMember,
   allSteps,
   cardCapabilities,
+  cardRequestTypes,
   cardHandles,
   cardsOf,
   COLUMN_X,
@@ -62,6 +63,7 @@ import {
   looseCard,
   setTriggerScope,
   triggerScope,
+  targetRequestTypes,
   wireCard,
   type CardHandles,
   type ScopeChange,
@@ -231,6 +233,9 @@ interface Shared {
   cardCount?: number;
   /** The request types the flow's trigger takes (null = every type, and every block without a trigger). */
   selection: Capability[] | null;
+  /** The request types this flow's blocks are sent (cardRequestTypes: its card's list, else what no other card of
+   * its trigger handles; null = every type): what their model pickers suggest. */
+  handled: Capability[] | null;
   /** Trigger blocks: its Request types chips were changed (the canvas asks first when cards would lose types). */
   onRequestTypes?: (flow: Flow, next: Capability[] | null) => void;
   /** "Race with…" / "Load-balance with…" on a card's server: puts a Race or Load Balancer block in front of it. */
@@ -371,14 +376,21 @@ function PortLabel({ children, className, title }: { children: React.ReactNode; 
   );
 }
 
-/** Gear opening a target's Advanced Settings; a dot marks a target that has some. */
-function TuneButton({ settings, label, onClick }: { settings?: TargetSettings | null; label: string; onClick: () => void }) {
-  const tuned = hasSettings(settings);
+/** Opens a target's Advanced Settings, styled like Race with…; with settings, a compact summary of them next to it
+ * ("Thinking off · temp 0.2 · 2 headers": never a header name or value). */
+function AdvancedSettingsButton({ settings, label, onClick, className }: { settings?: TargetSettings | null; label: string; onClick: () => void; className?: string }) {
+  const summary = hasSettings(settings) ? settingsSummary(settings) : "";
   return (
-    <button type="button" aria-label={label} title={tuned ? `Advanced settings: ${settingsSummary(settings)}` : "Advanced settings"} className={cn("nodrag relative rounded p-0.5 hover:text-foreground", tuned ? "text-sky-600 dark:text-sky-400" : "text-muted-foreground")} onClick={onClick}>
-      <Settings2 className="h-3.5 w-3.5" />
-      {tuned && <span data-testid="settings-dot" aria-hidden className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-sky-500 ring-2 ring-card" />}
-    </button>
+    <div className={cn("nodrag flex min-w-0 items-center gap-1.5", className)}>
+      <Button type="button" variant="ghost" size="sm" aria-label={label} title={summary ? `Advanced settings: ${summary}` : "Generation parameters, thinking, custom headers and extra body for this server"} className={cn("h-6 shrink-0 px-1.5 text-[10px]", summary ? "text-sky-600 dark:text-sky-400" : "text-muted-foreground")} onClick={onClick}>
+        <Settings2 className="h-3 w-3" /> Advanced settings
+      </Button>
+      {summary && (
+        <span className="min-w-0 truncate text-[10px] text-sky-700 dark:text-sky-300" title={summary} data-testid="settings-summary">
+          {summary}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -598,15 +610,16 @@ function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
   );
 }
 
-/** "Model on Server" suggestions: the server's names when it serves what its card handles (or, for a card of every
- * other type, what the trigger takes), grouped and tagged by request type. */
-function serverPickerProps(backend: Backend | undefined, flow: Flow, selection: Capability[] | null) {
-  const s = serverSuggestions(backend, flow.appliesTo?.length ? flow.appliesTo : selection);
+/** "Model on Server" suggestions: the server's names when it serves what its card handles (`handled`, from
+ * cardRequestTypes: a card for every other type does not get what the other cards handle), grouped and tagged by
+ * request type. */
+function serverPickerProps(backend: Backend | undefined, handled: Capability[] | null) {
+  const s = serverSuggestions(backend, handled);
   return { options: s.options, groups: s.groups, tags: s.tags };
 }
 
 function ServerNodeComponent({ id, data }: NodeProps<ServerNode>) {
-  const { flow, step, slot, backends, active, sim, onChange, onTune, sharedWith, handles, onConvert, selection } = data;
+  const { flow, step, slot, backends, active, sim, onChange, onTune, sharedWith, handles, onConvert, handled } = data;
   const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
   const backend = step.backend_id !== null ? backends.find((b) => b.id === step.backend_id) : undefined;
   const patch = (p: Partial<FlowStep>) => onChange(updateStep(flow, step.key, p));
@@ -625,7 +638,7 @@ function ServerNodeComponent({ id, data }: NodeProps<ServerNode>) {
   return (
     <div className="relative">
       <Handle id="in" type="target" position={Position.Left} style={inputStyle} />
-      <Frame accent={cn("border-emerald-500/50 text-emerald-600 dark:text-emerald-300", slot === "loose" && "border-dashed")} active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Route to Server" step={2} kind="Action" icon={Server} badge={slotBadge} actions={<TuneButton settings={step.settings} label="Advanced settings" onClick={() => onTune(flow, step.key)} />} onRemove={() => onChange(removeStep(flow, step.key))}>
+      <Frame accent={cn("border-emerald-500/50 text-emerald-600 dark:text-emerald-300", slot === "loose" && "border-dashed")} active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Route to Server" step={2} kind="Action" icon={Server} badge={slotBadge} onRemove={() => onChange(removeStep(flow, step.key))}>
         <label className="text-xs text-foreground">Use Server:</label>
         <Select value={step.backend_id === null ? "" : String(step.backend_id)} onValueChange={(v) => patch({ backend_id: Number(v), upstream_model: "" })}>
           <SelectTrigger className="nodrag h-8 text-xs" aria-label="Server">
@@ -643,7 +656,7 @@ function ServerNodeComponent({ id, data }: NodeProps<ServerNode>) {
         <label className="text-xs text-foreground">Model on Server:</label>
         <div className="flex items-center gap-2">
           {backend && <Avatar url={backend.avatar_url} label={`${backend.name} avatar`} fallback={<ProviderIcon provider={backend.provider_type} className="h-6 w-6 shrink-0 text-[10px]" />} className="h-6 w-6 rounded-md" />}
-          <ModelCombobox className="min-w-0 flex-1" value={step.upstream_model} onChange={(v) => patch({ upstream_model: v })} {...serverPickerProps(backend, flow, selection)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label="Model on this server" />
+          <ModelCombobox className="min-w-0 flex-1" value={step.upstream_model} onChange={(v) => patch({ upstream_model: v })} {...serverPickerProps(backend, handled)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label="Model on this server" />
         </div>
         <label className={cn("nodrag flex items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-1.5 text-xs", !backend?.wol_enabled && "opacity-60")} title={backend && !backend.wol_enabled ? `${backend.name} has no Wake-on-LAN configured (Backends → Edit)` : undefined}>
           <span className="flex items-center gap-1.5">
@@ -659,6 +672,7 @@ function ServerNodeComponent({ id, data }: NodeProps<ServerNode>) {
             <input type="number" min={0.5} step={0.5} inputMode="decimal" value={step.timeoutSeconds ?? ""} placeholder="off" onChange={(e) => patch({ timeoutSeconds: e.target.value === "" ? null : Number(e.target.value) })} aria-label="Timeout (seconds)" className="h-6 w-20 rounded-md border border-input bg-background px-1.5 text-right font-mono text-xs text-foreground" />
           </label>
         )}
+        <AdvancedSettingsButton settings={step.settings} label="Advanced settings" onClick={() => onTune(flow, step.key)} />
         {handles && onConvert && flow.kind === "direct" && (
           <div className="nodrag flex flex-wrap gap-1" data-testid="card-convert">
             <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-[10px] text-violet-600 dark:text-violet-300" title="Put a Race block in front of this server and add a second server to race it" onClick={() => onConvert(flow, "race")}>
@@ -719,7 +733,7 @@ function RaceNodeComponent({ id, data }: NodeProps<RaceNode>) {
  * one-line summary.
  */
 function GroupNodeComponent({ id, data }: NodeProps<GroupNode>) {
-  const { flow, backends, active, sim, onChange, onTune, handles, selection } = data;
+  const { flow, backends, active, sim, onChange, onTune, handles, handled } = data;
   const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
   const group = flow.group;
   if (!group) return null;
@@ -758,18 +772,18 @@ function GroupNodeComponent({ id, data }: NodeProps<GroupNode>) {
                           ))}
                         </SelectContent>
                       </Select>
-                      <TuneButton settings={m.settings} label={`Advanced settings for group server ${i + 1}`} onClick={() => onTune(flow, m.key)} />
                       <button type="button" className="nodrag rounded p-1 text-muted-foreground hover:bg-red-500/10 hover:text-red-500" aria-label={`Remove group server ${i + 1}`} onClick={() => onChange(removeGroupMember(flow, m.key))}>
                         <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
                     <div className="flex items-center gap-1.5 pl-5">
-                      <ModelCombobox className="min-w-0 flex-1" value={m.upstream_model} onChange={(v) => onChange(updateGroupMember(flow, m.key, { upstream_model: v }))} {...serverPickerProps(backend, flow, selection)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label={`Model on group server ${i + 1}`} />
+                      <ModelCombobox className="min-w-0 flex-1" value={m.upstream_model} onChange={(v) => onChange(updateGroupMember(flow, m.key, { upstream_model: v }))} {...serverPickerProps(backend, handled)} emptyOptionLabel="Same as requested" placeholder={requested && requested !== CATCH_ALL ? `Same as requested (${requested})` : "Same as requested"} aria-label={`Model on group server ${i + 1}`} />
                       <span title={backend?.wol_enabled ? "Wake this server via WoL when no group server is online" : "No Wake-on-LAN on this server"} className={cn("flex items-center", !backend?.wol_enabled && "opacity-50")}>
                         <Zap className="h-3 w-3 text-amber-600 dark:text-amber-400" />
                         <Switch checked={m.wake} disabled={!backend?.wol_enabled} onCheckedChange={(v) => onChange(updateGroupMember(flow, m.key, { wake: Boolean(v) }))} aria-label={`Wake group server ${i + 1} via WoL`} className="scale-75" />
                       </span>
                     </div>
+                    <AdvancedSettingsButton className="pl-5" settings={m.settings} label={`Advanced settings for group server ${i + 1}`} onClick={() => onTune(flow, m.key)} />
                     {missing && <ModelMissingHint className="ml-5 justify-self-start" server={backend?.name} model={m.upstream_model.trim() || requested} />}
                     <ScopeWarning className="ml-5" reason={scopeFitReason(backend?.name ?? "", scopeFit(backend, flow.appliesTo))} />
                   </li>
@@ -2002,9 +2016,9 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       ? `Group server ${flow.group.members.findIndex((m) => m.key === step.key) + 1}`
       : flow.primary?.key === step.key ? "Route to Server (target)" : flow.fallback?.key === step.key ? "Fallback" : members ? (flow.kind === "balancer" ? "Load balancer backend" : "Race candidate") : "Unconnected server block";
     const rule = flow.model.trim() === CATCH_ALL ? CATCH_ALL_LABEL : flow.model.trim() || "unnamed rule";
-    // what this target is sent for this rule: its server's capabilities, within the rule's "Applies to"
-    const serves = backend ? capabilitiesOf(backend).filter((c) => !flow.appliesTo?.length || flow.appliesTo.includes(c)) : [];
-    return { flow, step, backend, members, capabilities: serves.length ? serves : undefined, label: `${role} · ${backend?.name ?? "no server yet"} · rule ${rule}` };
+    // what this target is sent for this rule: what its card handles (a card for every other type: not what the other
+    // cards handle) that its server serves
+    return { flow, step, backend, members, capabilities: targetRequestTypes(cardsOf(allFlows, flow), flow, backend), label: `${role} · ${backend?.name ?? "no server yet"} · rule ${rule}` };
   }, [tuning, allFlows, byId]);
 
   // Shared blocks: node id -> the steps of other rules drawn as that block.
@@ -2058,7 +2072,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       const cards = cardsOf(allFlows, flow);
       const active = activeKey === flow.key || Boolean(sharers.get(spec.id)?.some((s) => s.flow.key === activeKey)) || (spec.type === "trigger" && cards.some((c) => c.key === activeKey));
       const selection = flow.standalone ? null : triggerScope(cards);
-      const shared: Shared = { flow, backends, allModels, active, dirty: cards.some((c) => dirtyKeys.has(c.key)), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow, onTune: openTuning, handles: isCardBlock(spec, flow) ? handlesByFlow.get(flow.key) : undefined, cardCount: cards.length, onConvert, selection, onRequestTypes: spec.type === "trigger" ? requestTypesChange : undefined };
+      const shared: Shared = { flow, backends, allModels, active, dirty: cards.some((c) => dirtyKeys.has(c.key)), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow, onTune: openTuning, handles: isCardBlock(spec, flow) ? handlesByFlow.get(flow.key) : undefined, cardCount: cards.length, onConvert, selection, handled: cardRequestTypes(cards, flow), onRequestTypes: spec.type === "trigger" ? requestTypesChange : undefined };
       if (spec.type === "trigger") return { id: spec.id, type: "trigger", position: spec.position, data: shared, draggable: true, deletable: false } as TriggerNode;
       if (spec.type === "race") return { id: spec.id, type: "race", position: spec.position, data: shared, draggable: true } as RaceNode;
       if (spec.type === "timeout") return { id: spec.id, type: "timeout", position: spec.position, data: shared, draggable: true } as TimeoutNode;
