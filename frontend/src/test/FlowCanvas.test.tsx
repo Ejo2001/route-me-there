@@ -87,6 +87,16 @@ describe("<FlowCanvas />", () => {
 
 
 describe("<FlowCanvas /> UX", () => {
+  it("draws every block's target port as a plain dot while no wire is dragged (no drop area over the block)", () => {
+    const block = { ...standaloneBlock("server", "Default", { x: 600, y: 0 }), primary: newStep({ key: "p", backend_id: 1 }) };
+    renderCanvas([block]);
+    const dot = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${block.key}:step:p"] .react-flow__handle[data-handleid="in"]`)!;
+    expect(dot.style.width).toBe("16px");
+    expect(dot.style.opacity).toBe("1");
+    expect(dot).not.toHaveAttribute("data-connect-target");
+    expect(document.querySelector('.react-flow__handle[data-handleid="in-area"]')).toBeNull();
+  });
+
   it("lists Any Model (*) as the very first trigger option (the trigger block's combobox)", () => {
     // React Flow does not lay nodes out in jsdom, so the trigger's dropdown is exercised directly.
     render(<ModelCombobox value="" onChange={() => {}} options={[CATCH_ALL, "bonsai-2:27b", "gemma4:12b"]} labels={{ [CATCH_ALL]: CATCH_ALL_LABEL }} aria-label="Requested model" />);

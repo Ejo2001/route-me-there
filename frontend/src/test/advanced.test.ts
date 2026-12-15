@@ -287,11 +287,11 @@ describe("advanced settings in flows", () => {
     expect(targetRequestTypes(cards, tts, voice)).toEqual(["tts"]);
     expect(targetRequestTypes(cards, host, undefined)).toBeUndefined(); // no server yet: not known
     expect(targetRequestTypes(cards, tts, llm)).toEqual(["tts"]);
-    // the only card of a trigger takes every type; a list not chosen yet counts as what the trigger takes
+    // the only card of a trigger takes every type; a card that handles nothing so far: not known yet, nothing is hidden
     expect(cardRequestTypes([host], host)).toBeNull();
     expect(targetRequestTypes([host], host, llm)).toEqual(["chat", "completions", "embeddings", "tts"]);
     expect(cardRequestTypes([{ ...host, appliesTo: [] }], { ...host, appliesTo: [] })).toBeNull();
-    expect(cardRequestTypes([{ ...host, appliesTo: [] }, tts], { ...host, appliesTo: [] })).toEqual(["tts"]);
+    expect(cardRequestTypes([{ ...host, appliesTo: [] }, tts], { ...host, appliesTo: [] })).toBeNull();
     // a server that serves none of it: not known what it would get, so nothing is hidden
     expect(targetRequestTypes(cards, tts, { ...backend(3, "gpu"), capabilities: ["chat"] })).toBeUndefined();
   });

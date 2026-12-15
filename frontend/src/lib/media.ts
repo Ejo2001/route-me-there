@@ -184,20 +184,21 @@ export function modelKind(backend: Pick<Backend, "provider_type" | "capabilities
 /** The request types a trigger's "Request types" chips offer, in order: chat and completions are one type there. */
 export type RequestType = "chat" | "embeddings" | "classify" | "stt" | "tts" | "image" | "video";
 
-export const REQUEST_TYPES: Array<{ id: RequestType; label: string; icon: string; capabilities: Capability[]; name: "model" | "voice" | "classifier" }> = [
-  { id: "chat", label: "Chat & completions", icon: CAPABILITY_META.chat.icon, capabilities: ["chat", "completions"], name: "model" },
-  { id: "embeddings", label: "Embeddings", icon: CAPABILITY_META.embeddings.icon, capabilities: ["embeddings"], name: "model" },
-  { id: "classify", label: "Classification", icon: CAPABILITY_META.classify.icon, capabilities: ["classify"], name: "classifier" },
-  { id: "stt", label: "Speech to text", icon: CAPABILITY_META.stt.icon, capabilities: ["stt"], name: "model" },
-  { id: "tts", label: "Text to speech", icon: CAPABILITY_META.tts.icon, capabilities: ["tts"], name: "voice" },
-  { id: "image", label: "Images", icon: CAPABILITY_META.image.icon, capabilities: ["image"], name: "model" },
-  { id: "video", label: "Video", icon: CAPABILITY_META.video.icon, capabilities: ["video"], name: "model" },
+export const REQUEST_TYPES: Array<{ id: RequestType; label: string; short: string; icon: string; capabilities: Capability[]; name: "model" | "voice" | "classifier" }> = [
+  { id: "chat", label: "Chat & completions", short: "Chat", icon: CAPABILITY_META.chat.icon, capabilities: ["chat", "completions"], name: "model" },
+  { id: "embeddings", label: "Embeddings", short: "Embeddings", icon: CAPABILITY_META.embeddings.icon, capabilities: ["embeddings"], name: "model" },
+  { id: "classify", label: "Classification", short: "Classify", icon: CAPABILITY_META.classify.icon, capabilities: ["classify"], name: "classifier" },
+  { id: "stt", label: "Speech to text", short: "STT", icon: CAPABILITY_META.stt.icon, capabilities: ["stt"], name: "model" },
+  { id: "tts", label: "Text to speech", short: "TTS", icon: CAPABILITY_META.tts.icon, capabilities: ["tts"], name: "voice" },
+  { id: "image", label: "Images", short: "Images", icon: CAPABILITY_META.image.icon, capabilities: ["image"], name: "model" },
+  { id: "video", label: "Video", short: "Video", icon: CAPABILITY_META.video.icon, capabilities: ["video"], name: "model" },
 ];
 
 /** A request type's chip for a trigger taking `scope` (null = every request type): on, off, or "mixed" (chat without
- * completions, or the other way round). */
-export function requestTypeState(scope: readonly Capability[] | null, type: RequestType): boolean | "mixed" {
-  const caps = REQUEST_TYPES.find((t) => t.id === type)!.capabilities;
+ * completions, or the other way round). Only what `offered` names counts (a server serving chat alone shows
+ * "Chat & completions" on). */
+export function requestTypeState(scope: readonly Capability[] | null, type: RequestType, offered?: readonly Capability[]): boolean | "mixed" {
+  const caps = REQUEST_TYPES.find((t) => t.id === type)!.capabilities.filter((c) => !offered || offered.includes(c));
   if (scope === null) return true;
   const on = caps.filter((c) => scope.includes(c)).length;
   return on === 0 ? false : on === caps.length ? true : "mixed";
@@ -206,6 +207,26 @@ export function requestTypeState(scope: readonly Capability[] | null, type: Requ
 /** The request types a scope takes, in chip order (null = all of them). */
 export function requestTypesOf(scope: readonly Capability[] | null): Array<(typeof REQUEST_TYPES)[number]> {
   return REQUEST_TYPES.filter((t) => scope === null || t.capabilities.some((c) => scope.includes(c)));
+}
+
+/** Capabilities as the trigger's chips name them, in chip order: chat and completions together are "Chat &
+ * completions", either one alone keeps its own name. */
+export function requestTypeParts(capabilities: readonly Capability[]): Array<{ label: string; short: string; icon: string }> {
+  const set = canonicalCapabilities(capabilities);
+  const parts: Array<{ label: string; short: string; icon: string }> = [];
+  for (const type of REQUEST_TYPES) {
+    const mine = type.capabilities.filter((c) => set.includes(c));
+    if (mine.length === type.capabilities.length) parts.push({ label: type.label, short: type.short, icon: type.icon });
+    else parts.push(...mine.map((c) => ({ label: CAPABILITY_META[c].label, short: CAPABILITY_META[c].short, icon: CAPABILITY_META[c].icon })));
+  }
+  return parts;
+}
+
+/** "Chat & completions, Text to speech" (or "Chat · TTS" short). */
+export function requestTypesLabel(capabilities: readonly Capability[], short = false): string {
+  return requestTypeParts(capabilities)
+    .map((p) => (short ? p.short : p.label))
+    .join(short ? " · " : ", ");
 }
 
 /** Model pickers' suggestions: names grouped by request type, each tagged with what it is (model, voice, classifier). */

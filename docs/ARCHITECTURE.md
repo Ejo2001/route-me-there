@@ -299,16 +299,21 @@ stored as NULL.
 In the visual builder each rule is a **card**: the first block after an Incoming Model Request (a Route to Server,
 Race, Load Balancer, Group or a Timeout block in front). The cards of one name hang off one trigger block, and wiring
 a trigger that already has a card into another block adds a card (never a race or a merge). The trigger's *Request
-types* chips (*All*, or some of Chat & completions, Embeddings, Classification, Speech to text, Text to speech,
-Images, Video) say which requests of the name it takes. Nothing stores them: they are the union of the cards'
-`applies_to` (any card without one = *All*), so saved rules come back with them. One card under a trigger set to
-Text to speech is saved with `applies_to: ["tts"]`; with *All* it is saved exactly as before, without the field.
-Narrowing the trigger lists what each card would stop handling and asks first. With several cards each has a
-*Handles* selector that shares the trigger's types out: its chips move a type from one card to another but never add
-one to the trigger or drop one from it (those are disabled with the reason). Two cards for one type are marked and
-block saving. The model pickers suggest only names of servers that serve the selected types, grouped by type and
-labelled model / voice / classifier. Blocks grey out servers in their pickers that serve none of what their card
-handles and warn about servers that would be skipped.
+types* chips show only what its wired cards' servers can serve (Chat & completions, Embeddings, Classification, Speech
+to text, Text to speech, Images, Video: the union of their capabilities); without a server wired, a hint says to wire
+one. Every type shown is on until it is switched off, and then requests of that type for the name follow the `*` rule
+or Smart Auto-Routing. Nothing stores them: they are derived from the cards' `applies_to` and their servers, so saved
+rules come back exactly as stored. A card handles what its servers serve of what is on, minus what another card has;
+its `applies_to` never names a type its servers cannot serve. A single card with every type of its servers on is saved
+exactly as before, without the field. Wiring a server switches what it serves on; a type two cards can serve goes to
+the more specialised one (whose servers serve fewer types: Piper, not Ollama, gets text to speech), and only for such
+types do the cards show *Handles* chips that move it between them. Removing a card drops the types no other card
+serves. Switching off a type a saved card's own list names, when that leaves the card handling nothing, asks first;
+everything else applies at once (undo takes it back). A stored scope naming a type its server cannot serve is shown
+apart, in amber, with *Remove*, and routes as stored until saved. The cables from the trigger and the readout say
+what goes down each one ("Text to speech for en_US-lessac → piper"). The model pickers suggest only names of servers
+that serve the types the trigger routes, grouped by type and labelled model / voice / classifier. Blocks grey out
+servers in their pickers that serve none of what their card handles and warn about servers that would be skipped.
 
 | Routing mode | Visual block | Behaviour |
 |---|---|---|

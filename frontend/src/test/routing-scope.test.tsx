@@ -90,31 +90,32 @@ describe("what a rule applies to", () => {
 });
 
 describe("the visual builder for media and classification", () => {
-  it("offers Request types on the trigger: All at first; its only card shows what its server serves, no chips of its own", () => {
+  it("offers on the trigger only what its card's server serves, all on; its only card shows what it handles, no chips", () => {
     const flow = flowFromRoute(route({ primary_backend_id: 4, primary_upstream_model: "omni" }));
     const onChange = renderCanvas([flow]);
     expect(screen.queryByLabelText("Applies to")).toBeNull();
     // unmeasured React Flow nodes are hidden in jsdom (no accessible names there): queried by test id
     const chips = screen.getByTestId("trigger-request-types").querySelectorAll("button");
     expect([...chips].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([
-      ["All", "true"], ["💬Chat & completions", "false"], ["🧮Embeddings", "false"], ["🏷️Classification", "false"], ["🎤Speech to text", "false"], ["🔊Text to speech", "false"], ["🖼️Images", "false"], ["🎬Video", "false"],
+      ["💬Chat & completions", "true"], ["🔊Text to speech", "true"], // omni serves chat (no completions) and text to speech
     ]);
-    expect(screen.queryByTestId("card-handles")).toBeNull();
-    expect(screen.getByTestId("capability-icons")).toHaveTextContent("💬🔊");
-    // omni serves chat and text to speech: taking only speech drops chat from the card, so the builder asks first
+    expect(screen.queryByTestId("request-type-all")).toBeNull();
+    expect(screen.queryByTestId("handles-tts")).toBeNull();
+    expect(screen.getByTestId("card-handles-list")).toHaveTextContent("💬Chat🔊Text to speech");
+    // switching text to speech off: the rule keeps chat only, at once (nothing saved named text to speech)
     fireEvent.click(screen.getByTestId("request-type-tts"));
-    expect(onChange).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Narrow request types" }));
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ appliesTo: ["tts"] }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ appliesTo: ["chat"] }));
+    expect(screen.queryByText(/Switch off/)).toBeNull();
   });
 
-  it("warns on a server block that cannot serve what its trigger takes, without blocking it", () => {
+  it("shows a stored type its server cannot serve apart, and warns on the block, without rewriting the rule", () => {
     const flow = { ...flowFromRoute(route({ applies_to: ["tts"], primary_backend_id: 1 })) };
-    renderCanvas([flow]);
-    expect(screen.getByTestId("request-type-tts")).toHaveAttribute("aria-pressed", "true");
+    const onChange = renderCanvas([flow]);
+    expect(screen.queryByTestId("request-type-tts")).toBeNull(); // gpu-box does not serve it: not offered
     expect(screen.getByTestId("request-type-chat")).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByTestId("request-type-all")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("trigger-types-stale")).toHaveTextContent("Text to speech: not served by any wired server");
     expect(screen.getByTestId("scope-warning")).toHaveTextContent("gpu-box cannot serve Text to speech");
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("shows every server's capabilities in the picker and greys out those that cannot serve the rule", () => {

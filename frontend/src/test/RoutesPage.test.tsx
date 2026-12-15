@@ -218,24 +218,46 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
     expect(calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual(["/api/admin/routes/2"]);
   });
 
-  it("asks before a trigger's Request types take types off its card, and an unscoped rule set back to All stays unscoped", async () => {
-    stub();
-    mount();
+  async function triggerOf(id: string) {
     await screen.findByTestId("flow-canvas");
     const trigger = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>(`.react-flow__node[data-id="route-3:trigger"]`);
+      const el = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}:trigger"]`);
       if (!el) throw new Error("no node yet");
       return el;
     });
-    const chip = (type: string) => trigger.querySelector<HTMLElement>(`[data-testid=request-type-${type}]`)!;
-    const draft = () => (JSON.parse(window.localStorage.getItem(DRAFTS_KEY) ?? "{}") as Record<string, Record<string, unknown>>)["route-3"];
-    fireEvent.click(chip("tts"));
-    expect(await screen.findByTestId("narrowing-list")).toHaveTextContent("The gpu-box card stops handling Chat, Completions, Embeddings.");
-    fireEvent.click(screen.getByRole("button", { name: "Narrow request types" }));
-    await waitFor(() => expect(draft()?.appliesTo).toEqual(["tts"]));
+    return { trigger, chip: (type: string) => trigger.querySelector<HTMLElement>(`[data-testid=request-type-${type}]`)! };
+  }
+  const draftOf = (key: string) => (JSON.parse(window.localStorage.getItem(DRAFTS_KEY) ?? "{}") as Record<string, Record<string, unknown>>)[key];
+
+  it("switches a type off at once, and an unscoped rule switched back on is saved exactly as before", async () => {
+    stub();
+    mount();
+    const { trigger, chip } = await triggerOf("route-3");
+    // gpu-box serves chat, completions and embeddings: only those are offered, all on
+    expect([...trigger.querySelectorAll("[data-testid^=request-type-]")].map((b) => b.getAttribute("data-testid"))).toEqual(["request-type-chat", "request-type-embeddings"]);
+    fireEvent.click(chip("chat"));
+    expect(screen.queryByTestId("switch-off-list")).toBeNull();
+    await waitFor(() => expect(draftOf("route-3")?.appliesTo).toEqual(["embeddings"]));
     await waitFor(() => expect(trigger).toHaveTextContent("unsaved"));
-    fireEvent.click(chip("all"));
-    await waitFor(() => expect(draft()).not.toHaveProperty("appliesTo"));
+    fireEvent.click(chip("chat"));
+    await waitFor(() => expect(draftOf("route-3")).not.toHaveProperty("appliesTo"));
+    await waitFor(() => expect(trigger).not.toHaveTextContent("unsaved"));
+  });
+
+  it("asks before switching off a type a saved card's own list names when that leaves it handling nothing", async () => {
+    stub();
+    mount();
+    const { trigger, chip } = await triggerOf("route-1");
+    expect(chip("tts")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(chip("tts"));
+    expect(await screen.findByText("Switch off Text to speech for “assistant”?")).toBeInTheDocument();
+    expect(screen.getByTestId("switch-off-list")).toHaveTextContent("The piper card stops handling Text to speech: it would handle nothing");
+    fireEvent.click(screen.getByRole("button", { name: "Switch off" }));
+    await waitFor(() => expect(draftOf("route-2")?.appliesTo).toEqual([]));
+    await waitFor(() => expect(trigger).toHaveTextContent("unsaved"));
+    // on again: the Piper card has text to speech back, exactly as saved
+    fireEvent.click(chip("tts"));
+    await waitFor(() => expect(draftOf("route-2")?.appliesTo).toEqual(["tts"]));
     await waitFor(() => expect(trigger).not.toHaveTextContent("unsaved"));
   });
 

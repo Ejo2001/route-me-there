@@ -583,25 +583,39 @@ JSON; `_scope_problem` / `_check_scope` (409; NULL/NULL keeps "public_model_name
 by `_rules_write` + `_lock_rules` (gateway settings row FOR UPDATE); `PUT /api/admin/routes/group`
 (`RouteGroupSave`: one transaction, placeholder scope keys `~<id>` so scopes can swap). UI: a **card** is a flow;
 `Flow.trigger` = the flow whose trigger it hangs off (`cardsOf`, `hostKeyOf`; saved rules grouped by `groupCards` per
-(workspace, name), host = the NULL-scope rule else the oldest), `cardHandles` / `defaultHandles` / `cardsProblems` /
-`compileCards`, `wireCard` (a trigger with a card wired into another block → a new card), `looseCard`.
-`Flow.appliesTo` (undefined = never set: `compileFlow` sends no `applies_to`, so 1.2.0 payloads stay byte-identical;
-null = cleared, sent as null; [] = not chosen yet, a problem; `RoutesPage.changeFlow` runs `restoreUnscoped`, so a
-null on a rule that was saved without a scope, or a new one, goes back to undefined). **Trigger Request types**
-(`RequestTypesChips` on the trigger: *All* + `lib/media` `REQUEST_TYPES`, where "Chat & completions" = chat +
-completions and `requestTypeState` can be "mixed"): no state of their own, `triggerScope(cards)` = the union of the
-cards' scopes (null = All when any card has none). `setTriggerScope(cards, next, byId)` (pure) plans the change: one
-card takes `next`; several: narrowing intersects every list (a card for every other type gets what is left), a new
-type goes to the first card whose servers serve it else the host, All makes the host null; `removed` (what
-`cardHandles(...).handles` loses, `empty`) opens the canvas's narrowing `ConfirmDialog` (its `children` list), else
-the changes apply at once. **The trigger decides**: `cardHandles` offers only (servers ∪ list) ∩ the selection,
-`locked` = chips whose toggle would change `triggerScope` (disabled, reason as title), `outside` = what the servers
-serve that the trigger does not take, `single` = no chips (the trigger's are its Handles; the server block shows
-`CapabilityIcons`); `defaultHandles` stays within the selection, and the canvas's "server just picked" rule only fills
-a card that had no server before. `HandlesChips` on card blocks next to other cards (and the cable chips on the
+(workspace, name), host = the NULL-scope rule else the oldest), `cardHandles` / `cardsProblems` / `compileCards`,
+`wireCard` (a trigger with a card wired into another block → a new card, `branchFrom` starts it on [] and
+`withServers` gives it its types), `looseCard`. `Flow.appliesTo` (undefined = never set: `compileFlow` sends no
+`applies_to`, so 1.2.0 payloads stay byte-identical; null = cleared, sent as null; both "open" = every type no other
+card's list names; [] = nothing, a problem once the card has a server (`NO_TYPE`); `RoutesPage.changeFlow` runs
+`restoreUnscoped(flow, saved, byId)`: a null goes back to undefined on a rule saved without a scope or a new one, and
+to the saved list when that is what its servers serve). **Request types follow the wired servers** (nothing new is
+stored; everything is derived from the lists and `cardCapabilities`): `cardTypes` = what a card routes (open: what
+its servers serve minus the other cards' lists; a list: list ∩ served, the rest `stale`); `triggerTypes(cards, byId)`
+= `{wired, offered (union of served), enabled (union of what the cards route), off, stale}`; `triggerScope(cards,
+byId)` = enabled, null while no server is wired (pickers, test blocks). `RequestTypesChips` shows only offered
+`REQUEST_TYPES` ("Chat & completions" = chat + completions; `requestTypeState(scope, type, offered)` judges only the
+offered half, can be "mixed"), a hint without a server, and one amber `trigger-types-stale` item with *Remove*
+(`removeStale`) for stored types a card's servers cannot serve (never rewritten until then). Pure planners, all ending
+in `settle` (with a type off an open card gets a list, marked `reopen`; with none off the only card whose list is what
+its servers serve, or a `reopen` card whose list is what it would handle open, is open again; no other card is made
+open, since an open rule is also sent the types nobody serves): `setTypesEnabled(cards, caps, on, byId)` (off: every
+card serving it lets go; on: the most specialised serving card takes it, `specialist` = fewest served types, first
+on a tie; `emptied[].saved` = a saved card whose own list named it left with nothing → the canvas's switch-off
+`ConfirmDialog`, else applied at once), `moveType` (a Handles chip: take the type, or hand it to the most specialised
+other card serving it; never to a card that cannot), `followServers(before, after, byId)` / `withServers` (after
+wiring, unwiring or other servers: what was off stays off unless a card now serves it newly, a list drops what its
+servers stopped serving, each type keeps its card unless one that just got it is more specialised, unowned types go to
+the specialist; no-op when no card's servers changed). The canvas's `change(flow, follow = true)` runs `withServers`
+for every edit of a card (server picked, members, unwiring, `connect` / `connectAcrossWhy` / `linkBlockWhy` results)
+and stores the other cards' changes in the same undo step; `wireCard` results are applied with `follow = false`.
+`cardHandles` = `{serves, handles, shared (served by another card too: the only chips), owner, stale, conflict,
+single}`; `HandlesChips` on every card block (read-only list + chips for `shared`, disabled while the trigger has the
+type off). `cableSummary(cards, byId)` = one line per card ("Text to speech for en_US-lessac → piper"): the readout's
+`readout-cables` and the title of the cable chip (`requestTypeParts` short names of what goes down the wire, on the
 trigger's wires). Model pickers: `lib/media` `modelSuggestions(backends, scope, extra)` (enabled servers of the
-selected types, grouped per type in chip order, each name once, tags model / voice / classifier + " · manual", rule
-names in "Routing rules" under All only) for *When a client asks for*, `serverSuggestions(backend,
+types the trigger routes, grouped per type in chip order, each name once, tags model / voice / classifier + " · manual",
+rule names in "Routing rules" only while no server is wired, scope null) for *When a client asks for*, `serverSuggestions(backend,
 flow.cardRequestTypes)` for every *Model on Server* (`Shared.handled`: the card's list, else what no other card of its
 trigger handles, null = every type); `ModelCombobox` `groups` (`role="group"` + presentation heading, keyboard over
 the flat list). `lib/media` `scopeLabel` / `scopeFit` / `scopeFitReason`,
@@ -610,11 +624,13 @@ server already picked), `ScopeWarning` on server blocks, group members and load 
 (`RuleScope` "Handles: …", one card per name with a row per rule), `RuleBuilderModal`'s `HandlesField`, *Save cards*
 (`onSaveCards` → RoutesPage `saveCards` → the group endpoint), and the Advanced Settings drawer's `capabilities` prop
 (`flow.targetRequestTypes`: what the card is sent that the target's server serves; see **Advanced Settings** below). `describeFlow` reads "If a Text to speech request asks for …"
-for a scoped rule. **Wiring:** `connect` / `connectAcrossWhy` / `linkBlockWhy` return `{flow, refused?, note?}`
+for a scoped rule (naming what its servers serve of its list). **Wiring:** `connect` / `connectAcrossWhy` / `linkBlockWhy` return `{flow, refused?, note?}`
 (`connectBlocks` / `connectAcross` / `linkBlock` wrap them); every refusal has a reason the canvas shows in the
 readout (`notice`); nothing becomes a race or a load balancer implicitly (*Race with…* / *Load-balance with…* on a
-card, `convertCard`). While a wire is dragged a block's input covers the whole block (`useInputHandleStyle`,
-`useConnection`). **Placement:** drops and clicks go through `freeSpot` after pinning every block on screen; in an
+card, `convertCard`). While a wire is dragged from another block, `InputHandle` keeps the block's `in` dot visible
+(bigger, glowing, `data-connect-target`) and adds an invisible `in-area` target port behind it that covers the block
+(easy connect; `onConnect` ignores `targetHandle`); the trigger's `test` dot glows for a Test Request wire
+(`useWireFrom`, `useConnection`). **Placement:** drops and clicks go through `freeSpot` after pinning every block on screen; in an
 arranged flow the layout moves a never-placed block off placed ones (`blockBox`, `CARD_EXTRA_H`, `TRIGGER_EXTRA_H` for the Request types chips). **Undo:** a stack of
 `UndoStep`s (flows, positions, test blocks) recorded by the tracked `onChange` / `onDiscard` / `storePositions` /
 `trackTests`, one step per event handler (typing in one block coalesces), Ctrl/Cmd+Z outside text fields and the

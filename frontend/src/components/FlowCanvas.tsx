@@ -43,14 +43,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { hasSettings, settingsSummary } from "@/lib/advanced";
 import { api, ApiError, RACE_STRATEGIES, type Backend, type Capability, type RaceStrategy, type Route, type RouteTestEvent, type RouteTestResult, type TargetSettings } from "@/lib/api";
-import { capabilitiesOf, CAPABILITY_META, modelSuggestions, REQUEST_TYPES, requestTypeState, requestTypesOf, scopeFit, scopeFitReason, scopeLabel, serverSuggestions } from "@/lib/media";
+import { capabilitiesOf, CAPABILITY_META, modelSuggestions, REQUEST_TYPES, requestTypeParts, requestTypeState, requestTypesLabel, requestTypesOf, scopeFit, scopeFitReason, scopeLabel, serverSuggestions } from "@/lib/media";
 import {
   addGroupMember,
   allSteps,
-  cardCapabilities,
+  cableSummary,
   cardRequestTypes,
   cardHandles,
+  cardName,
   cardsOf,
+  cardTypes,
   COLUMN_X,
   connect,
   connectAcrossWhy,
@@ -58,15 +60,19 @@ import {
   linkBlockWhy,
   RACE_STEP_H,
   compileCards,
-  defaultHandles,
   hasCard,
   looseCard,
-  setTriggerScope,
+  moveType,
+  removeStale,
+  setTypesEnabled,
   triggerScope,
+  triggerTypes,
   targetRequestTypes,
   wireCard,
+  withServers,
   type CardHandles,
-  type ScopeChange,
+  type TriggerTypes,
+  type TypesChange,
   autoArrange,
   copySettingsToMembers,
   findAnyStep,
@@ -231,13 +237,19 @@ interface Shared {
   handles?: CardHandles;
   /** Trigger blocks: how many cards hang off it. */
   cardCount?: number;
-  /** The request types the flow's trigger takes (null = every type, and every block without a trigger). */
+  /** The request types the flow's trigger routes (null = every type: no server wired yet, or no trigger). */
   selection: Capability[] | null;
   /** The request types this flow's blocks are sent (cardRequestTypes: its card's list, else what no other card of
    * its trigger handles; null = every type): what their model pickers suggest. */
   handled: Capability[] | null;
-  /** Trigger blocks: its Request types chips were changed (the canvas asks first when cards would lose types). */
-  onRequestTypes?: (flow: Flow, next: Capability[] | null) => void;
+  /** Trigger blocks: its Request types (what its wired servers serve, which of them are on, what is stored stale). */
+  types?: TriggerTypes;
+  /** Trigger blocks: request types switched on or off (the canvas asks first when a saved card would handle nothing). */
+  onRequestTypes?: (flow: Flow, capabilities: Capability[], on: boolean) => void;
+  /** Trigger blocks: "Remove" of the stored types no wired server serves. */
+  onRemoveStale?: (flow: Flow) => void;
+  /** A card's Handles chip: which of two cards serving a type handles it. */
+  onMoveType?: (flow: Flow, capability: Capability) => void;
   /** "Race with…" / "Load-balance with…" on a card's server: puts a Race or Load Balancer block in front of it. */
   onConvert?: (flow: Flow, to: "race" | "balancer") => void;
 }
@@ -250,14 +262,28 @@ interface UndoStep {
   at: number;
 }
 
+/** A port that takes the wire being dragged: bigger, with a glow, above everything of its block. */
+const targetGlow = (style: React.CSSProperties, color: string): React.CSSProperties => ({ ...style, width: 22, height: 22, opacity: 1, zIndex: 7, boxShadow: `0 0 0 4px ${color}55, 0 0 14px 4px ${color}` });
+
+/** A wire is being dragged from another block's output port; `test` = from a Test Request block. */
+function useWireFrom(nodeId: string, test: boolean): boolean {
+  return useConnection((c) => c.inProgress && c.fromNode?.id !== nodeId && c.fromHandle?.type === "source" && isTestNode(c.fromNode?.id) === test);
+}
+
 /**
- * "Easy connect": while a wire is being dragged from another block, a block's input port covers the whole block, so
- * letting go anywhere on it connects (not only on the small dot). Back to the dot the moment the drag ends.
+ * A block's input port. Its dot is always there and visible; while a wire is dragged from another block it glows
+ * ("drop here"), and an invisible drop area behind it covers the whole block ("easy connect": letting go anywhere on
+ * the block connects, not only on the dot). The area is a port of its own, never the dot, and goes when the drag ends.
  */
-function useInputHandleStyle(nodeId: string, style: React.CSSProperties): React.CSSProperties {
-  const covering = useConnection((c) => c.inProgress && c.fromNode?.id !== nodeId && c.fromHandle?.type === "source");
-  if (!covering) return style;
-  return { ...style, top: 0, left: 0, width: "100%", height: "100%", transform: "none", borderRadius: 12, opacity: 0, border: "none", boxShadow: "none", zIndex: 5 };
+function InputHandle({ nodeId }: { nodeId: string }) {
+  const wiring = useWireFrom(nodeId, false);
+  const dot: React.CSSProperties = { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 };
+  return (
+    <>
+      {wiring && <Handle id="in-area" type="target" position={Position.Left} isConnectableStart={false} style={{ top: 0, left: 0, width: "100%", height: "100%", transform: "none", borderRadius: 12, opacity: 0, border: "none", background: "transparent", zIndex: 5 }} />}
+      <Handle id="in" type="target" position={Position.Left} style={wiring ? targetGlow(dot, "#34d399") : dot} data-connect-target={wiring || undefined} />
+    </>
+  );
 }
 interface TriggerData extends Record<string, unknown>, Shared {}
 interface ServerData extends Record<string, unknown>, Shared {
@@ -306,8 +332,9 @@ type WireKind = FlowEdgeKind | "test";
 interface WireData extends Record<string, unknown> {
   kind: WireKind;
   sim?: SimTone;
-  /** A trigger's wire into a card: the request types that card handles (shown on the cable). */
+  /** A trigger's wire into a card: the request types that go down it (shown on the cable), and that as a sentence. */
   handles?: Capability[];
+  summary?: string;
   conflict?: boolean;
   /** The × on the wire's midpoint: removes this connection. */
   onDelete?: (edgeId: string) => void;
@@ -452,65 +479,71 @@ function ServerItem({ backend, flow, current, taken }: { backend: Backend; flow:
   );
 }
 
+/** Request types as small chips (icon + name), read only. */
+function TypeList({ capabilities, testId }: { capabilities: Capability[]; testId?: string }) {
+  return (
+    <span className="flex flex-wrap gap-1" data-testid={testId}>
+      {requestTypeParts(capabilities).map((part) => (
+        <span key={part.label} className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300">
+          <span aria-hidden>{part.icon}</span>
+          {part.label}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 /**
- * "Handles" of a card (the first block after a trigger), next to other cards of its trigger: the request types it
- * routes, as toggle chips of what its servers serve within the trigger's Request types. A card without a list handles
- * every other request type; a chip another card handles is shown off, with that card in its tooltip. The chips only
- * move a type from one card to another: a chip that would add a type to the trigger or drop one from it is disabled
- * and says so (the trigger decides). Two cards for one request type are a conflict: the card says so and the rules
- * cannot be saved until it is resolved. The only card of a trigger has no chips: the trigger's are its Handles.
+ * "Handles" of a card (the first block after a trigger): what goes down its cable, read only. A type another card of
+ * the trigger can serve too gets a chip that decides which of them handles it (pressed: this one; clicking moves it
+ * to the other card). Switching a type on or off is done on the trigger. Two cards for one request type (or a card
+ * with a server that handles nothing) are a conflict: the card says so and the rules cannot be saved until then.
  */
-function HandlesChips({ flow, handles, onChange }: { flow: Flow; handles: CardHandles; onChange: (flow: Flow) => void }) {
-  const { explicit, options, claimedBy, conflict, single, locked, outside } = handles;
-  if (single) return null;
+function HandlesChips({ flow, handles, onMove }: { flow: Flow; handles: CardHandles; onMove?: (flow: Flow, capability: Capability) => void }) {
+  const { shared, owner, conflict } = handles;
   const on = new Set(handles.handles);
-  const toggle = (capability: Capability) => onChange({ ...flow, appliesTo: options.filter((c) => (c === capability ? !on.has(c) : on.has(c))) });
-  const notTaken = outside.map((c) => CAPABILITY_META[c].label).join(", ");
   return (
     <div className="nodrag grid gap-1 rounded-md border border-border/60 px-2 py-1.5" data-testid="card-handles">
-      <div className="flex items-center justify-between gap-2 text-[11px]">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
         <span className="font-medium text-foreground">Handles</span>
-        {explicit === null && (
-          <span className="text-[10px] text-muted-foreground" data-testid="card-handles-mode">
-            every other request type
+        {handles.handles.length ? (
+          <TypeList capabilities={handles.handles} testId="card-handles-list" />
+        ) : (
+          <span className="text-[10px] text-muted-foreground" data-testid="card-handles-empty">
+            {handles.serves.length ? "nothing: switched off on the trigger, or handled by another card" : "nothing yet: pick a server"}
           </span>
         )}
       </div>
-      {options.length ? (
-        <div className="flex flex-wrap gap-1" role="group" aria-label="Request types this card handles">
-          {options.map((c) => {
-            const pressed = on.has(c);
-            const owner = pressed ? undefined : claimedBy[c];
-            const why = locked[c];
-            return (
-              <button
-                key={c}
-                type="button"
-                aria-pressed={pressed}
-                disabled={Boolean(why)}
-                title={why ?? (owner ? `Handled by the ${owner} card` : CAPABILITY_META[c].endpoints)}
-                onClick={() => toggle(c)}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-60",
-                  pressed ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "border-dashed border-border text-muted-foreground enabled:hover:text-foreground",
-                )}
-                data-testid={`handles-${c}`}
-              >
-                <span aria-hidden>{CAPABILITY_META[c].icon}</span>
-                {CAPABILITY_META[c].label}
-              </button>
-            );
-          })}
+      {shared.length > 0 && onMove && (
+        <div className="grid gap-1">
+          <span className="text-[10px] text-muted-foreground">Another card serves these too: which card handles each?</span>
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Request types another card can serve too">
+            {shared.map((c) => {
+              const pressed = on.has(c);
+              const by = owner[c];
+              const off = !pressed && !by;
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  aria-pressed={pressed}
+                  disabled={off}
+                  title={off ? `${CAPABILITY_META[c].label} is switched off in the trigger's Request types: switch it on there first.` : pressed ? `This card handles ${CAPABILITY_META[c].label}: click to hand it to the other card` : `Handled by the ${by} card: click to handle it here`}
+                  onClick={() => onMove(flow, c)}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+                    pressed ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "border-dashed border-border text-muted-foreground enabled:hover:text-foreground",
+                  )}
+                  data-testid={`handles-${c}`}
+                >
+                  <span aria-hidden>{CAPABILITY_META[c].icon}</span>
+                  {CAPABILITY_META[c].label}
+                  {by && <span className="text-muted-foreground">· {by}</span>}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      ) : (
-        <p className="text-[10px] text-muted-foreground" data-testid="card-handles-empty">
-          {notTaken ? `The trigger takes none of what its servers serve: select ${notTaken} in the trigger's Request types.` : "Pick a server: what it can serve shows up here."}
-        </p>
-      )}
-      {options.length > 0 && notTaken && (
-        <p className="text-[10px] leading-snug text-muted-foreground" data-testid="card-handles-outside">
-          Not taken by the trigger: {notTaken}
-        </p>
       )}
       {conflict && (
         <p role="alert" className="flex items-start gap-1 text-[10px] leading-snug text-red-600 dark:text-red-400" data-testid="card-conflict">
@@ -523,57 +556,85 @@ function HandlesChips({ flow, handles, onChange }: { flow: Flow; handles: CardHa
 }
 
 /**
- * The trigger's "Request types": the requests of its model name it takes, All (the default) or some types. Its cards
- * share them out; what no card handles is not taken (those requests follow the * rule or Smart Auto-Routing). From
- * All a type chip picks that type alone; after that the chips toggle, and clearing the last one (or picking every
- * type) is All again.
+ * The trigger's "Request types": only what its wired cards' servers serve, every one switched on until the user
+ * switches it off (then requests of that type for this name follow the * rule or Smart Auto-Routing). Without a server
+ * wired there is nothing to choose yet. Types stored on a card whose servers cannot serve them are listed apart, in
+ * amber, with Remove (nothing is rewritten until then).
  */
-function RequestTypesChips({ flow, selection, onChange }: { flow: Flow; selection: Capability[] | null; onChange: (next: Capability[] | null) => void }) {
-  const click = (type: (typeof REQUEST_TYPES)[number]) => {
-    if (selection === null) return onChange(type.capabilities);
-    const state = requestTypeState(selection, type.id);
-    const next = state === true ? selection.filter((c) => !type.capabilities.includes(c)) : [...selection, ...type.capabilities.filter((c) => !selection.includes(c))];
-    onChange(next.length ? next : null);
-  };
+function RequestTypesChips({ flow, types, onChange, onRemoveStale }: { flow: Flow; types: TriggerTypes; onChange: (capabilities: Capability[], on: boolean) => void; onRemoveStale: () => void }) {
   const label = `trigger-types-${flow.key}`;
+  const shown = REQUEST_TYPES.filter((t) => t.capabilities.some((c) => types.offered.includes(c)));
   const chip = (pressed: boolean | "mixed") =>
     cn(
       "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors",
       pressed === true ? "border-cyan-500/60 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300" : pressed === "mixed" ? "border-dashed border-cyan-500/60 bg-cyan-500/5 text-cyan-700 dark:text-cyan-300" : "border-dashed border-border text-muted-foreground hover:text-foreground",
     );
+  const unserved = types.stale.filter((s) => !s.served);
+  const elsewhere = types.stale.filter((s) => s.served);
   return (
     <div className="nodrag grid gap-1" data-testid="trigger-request-types">
       <span id={label} className="text-xs text-foreground">
         Request types:
       </span>
-      <div className="flex flex-wrap gap-1" role="group" aria-labelledby={label}>
-        <button type="button" aria-pressed={selection === null} title="Every request type for this name (as rules always were)" onClick={() => selection !== null && onChange(null)} className={chip(selection === null)} data-testid="request-type-all">
-          All
-        </button>
-        {REQUEST_TYPES.map((t) => {
-          const state = selection === null ? false : requestTypeState(selection, t.id);
-          const mixed = state === "mixed" ? `${t.capabilities.filter((c) => selection!.includes(c)).map((c) => CAPABILITY_META[c].label).join(", ")} only: click to take ${t.label}` : undefined;
-          return (
-            <button key={t.id} type="button" aria-pressed={state} title={mixed ?? t.capabilities.map((c) => CAPABILITY_META[c].endpoints).join(", ")} onClick={() => click(t)} className={chip(state)} data-testid={`request-type-${t.id}`}>
-              <span aria-hidden>{t.icon}</span>
-              {t.label}
-            </button>
-          );
-        })}
-      </div>
+      {shown.length ? (
+        <div className="flex flex-wrap gap-1" role="group" aria-labelledby={label}>
+          {shown.map((t) => {
+            const offered = t.capabilities.filter((c) => types.offered.includes(c));
+            const state = requestTypeState(types.enabled, t.id, types.offered);
+            const mixed = state === "mixed" ? `${offered.filter((c) => types.enabled.includes(c)).map((c) => CAPABILITY_META[c].label).join(", ")} only: click to switch on ${t.label}` : undefined;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                aria-pressed={state}
+                title={mixed ?? `${state ? "Switch off" : "Switch on"} ${t.label} (${offered.map((c) => CAPABILITY_META[c].endpoints).join(", ")})`}
+                onClick={() => onChange(offered, state !== true)}
+                className={chip(state)}
+                data-testid={`request-type-${t.id}`}
+              >
+                <span aria-hidden>{t.icon}</span>
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="text-[11px] text-muted-foreground" data-testid="trigger-types-hint">
+          {types.wired ? "Pick a server to choose request types" : "Wire a server to choose request types"}
+        </p>
+      )}
+      {types.stale.length > 0 && (
+        <div role="note" className="flex items-start gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-snug text-amber-700 dark:text-amber-300" data-testid="trigger-types-stale">
+          <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1">
+            {unserved.length > 0 && <span className="block">{requestTypesLabel(unserved.map((s) => s.type))}: not served by any wired server</span>}
+            {elsewhere.map((s) => (
+              <span key={s.type} className="block">
+                {CAPABILITY_META[s.type].label}: not served by the {s.cards.join(", ")} {s.cards.length === 1 ? "card's" : "cards'"} servers
+              </span>
+            ))}
+            <span className="block text-[10px] opacity-80">Saved like this: routing stays as it is until you remove {types.stale.length === 1 ? "it" : "them"} and save.</span>
+          </span>
+          <Button type="button" variant="ghost" size="sm" className="h-6 shrink-0 px-1.5 text-[10px] text-amber-700 dark:text-amber-300" onClick={onRemoveStale} aria-label="Remove request types no wired server serves" data-testid="trigger-types-remove">
+            Remove
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
 
-function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
-  const { flow, backends, allModels, active, dirty, workspaces, sim, onChange, onRemoveFlow, cardCount = 1, selection, onRequestTypes } = data;
-  // the models, voices and classifiers of servers that serve what the trigger takes, grouped by request type
+function TriggerNodeComponent({ id, data }: NodeProps<TriggerNode>) {
+  const { flow, backends, allModels, active, dirty, workspaces, sim, onChange, onRemoveFlow, cardCount = 1, selection, types, onRequestTypes, onRemoveStale } = data;
+  // the models, voices and classifiers of servers that serve what the trigger routes, grouped by request type
   const suggestions = useMemo(() => modelSuggestions(backends, selection, allModels.filter((m) => m !== CATCH_ALL)), [backends, selection, allModels]);
   const options = useMemo(() => [CATCH_ALL, ...suggestions.options], [suggestions]);
+  const testing = useWireFrom(id, true);
+  const testDot: React.CSSProperties = { ...handleStyle(TEST_COLOR), top: PORT_ROW_TOP };
   return (
     <div className="relative">
       {/* input port: drag the Test Request block's "Send Test ➔" here */}
-      <Handle id="test" type="target" position={Position.Left} style={{ ...handleStyle(TEST_COLOR), top: PORT_ROW_TOP }} />
+      <Handle id="test" type="target" position={Position.Left} style={testing ? targetGlow(testDot, TEST_COLOR) : testDot} data-connect-target={testing || undefined} />
       <Frame
         accent="border-cyan-500/50 text-cyan-600 dark:text-cyan-300"
         active={active}
@@ -594,7 +655,7 @@ function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
         </label>
         <ModelCombobox id={`trigger-${flow.key}`} value={flow.model} onChange={(v) => onChange({ ...flow, model: v })} options={options} groups={suggestions.groups} tags={suggestions.tags} labels={{ [CATCH_ALL]: CATCH_ALL_LABEL }} placeholder="Pick Any Model (*) or a discovered model, or type your own alias" aria-label="Requested model" />
         {flow.model.trim() === CATCH_ALL && <p className="text-[11px] text-cyan-600 dark:text-cyan-300">Catch-all: every request without a more specific rule follows this flow. The requested name is passed through to the server.</p>}
-        {onRequestTypes && <RequestTypesChips flow={flow} selection={selection} onChange={(next) => onRequestTypes(flow, next)} />}
+        {onRequestTypes && types && <RequestTypesChips flow={flow} types={types} onChange={(capabilities, on) => onRequestTypes(flow, capabilities, on)} onRemoveStale={() => onRemoveStale?.(flow)} />}
         {cardCount > 1 && (
           <p className="text-[11px] leading-snug text-muted-foreground" data-testid="trigger-cards">
             {cardCount} cards: each request type goes through the card that handles it.
@@ -619,8 +680,7 @@ function serverPickerProps(backend: Backend | undefined, handled: Capability[] |
 }
 
 function ServerNodeComponent({ id, data }: NodeProps<ServerNode>) {
-  const { flow, step, slot, backends, active, sim, onChange, onTune, sharedWith, handles, onConvert, handled } = data;
-  const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
+  const { flow, step, slot, backends, active, sim, onChange, onTune, sharedWith, handles, onMoveType, onConvert, handled } = data;
   const backend = step.backend_id !== null ? backends.find((b) => b.id === step.backend_id) : undefined;
   const patch = (p: Partial<FlowStep>) => onChange(updateStep(flow, step.key, p));
   const slotBadge = sharedWith?.length ? (
@@ -637,7 +697,7 @@ function ServerNodeComponent({ id, data }: NodeProps<ServerNode>) {
   const requested = flow.model.trim();
   return (
     <div className="relative">
-      <Handle id="in" type="target" position={Position.Left} style={inputStyle} />
+      <InputHandle nodeId={id} />
       <Frame accent={cn("border-emerald-500/50 text-emerald-600 dark:text-emerald-300", slot === "loose" && "border-dashed")} active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Route to Server" step={2} kind="Action" icon={Server} badge={slotBadge} onRemove={() => onChange(removeStep(flow, step.key))}>
         <label className="text-xs text-foreground">Use Server:</label>
         <Select value={step.backend_id === null ? "" : String(step.backend_id)} onValueChange={(v) => patch({ backend_id: Number(v), upstream_model: "" })}>
@@ -650,8 +710,8 @@ function ServerNodeComponent({ id, data }: NodeProps<ServerNode>) {
             ))}
           </SelectContent>
         </Select>
-        {backend && (!handles || handles.single) && <CapabilityIcons capabilities={capabilitiesOf(backend)} srLabel="Serves: " className="-mt-1 text-muted-foreground" />}
-        {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
+        {backend && !handles && <CapabilityIcons capabilities={capabilitiesOf(backend)} srLabel="Serves: " className="-mt-1 text-muted-foreground" />}
+        {handles && <HandlesChips flow={flow} handles={handles} onMove={onMoveType} />}
         <ScopeWarning reason={scopeFitReason(backend?.name ?? "", scopeFit(backend, flow.appliesTo))} />
         <label className="text-xs text-foreground">Model on Server:</label>
         <div className="flex items-center gap-2">
@@ -694,15 +754,14 @@ function ServerNodeComponent({ id, data }: NodeProps<ServerNode>) {
 }
 
 function RaceNodeComponent({ id, data }: NodeProps<RaceNode>) {
-  const { flow, active, sim, onChange, handles } = data;
-  const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
+  const { flow, active, sim, onChange, handles, onMoveType } = data;
   return (
     <div className="relative">
-      <Handle id="in" type="target" position={Position.Left} style={inputStyle} />
+      <InputHandle nodeId={id} />
       <Frame accent="border-violet-500/50 text-violet-600 dark:text-violet-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Race Multiple Servers" step={3} kind="Fastest Wins" icon={Trophy} badge={flow.standalone ? <Badge variant="warning" title="Drag the Route to ➔ port of an Incoming Model Request block onto this block">no trigger yet</Badge> : <Badge variant="violet">{flow.race.length} connected</Badge>} onRemove={() => onChange(removeRaceBlock(flow))}>
         <p className="text-xs text-muted-foreground">Connect 2 or more Route to Server blocks to the right. Every server gets the request at the same time; the winner answers, the others are cancelled.</p>
         <p className="text-[11px] leading-snug text-violet-700 dark:text-violet-300" data-testid="race-balances-media">Speech, image, video and classification requests are not raced: the race acts as a load balancer for them and one server (the least busy) answers.</p>
-        {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
+        {handles && <HandlesChips flow={flow} handles={handles} onMove={onMoveType} />}
         <label className="nodrag grid gap-1 text-xs text-foreground">
           <span className="font-medium">Win Condition</span>
           <select aria-label="Win condition" value={flow.raceStrategy ?? "complete"} onChange={(e) => onChange({ ...flow, raceStrategy: e.target.value as RaceStrategy })} className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground">
@@ -733,8 +792,7 @@ function RaceNodeComponent({ id, data }: NodeProps<RaceNode>) {
  * one-line summary.
  */
 function GroupNodeComponent({ id, data }: NodeProps<GroupNode>) {
-  const { flow, backends, active, sim, onChange, onTune, handles, handled } = data;
-  const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
+  const { flow, backends, active, sim, onChange, onTune, handles, onMoveType, handled } = data;
   const group = flow.group;
   if (!group) return null;
   const collapsed = Boolean(group.collapsed);
@@ -744,13 +802,13 @@ function GroupNodeComponent({ id, data }: NodeProps<GroupNode>) {
   const badge = flow.standalone ? <Badge variant="warning" title="Drag the Route to ➔ port of an Incoming Model Request block onto this block">no trigger yet</Badge> : !wired ? <Badge variant="destructive">not connected</Badge> : <Badge variant="violet">{group.members.length} server{group.members.length === 1 ? "" : "s"}</Badge>;
   return (
     <div className="relative" data-testid="group-node">
-      <Handle id="in" type="target" position={Position.Left} style={inputStyle} />
+      <InputHandle nodeId={id} />
       <Frame accent="border-purple-500/60 text-purple-600 dark:text-purple-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Group (Backup Servers)" step={6} kind="Least busy wins" icon={Boxes} badge={badge} onRemove={() => onChange(removeGroupBlock(flow))} removeLabel="Remove Group block">
         <button type="button" className="nodrag flex min-w-0 items-center gap-1.5 text-left text-xs font-medium text-foreground" aria-expanded={!collapsed} aria-label={collapsed ? "Expand group" : "Collapse group"} onClick={() => onChange(updateGroup(flow, { collapsed: !collapsed }))}>
           <ChevronRight className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform", !collapsed && "rotate-90")} />
           {collapsed ? <span className="min-w-0 truncate" data-testid="group-summary">{named.length ? named.join(" · ") : "no servers yet"}</span> : <span>Servers in this group</span>}
         </button>
-        {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
+        {handles && <HandlesChips flow={flow} handles={handles} onMove={onMoveType} />}
         {!collapsed && (
           <>
             <p className="text-[11px] leading-snug text-muted-foreground">Each request goes to the least busy, most responsive server hosting the model (fewest requests in flight, fastest recent first token). Busy or failing servers hand over to the next one.</p>
@@ -811,8 +869,7 @@ function GroupNodeComponent({ id, data }: NodeProps<GroupNode>) {
  * fastest recent first token and lowest ping answers; the others take over if it fails.
  */
 function BalancerNodeComponent({ id, data }: NodeProps<BalancerNode>) {
-  const { flow, backends, active, sim, onChange, handles } = data;
-  const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
+  const { flow, backends, active, sim, onChange, handles, onMoveType } = data;
   const members = flow.race.map((s) => backends.find((b) => b.id === s.backend_id));
   const named = members.map((b) => b?.name ?? "pick a server");
   const gaps = members.map((b) => scopeFitReason(b?.name ?? "", scopeFit(b, flow.appliesTo))).filter(Boolean);
@@ -825,7 +882,7 @@ function BalancerNodeComponent({ id, data }: NodeProps<BalancerNode>) {
   );
   return (
     <div className="relative" data-testid="balancer-node">
-      <Handle id="in" type="target" position={Position.Left} style={inputStyle} />
+      <InputHandle nodeId={id} />
       <Frame accent="border-teal-500/60 text-teal-600 dark:text-teal-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Load Balancer" step={7} kind="Least busy wins" icon={Scale} badge={badge} onRemove={() => onChange(removeBalancerBlock(flow))} removeLabel="Remove Load Balancer block">
         <p className="text-xs text-muted-foreground">Wire any number of Route to Server blocks into BACKENDS ➔. Each request goes to the backend with the fewest requests in flight, then the fastest recent first token, then the lowest ping; the others take over if it fails.</p>
         {named.length > 0 ? (
@@ -840,7 +897,7 @@ function BalancerNodeComponent({ id, data }: NodeProps<BalancerNode>) {
         ) : (
           <Badge variant="warning">wire 1+ Route to Server blocks</Badge>
         )}
-        {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
+        {handles && <HandlesChips flow={flow} handles={handles} onMove={onMoveType} />}
         {gaps.map((reason) => (
           <ScopeWarning key={reason} reason={reason} />
         ))}
@@ -859,18 +916,17 @@ function BalancerNodeComponent({ id, data }: NodeProps<BalancerNode>) {
  * If Offline / Timeout ➔ here): only the If No Response ➔ port is used.
  */
 function TimeoutNodeComponent({ id, data }: NodeProps<TimeoutNode>) {
-  const { flow, active, sim, onChange, handles } = data;
-  const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
+  const { flow, active, sim, onChange, handles, onMoveType } = data;
   const timeout = flow.timeout;
   if (!timeout) return null;
   const gate = timeout.placement === "gate";
   const badge = flow.standalone ? <Badge variant="warning" title="Drag the Route to ➔ port of an Incoming Model Request block onto this block">no trigger yet</Badge> : timeout.placement === "loose" ? <Badge variant="destructive">not connected</Badge> : <Badge variant="warning">{gate ? "switch" : "after server 1"}</Badge>;
   return (
     <div className="relative" data-testid="timeout-node">
-      <Handle id="in" type="target" position={Position.Left} style={inputStyle} />
+      <InputHandle nodeId={id} />
       <Frame accent="border-amber-500/60 text-amber-600 dark:text-amber-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Timeout Switch" step={5} kind="If Slow ➔ Reroute" icon={Timer} badge={badge} onRemove={() => onChange(removeTimeoutBlock(flow))} removeLabel="Remove Timeout block">
         <p className="text-xs text-muted-foreground">Connect to server 1. If it does not respond within the time below, cancel it and connect to server 2 instead.</p>
-        {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
+        {handles && <HandlesChips flow={flow} handles={handles} onMove={onMoveType} />}
         <label className="nodrag flex items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 px-2 py-1.5 text-xs text-foreground">
           <span>No response within</span>
           <span className="flex items-center gap-1">
@@ -950,19 +1006,20 @@ function WireEdgeComponent({ id, sourceX, sourceY, targetX, targetY, sourcePosit
     <>
       {handles && handles.length > 0 && (
         <EdgeLabelRenderer>
-          {/* what the card at the end of this wire handles, near that card (the × sits on the midpoint) */}
+          {/* what goes down this wire to its card, near that card (the × sits on the midpoint) */}
           <span
-            className={cn("wire-handles nodrag nopan inline-flex items-center gap-0.5 rounded-full border bg-card px-1.5 py-0.5 text-[10px] shadow-sm", data?.conflict ? "border-red-500 text-red-600 dark:text-red-400" : "border-cyan-500/60 text-foreground")}
+            className={cn("wire-handles nodrag nopan inline-flex items-center gap-1 rounded-full border bg-card px-1.5 py-0.5 text-[10px] shadow-sm", data?.conflict ? "border-red-500 text-red-600 dark:text-red-400" : "border-cyan-500/60 text-foreground")}
             style={{ position: "absolute", transform: `translate(-50%, -50%) translate(${midX + (targetX - midX) * 0.55}px, ${midY + (targetY - midY) * 0.55}px)`, pointerEvents: "all" }}
-            title={`Handles: ${handles.map((c) => CAPABILITY_META[c].label).join(", ")}`}
+            title={data?.summary ?? requestTypesLabel(handles)}
             data-testid="wire-handles"
           >
-            {handles.map((c) => (
-              <span key={c} aria-hidden>
-                {CAPABILITY_META[c].icon}
+            {requestTypeParts(handles).map((part) => (
+              <span key={part.label} className="inline-flex items-center gap-0.5">
+                <span aria-hidden>{part.icon}</span>
+                {part.short}
               </span>
             ))}
-            <span className="sr-only">Handles: {handles.map((c) => CAPABILITY_META[c].label).join(", ")}</span>
+            <span className="sr-only">: {data?.summary ?? requestTypesLabel(handles)}</span>
           </span>
         </EdgeLabelRenderer>
       )}
@@ -1602,6 +1659,22 @@ function EmptyCanvasCard({ workspace, strict }: { workspace: string | null; stri
   );
 }
 
+/** What the readout says when a trigger's wire made another card: what it handles, and which card it took that from. */
+function addedCardNote(cards: Flow[], result: { changes: Flow[]; card: Flow }, byId: Map<number, Backend>, model: string): string {
+  const after = [...cards.filter((c) => c.key !== result.card.key).map((c) => result.changes.find((f) => f.key === c.key) ?? c), result.card];
+  const { handles, serves } = cardHandles(after, result.card, byId);
+  const from = cards
+    .filter(hasCard)
+    .filter((c) => cardTypes(cards, c, byId).handles.some((t) => handles.includes(t)))
+    .map((c) => `the ${cardName(c, byId)} card`);
+  const what = handles.length
+    ? `${requestTypesLabel(handles)}${from.length ? ` (taken over from ${from.join(" and ")}: its servers serve fewer types)` : ""}`
+    : serves.length
+      ? "nothing yet: the other cards handle what its servers serve (take a type with its Handles chips)"
+      : "nothing yet (pick its server)";
+  return `Added a card for ${model}: it handles ${what}.`;
+}
+
 function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModels, savingKey, onChange: rawOnChange, onActivate, onSave, onSaveCards, onDiscard: rawOnDiscard, onDelete, onOpenBuilder, onWorkspaceChange, onDeleteWorkspace, autoRouting, fullscreen, onToggleFullscreen }: FlowCanvasProps & { fullscreen: boolean; onToggleFullscreen: () => void }) {
   const { screenToFlowPosition, fitView } = useReactFlow();
   const theme = useAppTheme();
@@ -1812,7 +1885,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   }, [trackTests]);
   const connectedOf = useCallback((t: TestBlock) => (t.target ? (allFlows.find((f) => f.key === t.target) ?? null) : null), [allFlows]);
   /** What the trigger of `flow` takes (null = every request type, and blocks without a trigger). */
-  const selectionOf = useCallback((flow: Flow | null) => (flow && !flow.standalone ? triggerScope(cardsOf(allFlows, flow)) : null), [allFlows]);
+  const selectionOf = useCallback((flow: Flow | null) => (flow && !flow.standalone ? triggerScope(cardsOf(allFlows, flow), byId) : null), [allFlows, byId]);
   /** The kind a test sends: the one picked in the block, else the first request type of the trigger it is wired to. */
   const testModeOf = useCallback((t: TestBlock): TestKind => t.run.mode ?? testKindFor(selectionOf(connectedOf(t))), [selectionOf, connectedOf]);
   // A draft that gets saved comes back under a new key (route-N): follow it instead of dropping the wire; and the
@@ -1944,63 +2017,72 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   // A standalone block that was removed leaves nothing behind: its trigger-less flow goes with it.
   // A shared block keeps every rule wired into it in step: new server settings are copied to them, and when the
   // block itself goes, their wires into it go too.
+  // Request types follow the servers (`follow`): a card wired, unwired or given other servers changes what it and the
+  // other cards of its trigger handle (withServers), all in one undo step.
   const change = useCallback(
-    (raw: Flow) => {
+    (raw: Flow, follow = true) => {
       let flow = dropLooseLinks(raw);
       const before = allFlows.find((f) => f.key === flow.key);
       const cards = before ? cardsOf(allFlows, before) : [flow];
-      // a new card got its server: it handles what that serves (within what the trigger takes) and no other card
-      // handles; a card that had servers and handles nothing is left as it is, never filled in behind the user's back
-      if (flow.appliesTo?.length === 0 && cards.length > 1 && !(before && cardCapabilities(before, byId).length)) {
-        const handles = defaultHandles(cards, flow, byId);
-        if (handles.length) flow = { ...flow, appliesTo: handles };
-      }
-      if (flow.trigger && !hasCard(flow)) {
-        // a card unwired or removed: a draft's blocks stand on their own again; a saved rule is deleted (confirmed)
-        if (flow.routeId !== null) {
-          if (!allSteps(flow).length && !flow.group && !flow.timeout) onDelete(flow, "card");
-          else onChange(flow);
-          return;
+      const others = new Map<string, Flow>();
+      if (follow && before && !before.standalone)
+        for (const f of withServers(cards, cards.map((c) => (c.key === flow.key ? flow : c)), byId)) {
+          if (f.key === flow.key) flow = f;
+          else others.set(f.key, f);
         }
-        const rest = looseCard(flow);
-        if (rest) onChange(rest);
-        else onDiscard(flow);
-        return;
+      const flush = () => others.forEach((f) => onChange(f));
+      if (flow.trigger && !hasCard(flow)) {
+        // a card unwired or removed: a draft's blocks stand on their own again; a saved rule is deleted (confirmed
+        // first, so the other cards are left as they are until then)
+        if (flow.routeId !== null) {
+          if (!allSteps(flow).length && !flow.group && !flow.timeout) return onDelete(flow, "card");
+          onChange(flow);
+        } else {
+          const rest = looseCard(flow);
+          if (rest) onChange(rest);
+          else onDiscard(flow);
+        }
+        return flush();
       }
       if (isEmptyStandalone(flow)) onDiscard(flow);
       else onChange(flow);
-      if (!before) return;
+      if (!before) return flush();
       // the trigger's model and workspace belong to every card hanging off it
       if (flow.model !== before.model || workspaceOf(flow) !== workspaceOf(before))
-        for (const other of cards) if (other.key !== flow.key) onChange({ ...other, model: flow.model, workspace: flow.workspace });
+        for (const other of cards) if (other.key !== flow.key) others.set(other.key, { ...(others.get(other.key) ?? other), model: flow.model, workspace: flow.workspace });
       for (const old of [before.primary, before.fallback, ...before.race, ...before.loose]) {
         if (!old) continue;
         const hostId = nodeId.step(flow.key, old.key);
         const now = findStep(flow, old.key)?.step;
         for (const other of allFlows) {
           if (other.key === flow.key) continue;
-          const next = now ? syncLinked(other, hostId, now) : unlinkRemoved(other, hostId);
-          if (next) onChange(next);
+          const current = others.get(other.key) ?? other;
+          const next = now ? syncLinked(current, hostId, now) : unlinkRemoved(current, hostId);
+          if (next) others.set(other.key, next);
         }
       }
+      flush();
     },
     [allFlows, onChange, onDiscard, onDelete, byId],
   );
 
-  // ---- the trigger's Request types: cards that would lose request types are listed and confirmed first
-  const [narrowing, setNarrowing] = useState<{ model: string; plan: ScopeChange } | null>(null);
-  const requestTypesChange = useCallback(
-    (flow: Flow, next: Capability[] | null) => {
-      const plan = setTriggerScope(cardsOf(allFlows, flow), next, byId);
-      if (plan.removed.length) setNarrowing({ model: flow.model.trim(), plan });
+  // ---- the trigger's Request types: switched on or off at once (one undo step), except that switching off a type a
+  // saved card's own list names, leaving that card handling nothing, is confirmed first
+  const [switching, setSwitching] = useState<{ model: string; label: string; plan: TypesChange } | null>(null);
+  const typesChange = useCallback(
+    (flow: Flow, capabilities: Capability[], on: boolean) => {
+      const plan = setTypesEnabled(cardsOf(allFlows, flow), capabilities, on, byId);
+      if (plan.emptied.some((e) => e.saved)) setSwitching({ model: flow.model.trim(), label: requestTypesLabel(capabilities), plan });
       else plan.changes.forEach((f) => onChange(f));
     },
     [allFlows, byId, onChange],
   );
-  const confirmNarrowing = () => {
-    narrowing?.plan.changes.forEach((f) => onChange(f));
-    setNarrowing(null);
+  const confirmSwitch = () => {
+    switching?.plan.changes.forEach((f) => onChange(f));
+    setSwitching(null);
   };
+  const moveCardType = useCallback((flow: Flow, capability: Capability) => moveType(cardsOf(allFlows, flow), flow, capability, byId).forEach((f) => onChange(f)), [allFlows, byId, onChange]);
+  const removeStaleTypes = useCallback((flow: Flow) => removeStale(cardsOf(allFlows, flow), byId).forEach((f) => onChange(f)), [allFlows, byId, onChange]);
 
   // ---- Advanced Settings drawer of one target (a Route to Server block or a group member)
   const [tuning, setTuning] = useState<{ flowKey: string; stepKey: string } | null>(null);
@@ -2054,6 +2136,12 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     for (const f of flows) if (hasCard(f)) out.set(f.key, cardHandles(cardsOf(allFlows, f), f, byId));
     return out;
   }, [flows, allFlows, byId]);
+  /** What goes down each trigger -> card wire, as a sentence ("Text to speech for en_US-lessac → piper"). */
+  const cableByFlow = useMemo(() => {
+    const out = new Map<string, string>();
+    for (const f of flows) if (hasCard(f) && !out.has(f.key)) for (const line of cableSummary(cardsOf(allFlows, f), byId)) out.set(line.key, line.text);
+    return out;
+  }, [flows, allFlows, byId]);
   /** The block of a flow the trigger's wire lands on: the one that shows the card's "Handles". */
   const isCardBlock = (spec: (typeof laid.nodes)[number], flow: Flow) =>
     !flow.standalone &&
@@ -2071,8 +2159,9 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       const flow = flowsByKey.get(spec.flowKey)!;
       const cards = cardsOf(allFlows, flow);
       const active = activeKey === flow.key || Boolean(sharers.get(spec.id)?.some((s) => s.flow.key === activeKey)) || (spec.type === "trigger" && cards.some((c) => c.key === activeKey));
-      const selection = flow.standalone ? null : triggerScope(cards);
-      const shared: Shared = { flow, backends, allModels, active, dirty: cards.some((c) => dirtyKeys.has(c.key)), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow, onTune: openTuning, handles: isCardBlock(spec, flow) ? handlesByFlow.get(flow.key) : undefined, cardCount: cards.length, onConvert, selection, handled: cardRequestTypes(cards, flow), onRequestTypes: spec.type === "trigger" ? requestTypesChange : undefined };
+      const selection = flow.standalone ? null : triggerScope(cards, byId);
+      const trigger = spec.type === "trigger" ? { types: triggerTypes(cards, byId), onRequestTypes: typesChange, onRemoveStale: removeStaleTypes } : {};
+      const shared: Shared = { flow, backends, allModels, active, dirty: cards.some((c) => dirtyKeys.has(c.key)), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow, onTune: openTuning, handles: isCardBlock(spec, flow) ? handlesByFlow.get(flow.key) : undefined, onMoveType: moveCardType, cardCount: cards.length, onConvert, selection, handled: cardRequestTypes(cards, flow), ...trigger };
       if (spec.type === "trigger") return { id: spec.id, type: "trigger", position: spec.position, data: shared, draggable: true, deletable: false } as TriggerNode;
       if (spec.type === "race") return { id: spec.id, type: "race", position: spec.position, data: shared, draggable: true } as RaceNode;
       if (spec.type === "timeout") return { id: spec.id, type: "timeout", position: spec.position, data: shared, draggable: true } as TimeoutNode;
@@ -2091,7 +2180,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       list.push({ id: testNodeId(t.id), type: "test", position: { x: t.x, y: t.y }, data: { test: t.run, models: allModels, connected, draft, selection, defaultMode: testKindFor(selection), routeLabel: routeLabelOf(t), onChange: (patch) => patchRun(t.id, patch), onSend: () => void sendTest(t.id), onRemove: () => removeTest(t.id) }, draggable: true } as TestNode);
     }
     return list;
-  }, [laid, flowsByKey, allFlows, backends, allModels, activeKey, dirtyKeys, workspaces, simTone, sharers, change, removeFlow, openTuning, handlesByFlow, onConvert, requestTypesChange, showAuto, autoRouting, positions, autoHome, tests, connectedOf, selectionOf, routeLabelOf, patchRun, sendTest, removeTest]);
+  }, [laid, flowsByKey, allFlows, byId, backends, allModels, activeKey, dirtyKeys, workspaces, simTone, sharers, change, removeFlow, openTuning, handlesByFlow, moveCardType, onConvert, typesChange, removeStaleTypes, showAuto, autoRouting, positions, autoHome, tests, connectedOf, selectionOf, routeLabelOf, patchRun, sendTest, removeTest]);
 
   // React Flow owns the node objects (measured size, selection, the position while dragging). Every new layout
   // is merged into them instead of replacing them, so a health check, a WebSocket event or a reload of the rules
@@ -2149,7 +2238,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         targetHandle: e.targetHandle,
         type: "wire",
         zIndex: tone ? 1 : 0,
-        data: { kind: e.kind, sim: tone, onDelete: deleteEdge, ...(e.kind.startsWith("trigger->") && handlesByFlow.get(e.flowKey) ? { handles: handlesByFlow.get(e.flowKey)!.handles, conflict: Boolean(handlesByFlow.get(e.flowKey)!.conflict) } : {}) },
+        data: { kind: e.kind, sim: tone, onDelete: deleteEdge, ...(e.kind.startsWith("trigger->") && handlesByFlow.get(e.flowKey) ? { handles: handlesByFlow.get(e.flowKey)!.handles, summary: cableByFlow.get(e.flowKey), conflict: Boolean(handlesByFlow.get(e.flowKey)!.conflict) } : {}) },
         markerEnd: { type: MarkerType.ArrowClosed, color: tone ? SIM_COLOR[tone] : WIRE_STYLE[e.kind].stroke },
       };
     });
@@ -2161,7 +2250,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       list.push({ id: testWireId(t.id), source: testNodeId(t.id), sourceHandle: "out", target: `${t.target}:trigger`, targetHandle: "test", type: "wire", zIndex: tone ? 1 : 0, data: { kind: "test", sim: tone, onDelete: deleteEdge }, markerEnd: { type: MarkerType.ArrowClosed, color: tone ? SIM_COLOR[tone] : TEST_COLOR } });
     }
     return list.map((edge) => (selectedEdges.has(edge.id) ? { ...edge, selected: true } : edge));
-  }, [laid, sims, tests, flowsByKey, selectedEdges, deleteEdge, handlesByFlow]);
+  }, [laid, sims, tests, flowsByKey, selectedEdges, deleteEdge, handlesByFlow, cableByFlow]);
 
   const onConnect = useCallback(
     (c: Connection) => {
@@ -2201,13 +2290,10 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         // types that card handles). Never a race and never merged into the cards there are.
         const result = wireCard(allFlows, flow, { nodeId: c.target!, flowKey: dst.flowKey, kind: dst.kind, stepKey: dst.stepKey }, byId, (id) => nodes.find((n) => n.id === id)?.position);
         if ("refused" in result) return refuse(result.refused);
-        const [first, ...rest] = result.changes;
-        if (rest.length) change(first);
-        else onChange(first);
-        rest.forEach((f) => onChange(f));
-        const serves = cardCapabilities(result.card, byId);
-        const handles = result.card.appliesTo?.length ? scopeLabel(result.card.appliesTo) : serves.length ? `nothing yet: the trigger does not take ${scopeLabel(serves)} (select it in the trigger's Request types)` : "nothing yet (pick its server)";
-        setNotice({ text: `Added a card for ${flow.model.trim() || "this trigger"}: it handles ${handles}. Change it with the Handles chips on the card.`, tone: "info" });
+        // the other cards' lists already include what the new card took over: no second round of withServers
+        for (const f of result.changes) if (f.key !== result.card.key && allFlows.some((a) => a.key === f.key)) change(f, false);
+        onChange(result.card);
+        setNotice({ text: addedCardNote(cards, result, byId, flow.model.trim() || "this trigger"), tone: "info" });
         onActivate(result.card.key);
         return;
       }
@@ -2220,19 +2306,19 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
           if (!host || host.slot === "loose") return refuse(`That block belongs to the rule for ${other.model.trim() || "another model"}: only its wired Route to Server blocks can be shared.`);
           const wired = linkBlockWhy(flow, source, host.step, c.target!);
           if (wired.refused) return refuse(wired.refused);
-          onChange(wired.flow);
+          change(wired.flow);
           return done(wired, flow.key);
         }
         // A wire into a standalone block (dropped without a trigger): its blocks join this flow where they stand.
         const wired = connectAcrossWhy(flow, source, other, target, (id) => nodes.find((n) => n.id === id)?.position ?? laid.nodes.find((n) => n.id === id)?.position);
         if (wired.refused) return refuse(wired.refused);
-        onChange(wired.flow);
+        change(wired.flow);
         onDiscard(other);
         return done(wired, flow.key);
       }
       const wired = connect(flow, source, target);
       if (wired.refused) return refuse(wired.refused);
-      onChange(wired.flow);
+      change(wired.flow);
       done(wired, flow.key);
     },
     [flowsByKey, allFlows, byId, laid, nodes, change, onChange, onDiscard, onActivate, connectTest],
@@ -2439,6 +2525,8 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   const activeDirty = activeCards.some((c) => dirtyKeys.has(c.key));
   const activeSaving = activeCards.some((c) => c.key === savingKey);
   const sentence = active ? describeFlow(active, byId) : null;
+  // what goes down each wire of the active trigger, one line per card
+  const cables = active && !active.standalone ? cableSummary(activeCards, byId) : [];
   // Tabs count rules; a block that is still waiting for its trigger is not one yet.
   const countIn = (name: string | null) => flowsInWorkspace(allFlows, name).filter((f) => !f.standalone).length;
   const ruleCount = flows.filter((f) => !f.standalone).length;
@@ -2626,6 +2714,15 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
               {active && sentence ? (
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="min-w-0 flex-1">
+                    {cables.length > 0 && (
+                      <ul className="mb-1 grid gap-0.5 text-xs font-medium text-foreground" data-testid="readout-cables">
+                        {cables.map((line) => (
+                          <li key={line.key} className={cn(line.key === active.key ? "text-foreground" : "text-muted-foreground")}>
+                            {line.text}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                     <RuleSentence sentence={sentence} />
                     {several && <p className="mt-0.5 text-[11px] text-muted-foreground" data-testid="readout-cards">One of {activeCards.length} cards of this trigger: they are saved together.</p>}
                     {compiled && compiled.problems.length > 0 && <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">{compiled.problems[0]}</p>}
@@ -2676,19 +2773,18 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         capabilities={tuned?.capabilities}
       />
       <ConfirmDialog
-        open={narrowing !== null}
-        onOpenChange={(o) => !o && setNarrowing(null)}
-        title={`Narrow the request types of “${narrowing?.model || "this trigger"}”?`}
-        description="These cards stop handling some request types. Requests of those types for this name then follow the * rule or Smart Auto-Routing, like any type no rule of a name handles."
-        confirmLabel="Narrow request types"
-        onConfirm={confirmNarrowing}
+        open={switching !== null}
+        onOpenChange={(o) => !o && setSwitching(null)}
+        title={`Switch off ${switching?.label ?? ""} for “${switching?.model || "this trigger"}”?`}
+        description="Requests of that type for this name then follow the * rule or Smart Auto-Routing, like any type no card of a name handles."
+        confirmLabel="Switch off"
+        onConfirm={confirmSwitch}
       >
-        <ul className="grid list-disc gap-1 pl-5 text-sm text-foreground" data-testid="narrowing-list">
-          {narrowing?.plan.removed.map((r) => (
+        <ul className="grid list-disc gap-1 pl-5 text-sm text-foreground" data-testid="switch-off-list">
+          {switching?.plan.emptied.map((r) => (
             <li key={r.key}>
-              The {r.name} card stops handling {scopeLabel(r.lost)}
-              {r.empty && <span className="text-amber-600 dark:text-amber-400">: it would handle nothing, so it cannot be saved until it handles a type again (or remove it)</span>}
-              .
+              The {r.name} card stops handling {requestTypesLabel(r.lost)}
+              <span className="text-amber-600 dark:text-amber-400">: it would handle nothing, so it cannot be saved until it handles a type again (or remove it)</span>.
             </li>
           ))}
         </ul>

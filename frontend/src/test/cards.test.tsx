@@ -7,14 +7,15 @@ import {
   cardFor,
   cardHandles,
   cardsOf,
+  cardTypes,
   compileCards,
   compileFlow,
-  defaultHandles,
   flowFromRoute,
   groupCards,
   layoutFlows,
   looseCard,
   matchFlow,
+  NO_TYPE,
   newFlow,
   newStep,
   NODE_H,
@@ -22,6 +23,7 @@ import {
   planTestRun,
   standaloneBlock,
   wireCard,
+  withServers,
   type Flow,
 } from "@/lib/flow";
 
@@ -63,15 +65,20 @@ describe("cards: the rules of one model name hang off one trigger", () => {
     expect(groupCards([orphan])[0].trigger).toBeUndefined();
   });
 
-  it("knows what each card handles: a list, or every other request type", () => {
+  it("knows what each card handles: a list, or every other request type its servers serve", () => {
     const cards = saved();
-    const host = cardHandles(cards, cards[0], byId);
-    expect(host).toMatchObject({ explicit: null, handles: ["chat", "completions", "embeddings", "stt"], claimedBy: { tts: "piper" }, conflict: null, single: false, outside: [] });
-    // the card for every other type is what keeps the trigger on every request type: its chips cannot change that
-    expect(Object.keys(host.locked)).toEqual(["chat", "completions", "embeddings", "stt", "tts"]);
-    expect(host.locked.tts).toBe("Handled by the piper card: switch it off there and it comes back to this card.");
-    expect(cardHandles(cards, cards[1], byId)).toMatchObject({ explicit: ["tts"], handles: ["tts"], conflict: null, locked: {} });
-    expect(cardHandles([cards[0]], cards[0], byId)).toMatchObject({ handles: ["chat", "completions", "embeddings", "stt", "tts"], single: true });
+    expect(cardHandles(cards, cards[0], byId)).toEqual({
+      serves: ["chat", "completions", "embeddings", "stt", "tts"],
+      handles: ["chat", "completions", "embeddings", "stt"], // not text to speech: the Piper card has it
+      shared: ["tts"], // only what another card serves too gets a chip
+      owner: { tts: "piper" },
+      stale: [],
+      conflict: null,
+      single: false,
+    });
+    expect(cardHandles(cards, cards[1], byId)).toMatchObject({ handles: ["tts"], shared: ["tts"], owner: {}, conflict: null });
+    expect(cardHandles([cards[0]], cards[0], byId)).toMatchObject({ handles: ["chat", "completions", "embeddings", "stt", "tts"], shared: [], single: true });
+    expect(cardTypes(cards, cards[1], byId)).toEqual({ handles: ["tts"], stale: [] });
   });
 
   it("flags two cards for one request type, and a card that handles nothing yet", () => {
@@ -80,10 +87,14 @@ describe("cards: the rules of one model name hang off one trigger", () => {
     expect(cardHandles(both, both[0], byId).conflict).toBe("Text to speech is also handled by the piper card: each request type goes to one card.");
     expect(cardHandles(both, both[1], byId).conflict).toBe("Text to speech is also handled by the ollama card: each request type goes to one card.");
     const twoOpen = [host, { ...card, appliesTo: null }];
-    expect(cardHandles(twoOpen, twoOpen[1], byId).conflict).toBe("The ollama card also handles every other request type: pick what this card handles.");
+    expect(cardHandles(twoOpen, twoOpen[1], byId).conflict).toBe("The ollama card also takes every other request type: use the Handles chips to pick what each card handles.");
     expect(compileCards(twoOpen, byId).inputs).toBeNull();
-    expect(cardHandles([host, { ...card, appliesTo: [] }], { ...card, appliesTo: [] }, byId).conflict).toBe("Pick at least one request type this card handles.");
-    expect(compileFlow({ ...card, appliesTo: [] }, byId).problems).toContain("Pick at least one request type this card handles.");
+    expect(cardHandles([host, { ...card, appliesTo: [] }], { ...card, appliesTo: [] }, byId).conflict).toBe(NO_TYPE);
+    expect(NO_TYPE).toBe("This card handles no request type: switch one on in the trigger's Request types (or remove the card).");
+    expect(compileFlow({ ...card, appliesTo: [] }, byId).problems).toContain(NO_TYPE);
+    // a card without a server yet: "pick a server" says it all
+    const blank = { ...card, appliesTo: [], primary: newStep({ backend_id: null }) };
+    expect(compileFlow(blank, byId).problems).toEqual(["Pick a server for the Route to Server block."]);
   });
 
   it("compiles every card to a rule of the same name; a rule that never had a list sends what it always did", () => {
@@ -140,8 +151,9 @@ describe("wiring a trigger that has a card into another block", () => {
     const block = standaloneBlock("server", "Default");
     const result = wireCard([host, block], host, { nodeId: nodeId.step(block.key, block.primary!.key), flowKey: block.key, kind: "step", stepKey: block.primary!.key }, byId);
     if ("refused" in result) throw new Error(result.refused);
-    expect(result.card.appliesTo).toEqual([]); // not chosen yet: a conflict until a server is picked
-    expect(defaultHandles([host, result.card], { ...result.card, primary: { ...result.card.primary!, backend_id: 2 } }, byId)).toEqual(["tts"]);
+    expect(result.card.appliesTo).toEqual([]); // nothing yet: its server is not picked
+    const picked = { ...result.card, primary: { ...result.card.primary!, backend_id: 2 } };
+    expect(withServers([host, result.card], [host, picked], byId)).toEqual([{ ...picked, appliesTo: ["tts"] }]);
   });
 
   it("lets an unwired draft card stand on its own again", () => {

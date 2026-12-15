@@ -55,25 +55,31 @@ the database, environment variables, ports or established UI features
 - Undo in the visual builder: Ctrl+Z (Cmd+Z on a Mac), or the toolbar's Undo, takes back the last canvas action
   (adding, wiring, unwiring, moving or removing blocks, Handles, Auto-Arrange, test blocks), up to 50 steps; a text
   field keeps its own Ctrl+Z. Saving or deleting rules is not undone (those are confirmed server writes).
-- The Incoming Model Request block has **Request types** chips (Chat & completions, Embeddings, Classification,
-  Speech to text, Text to speech, Images, Video; *All* by default, exactly as before): which requests of its model
-  name the trigger takes. A trigger set to *Text to speech* with one card saves a rule for text to speech only, so
-  every other request type for that name goes on to the `*` rule, then Smart Auto-Routing, as for any scoped rule.
-  Nothing new is stored: the selection is what the trigger's rules handle together, so saved rules come back with it
-  (a rule without a scope is *All*). Taking types away from a card is never silent: the builder lists what each
-  card would stop handling (and a card that would handle nothing) and asks first. The suggestions of *When a client
-  asks for* list only the models, voices and classifiers of servers that serve the selected types, grouped by type
-  and labelled; *Model on Server* follows what its card handles; a name can still be typed. A Test Request block
-  wired to the trigger starts on its first request type (Embeddings, like Video, explains that it cannot be tested
-  there).
+- The Incoming Model Request block has **Request types** chips that follow the servers wired to it: it shows only
+  what its cards' servers can serve (the union of their capabilities, from Chat & completions, Embeddings,
+  Classification, Speech to text, Text to speech, Images and Video), and before a server is wired it says "Wire a
+  server to choose request types". Every type shown starts on; switch one off and requests of that type for the name
+  go on to the `*` rule, then Smart Auto-Routing, as for any scoped rule. Wiring a server switches what it serves on,
+  and removing a card drops the types no other card serves. A card handles what its servers serve of what is on, so a
+  rule's `applies_to` never names a type its servers cannot serve, and a single card with every type of its server
+  on is saved exactly as before, without `applies_to` (a Piper card shows *Text to speech* only and saves a simple
+  rule). Nothing new is stored: the chips are derived from the rules' scopes and their servers, so saved rules come
+  back exactly as stored. A stored scope that names a type its server cannot serve is shown apart, in amber, as "not
+  served by any wired server" with *Remove*, and routes as stored until you save. Switching off a type a saved card's
+  own list names, when that would leave the card handling nothing, asks first; everything else applies at once and
+  Ctrl+Z takes it back. The suggestions of *When a client asks for* list only the models, voices and classifiers of
+  servers that serve the types the trigger routes, grouped by type and labelled; *Model on Server* follows what its
+  card handles; a name can still be typed. A Test Request block wired to the trigger starts on its first request type
+  (Embeddings, like Video, explains that it cannot be tested there).
 - Wiring a trigger that already has a card into another block makes it a second card of the same name, e.g.
-  "assistant": Ollama for chat, Piper for text to speech, each with its own fallback. Each card then shows
-  **Handles** chips: which of the trigger's request types it routes. A Piper card starts on "Text to speech" and
-  the first card hands that type over. The chips share out what the trigger takes: they move a type from one card to
-  another, while adding or dropping a type is done on the trigger (such a chip is disabled and says so). The handled
-  types show as chips on the card and on its wire; two cards for one request type are both marked and the rules
-  cannot be saved until that is resolved. *Save cards* saves every card of a trigger in one request. The rule cards
-  list a name with several rules as one card with a row per rule, and the rule form has Handles chips.
+  "assistant": Ollama for chat, Piper for text to speech, each with its own fallback. A type two cards can serve goes
+  to the more specialised one (whose servers serve fewer types), so a Piper card takes text to speech from Ollama and
+  Ollama wired after Piper leaves it there. Only for such types do the cards show **Handles** chips, which move the
+  type between them; otherwise a card lists what it handles, read only. The wire from the trigger and the readout say
+  what goes down each card ("Text to speech for en_US-lessac → piper"); two cards for one request type are both
+  marked and the rules cannot be saved until that is resolved. *Save cards* saves every card of a trigger in one
+  request. The rule cards list a name with several rules as one card with a row per rule, and the rule form has
+  Handles chips.
 - The live Test Request block can send classification, text to speech, speech to text (file upload) and image
   requests through the real endpoints, showing labels, playable audio, the image or the transcript. Their content is
   never logged or stored.
@@ -133,7 +139,11 @@ the database, environment variables, ports or established UI features
 
 - Visual builder: a wire is never refused silently. Every connection that is not made says why in the readout (for
   example "A Load Balancer has no backup port"), and so does one that changed something else ("The previous backup is
-  now unconnected"). While a wire is dragged, a whole block is its input, so letting go anywhere on it connects.
+  now unconnected"). While a wire is dragged, letting go anywhere on a block connects to it.
+- Visual builder: dragging a wire from a trigger's *Route to ➔* port no longer makes the target dot of the server
+  blocks disappear. Every block's input dot stays visible during the drag and glows (bigger, with a halo) on the
+  blocks that take the wire, and the Test Input of a trigger glows for a Test Request's wire. Dropping anywhere on a
+  block still connects: that drop area is a separate port behind the dot, never over it.
 - Visual builder: a second wire from an Incoming Model Request no longer turns its server into a race (or merges it
   into a dropped Race / Load Balancer block): the block becomes another card of the trigger (see Handles). Racing and
   load balancing are explicit: drag in a Race or Load Balancer block, or use *Race with…* / *Load-balance with…* on a

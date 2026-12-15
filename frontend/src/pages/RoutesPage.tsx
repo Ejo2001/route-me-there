@@ -180,8 +180,8 @@ export default function RoutesPage() {
   }, [baseFlows, drafts]);
   const dirtyKeys = useMemo(() => new Set(Object.entries(drafts).filter(([key, draft]) => isDirty(draft, baseFlows.get(key), byId)).map(([key]) => key)), [drafts, baseFlows, byId]);
 
-  // a rule that never had a scope, back on every request type, keeps the payload it always had
-  const changeFlow = useCallback((flow: Flow) => setDrafts((d) => ({ ...d, [flow.key]: restoreUnscoped(flow, baseFlows.get(flow.key)) })), [baseFlows]);
+  // a rule that never had a scope, open again, keeps the payload it always had (a saved scope comes back as saved)
+  const changeFlow = useCallback((flow: Flow) => setDrafts((d) => ({ ...d, [flow.key]: restoreUnscoped(flow, baseFlows.get(flow.key), byId) })), [baseFlows, byId]);
   const discardFlow = useCallback(
     (flow: Flow) => {
       setDrafts((d) => {
