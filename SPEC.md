@@ -133,7 +133,7 @@ Expose standard Prometheus metrics:
    - `status` (`ONLINE`, `OFFLINE`, `WAKING`, `DEGRADED`), `last_latency_ms` (float, nullable), `last_checked_at`
    - `wol_enabled` (bool), `mac_address` (nullable), `broadcast_ip` (default `255.255.255.255`), `wol_port` (default `9`), `wol_webhook_url` (nullable), `wol_timeout_seconds` (default `60`)
 4. **`ModelRoute`**
-   - `id` (PK), `public_model_name` (unique, indexed, e.g., `llama-3-70b`)
+   - `id` (PK), `public_model_name` (indexed, e.g., `llama-3-70b`; unique per request-type scope: a name may have one rule per set of request types, `applies_to`, migration 0021)
    - `routing_mode` (`PRIMARY_FALLBACK` or `RACE_FASTEST`, default `PRIMARY_FALLBACK`)
    - `primary_backend_id` (FK -> `BackendServer.id`, nullable when in race mode)
    - `primary_upstream_model` (string, actual model identifier on the primary server)

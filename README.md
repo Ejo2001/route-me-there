@@ -221,8 +221,9 @@ print(reply.choices[0].message.content)
   native support for Piper, Voicebox, whisper.cpp and Gemini's speech and image models.
 - 🏷️ **Classifiers.** `POST /v1/classify` routes sequence classifiers (yes / no, safe / unsafe, sentiment) on vLLM,
   Text Embeddings Inference and Infinity, with vLLM's request and answer shape.
-- 🧭 **Rules for each kind of request.** A rule can apply to chat, speech, images, classification ... only; the builder
-  shows what every server can serve, and its live test speaks, transcribes, draws and classifies too.
+- 🧭 **One name, a rule per request type.** "assistant" can send chat to Ollama and text to speech to Piper, each with
+  its own fallback: every card of the visual builder says what it *Handles*. The builder shows what every server can
+  serve, explains every wire it does not make, has undo, and its live test speaks, transcribes, draws and classifies.
 - 📊 **Local hardware meters.** Live CPU and memory on the wall, plus `/metrics` and health probes for monitoring.
 - ☸️ **Docker & Kubernetes.** A zero-config Compose file and Kustomize bases for one replica or several.
 
@@ -493,7 +494,15 @@ on the same rules, keys, quotas, queue and topology, the **media** and **classif
   faster-whisper-server, openedai-speech, Kokoro-FastAPI, LocalAI, OpenAI itself. **Piper** (piper1-gpl HTTP server),
   **Voicebox** and the **whisper.cpp** server have provider types of their own: picking one fills in its health path,
   shows its usual address and ticks what it serves. A Piper voice is a model: the requested model (or the rule) picks the voice, and a request's `voice`
-  is ignored. For servers without a model list (whisper.cpp) you name the models or voices by hand.
+  is ignored. Step 2 of the backend dialog lists the models the server reports (before you save it); for servers
+  without a model list (whisper.cpp) add the names under *Custom models*.
+- **One name, a rule per request type.** In the visual builder, wire an Incoming Model Request into a second block and
+  it becomes a second *card* of that name: e.g. "assistant" → Ollama handles chat, → Piper handles text to speech,
+  each with its own fallback. Each card's *Handles* chips say what it routes; a request goes to the card (rule) that
+  handles its type, else to the card for every other type. Over the API these are separate rules of one
+  `public_model_name` with non-overlapping `applies_to` (`PUT /api/admin/routes/group` saves them together).
+- **Health check path.** Locked to the provider's own check; unlock it to probe a path of your own (for every
+  provider, Ollama and Gemini too), *Reset to provider default* to go back.
 - **Routing.** Primary / fallback, groups and load balancers work as for chat. A race rule *balances* media requests
   (one upload, one rendering) instead of racing them. The timeout switch measures time to the first byte. Wake-on-LAN
   and the gateway queue apply unchanged.

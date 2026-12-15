@@ -268,21 +268,40 @@ validated.
 
 `RouterEngine.handle` resolves the requested `model` in a fixed order:
 
-1. an enabled **rule** whose public name equals the requested model;
-2. otherwise the **`*` catch-all rule**, if one exists (the requested name is passed through upstream);
+1. an enabled **rule** whose public name equals the requested model: of a name's rules, the one whose `applies_to`
+   names the request's type, else the one without `applies_to` (see *Handles* below);
+2. otherwise the **`*` catch-all rule** (chosen the same way), if one exists (the requested name is passed through
+   upstream);
 3. otherwise **Smart Auto-Routing** (`GatewaySettings.smart_auto_routing_enabled`, on by default): every enabled server
    whose `discovered_models` contains the name, free servers first, then lowest probe latency, with failover; a
    sleeping Wake-on-LAN candidate is woken when none is online;
 4. nothing matches: `404 model_not_found` (`404 model_not_routed` when Smart Auto-Routing is switched off).
 
-**Applies to.** A rule may apply to some kinds of request only (`model_routes.applies_to`, migration 0019: capability
-names such as `["tts"]` or `["chat", "completions"]`; NULL = every endpoint, which every rule created before keeps).
-A rule that does not apply to the request's capability is not a match: steps 1 and 2 skip it, so the same name can
-be sent to a TTS server for speech and left to the `*` rule or Smart Auto-Routing for chat. When nothing else routes
-the request, the answer is `400 capability_not_supported` naming the rule's scope (instead of `404`). The API returns
-`applies_to` only while it is set, an update that leaves it out keeps it, and a list of every capability is stored as
-NULL. In the visual builder it is the trigger's "Applies to" selector; blocks then grey out servers in their pickers
-that serve none of it and warn about servers that would be skipped.
+**Handles: several rules per name, one per request type.** A rule may handle some request types only
+(`model_routes.applies_to`, migration 0019: capability names such as `["tts"]` or `["chat", "completions"]`; NULL =
+every request type, which every rule created before keeps). One name may have several rules (migration 0021) as long
+as their `applies_to` do not overlap and at most one of them has none: a request follows the rule that names its
+type, else the one without `applies_to` ("every other request type"), else the `*` rule / Smart Auto-Routing (the
+engine's `pick_rule`). One rule without `applies_to` routes exactly as before. When nothing routes a request of a type
+its name's rules leave out, the answer is `400 capability_not_supported` naming them (instead of `404`).
+
+Storage: `model_routes.scope_key` is `applies_to` as one canonical string (`""` = NULL, kept in step by a validator)
+and the database keeps (`public_model_name`, `scope_key`) unique (`uq_model_routes_name_scope`) instead of the name
+alone, so a second "every request type" rule of a name is refused as it always was. Overlaps between different scopes
+are refused by the API (409 naming the rule), which serialises rule writes: a process lock, and the gateway settings
+row `SELECT … FOR UPDATE` across replicas. `PUT /api/admin/routes/group` saves every rule of a name in one
+transaction (deletions first; the rules being changed let go of their scopes, then take the new ones; the name's
+final state is checked before the commit), so a request type can move from one rule to another in one save.
+`GET /api/admin/routes` stays a flat list (a name may appear several times, each with its own `applies_to`); the API
+returns `applies_to` only while it is set, an update that leaves it out keeps it, and a list of every capability is
+stored as NULL.
+
+In the visual builder each rule is a **card**: the first block after an Incoming Model Request (a Route to Server,
+Race, Load Balancer, Group or a Timeout block in front). Every card has a *Handles* selector (toggle chips of what its
+servers serve); the cards of one name hang off one trigger block, and wiring a trigger that already has a card into
+another block adds a card (never a race or a merge). Two cards for one type are marked and block saving. Blocks grey
+out servers in their pickers that serve none of what their card handles and warn about servers that would be
+skipped.
 
 | Routing mode | Visual block | Behaviour |
 |---|---|---|
@@ -887,11 +906,17 @@ Schema changes are **additive only** (RMT is at V1, see [CONTRIBUTING.md](../CON
 existing databases two ways:
 
 1. **At startup**, `Database.init_schema` runs `Base.metadata.create_all` (creates missing tables) and then
-   `schema_sync.sync_schema`, a sequence of idempotent `apply_NNNN(conn)` steps (`apply_0005` … `apply_0016`) that add
+   `schema_sync.sync_schema`, a sequence of idempotent `apply_NNNN(conn)` steps (`apply_0005` … `apply_0021`) that add
    missing columns and flip defaults. A database created by any older RMT version is brought up to date without
    Alembic.
-2. **With Alembic** (`backend/alembic/versions/0001` … `0016`), for operators who manage migrations explicitly:
+2. **With Alembic** (`backend/alembic/versions/0001` … `0021`), for operators who manage migrations explicitly:
    `uv run alembic upgrade head`. Each revision calls the same `apply_NNNN` step, so both paths produce the same schema.
+
+The one step that is not purely additive is `apply_0021`: it replaces the unique index on
+`model_routes.public_model_name` with a unique index on (`public_model_name`, `scope_key`). Every existing row stays
+valid (unique names, scope `""`). The old index or constraint is found by inspecting the database, never by name
+(SQLite: `PRAGMA index_list`, which also sees a column's own `UNIQUE`; that one needs a batch table rebuild), and its
+Alembic downgrade refuses while two rules share a name. 0020 adds `backend_servers.health_check_path_custom`.
 
 Retired columns stay in place and are stored empty (for example `model_routes.balanced_models`, retired by
 revision 0008): dropping a column would break a rollback to an older RMT.
@@ -903,7 +928,7 @@ revision 0008): dropping a column would break a rollback to an older RMT.
 | `users` | accounts, role (admin / user), feature permissions, allowed servers and models, quotas, avatar file name | passwords as Argon2 hashes |
 | `api_keys` | client keys: owner, ACL, limits (rpm, rpd, tokens per day / month, max uses), expiry, last and recent client IPs | only the SHA-256 of the key and an 8-character display prefix are stored |
 | `backend_servers` | upstream servers: provider type, base URL, encrypted upstream API key, health status and latency, discovered and hand-listed models, capabilities, Wake-on-LAN settings, `max_concurrent_requests`, avatar file name | upstream keys are Fernet-encrypted; NULL capabilities = the provider's default |
-| `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace, Advanced Settings of the primary and the fallback, "Applies to" (`applies_to`, migration 0019) | `*` is the catch-all rule; custom header values encrypted; NULL `applies_to` = every endpoint |
+| `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace, Advanced Settings of the primary and the fallback, "Handles" (`applies_to`, migration 0019) and its `scope_key` (0021) | `*` is the catch-all rule; custom header values encrypted; NULL `applies_to` = every (other) request type; unique per (`public_model_name`, `scope_key`) |
 | `model_route_race_targets` | members of race, group and load-balancer rules, each with its own Advanced Settings | unique per (`route_id`, `backend_id`) |
 | `gateway_settings` | one row: API access mode, model emulation, chat-content logging, endpoint alias slug, Smart Auto-Routing, kiosk options, topology lane cap | mirrored in memory by `GatewayRuntime` |
 | `request_logs` | one row per request: endpoint, requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP | prompt and response text only when *Log chat prompts & responses* is on, for chat and completions only |

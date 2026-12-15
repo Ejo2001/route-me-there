@@ -321,11 +321,15 @@ disabled server 503, an upstream 3xx 502 (never followed or forwarded). `MediaJo
 **Events:** `RouterEngine._event` adds `endpoint` to every request event; `KioskPrivacy` drops a media `endpoint`
 when models are hidden. **UI:** `lib/media.ts` (capabilities, `capabilitiesForSave` = null while equal to the
 provider default, `endpointIcon`), `BackendModal` (the provider fills in the address placeholder, the health path
-(lock label "Provider default"), its default capabilities and a hint (`PROVIDER_META.hint`); the provider picker is
-a Radix Select grouped by `ProviderIcon.PROVIDER_GROUPS` (`SelectGroup` / `SelectLabel`, every type exactly once,
-tested) with `CapabilityIcons` of the matrix's `allowed` under each name (`SelectItem` `description`, outside
-`ItemText`, so the trigger shows the name alone; `aria-describedby` reads them out); Capabilities fieldset,
-Manual models field), Backends cards (`capabilityBadges`: none for plain LLM servers), `InFlightStream.endpoint` → icon
+(locked to the provider default; the lock button unlocks it and sets `health_check_path_custom`, migration 0020, which
+`health_worker.health_url` honours for every provider incl. Ollama / Gemini; *Reset to provider default* clears it),
+its default capabilities and a hint (`PROVIDER_META.hint`). Two steps (`BACKEND_STEPS`: *Connection*,
+*Capabilities & models*; Next / Back for a new server, tabs for an existing one; `connectionProblems` /
+`capabilityStepProblems`; `baseUrlPathWarning`). The provider picker is `ProviderPicker` (no Radix Select: a
+select-only combobox opening a filter combobox over a grouped listbox, `PROVIDER_GROUPS`, collapsible groups, capability
+icons as option descriptions). Step 2: Capabilities fieldset, then `BackendModels` (discovered models through
+test-config with the form's settings, cached per settings; `discovery_error`; a stored key only for the saved address
+and provider) and its *Custom models* rows (`manual_models`)), Backends cards (`capabilityBadges`: none for plain LLM servers), `InFlightStream.endpoint` → icon
 on the topology's legs and backend lines (gated by `showModels`), request log badge. Tests: `test_capabilities.py`,
 `test_multipart.py`, `test_media_audio.py`, `test_media_adapters.py`, `test_media_images.py`, `test_media_video.py`,
 `test_upgrade_no_regression.py` (a real Alembic 0016 database seeded like a 1.1.0 install must route exactly like
@@ -563,20 +567,36 @@ keeps dragged nodes in place and can never drop the gateway. The topology's came
 
 ### Visual builder
 `FlowCanvas` receives every flow and filters by the selected **workspace** tab (`ModelRoute.workspace`,
-`lib/flow.ts`: `workspaceOf`, `listWorkspaces`, `flowsInWorkspace`). **Applies to** (`ModelRoute.applies_to`, migration
-0019, JSON NULL = every endpoint; `ModelRoute.applies_to_capability`): `RouterEngine._load_route(model, allowed,
-capability)` skips a rule (exact or `*`) whose scope leaves the request's capability out; `_refuse_left_out` turns the
-final 404 into `400 capability_not_supported` naming the scope; a draft (`route_override`) out of scope is that 400.
+`lib/flow.ts`: `workspaceOf`, `listWorkspaces`, `flowsInWorkspace`). **Handles / several rules per name**
+(`ModelRoute.applies_to`, migration 0019, JSON NULL = every (other) request type; `scope_key` + unique
+`uq_model_routes_name_scope`, migration 0021): `RouterEngine._select_route(session, name, capability)` →
+`pick_rule` (the rule naming the type, else the one without `applies_to`); `_refuse_left_out` turns the final 404 into
+`400 capability_not_supported` naming every scope of the name; a draft (`route_override`) out of scope is that 400.
 API: `RouteBase.applies_to` (canonical, every capability → NULL, `[]` → 422), kept when left out of an update
 (`_apply`), `RouteOut` drops the key while NULL (`model_serializer`), so `test_upgrade_no_regression` sees 1.2.0's
-JSON. UI: `Flow.appliesTo` (undefined = never set: `compileFlow` sends no `applies_to`, so 1.2.0 payloads stay
-byte-identical; null = cleared, sent as null), `lib/media` `APPLIES_TO` / `appliesToOf` / `scopeFit` /
-`scopeFitReason` / `modelTags`, `flow.scopeWarnings`, the trigger's `AppliesToSelect`, `ServerItem` (capability icons,
-greyed when the server serves none of the scope, never the server already picked), `ScopeWarning` on server blocks,
-group members and load balancer members, rule cards (`RuleScope`), `RuleBuilderModal`'s Applies to select, and the
-Advanced Settings drawer's `capabilities` prop (parameters / thinking disabled for targets without chat or
+JSON; `_scope_problem` / `_check_scope` (409; NULL/NULL keeps "public_model_name already exists"), writes serialised
+by `_rules_write` + `_lock_rules` (gateway settings row FOR UPDATE); `PUT /api/admin/routes/group`
+(`RouteGroupSave`: one transaction, placeholder scope keys `~<id>` so scopes can swap). UI: a **card** is a flow;
+`Flow.trigger` = the flow whose trigger it hangs off (`cardsOf`, `hostKeyOf`; saved rules grouped by `groupCards` per
+(workspace, name), host = the NULL-scope rule else the oldest), `cardHandles` / `defaultHandles` / `cardsProblems` /
+`compileCards`, `wireCard` (a trigger with a card wired into another block → a new card), `looseCard`.
+`Flow.appliesTo` (undefined = never set: `compileFlow` sends no `applies_to`, so 1.2.0 payloads stay byte-identical;
+null = cleared, sent as null; [] = not chosen yet, a problem), `HandlesChips` on every card block (and the cable chips
+on the trigger's wires), `lib/media` `scopeLabel` / `scopeFit` / `scopeFitReason` / `modelTags`,
+`flow.scopeWarnings`, `ServerItem` (capability icons, greyed when the server serves none of the scope, never the
+server already picked), `ScopeWarning` on server blocks, group members and load balancer members, rule cards
+(`RuleScope` "Handles: …", one card per name with a row per rule), `RuleBuilderModal`'s `HandlesField`, *Save cards*
+(`onSaveCards` → RoutesPage `saveCards` → the group endpoint), and the Advanced Settings drawer's `capabilities` prop (parameters / thinking disabled for targets without chat or
 completions, a `b64_json` suggestion for image targets). `describeFlow` reads "If a Text to speech request asks for …"
-for a scoped rule. Every save (canvas and `RuleBuilderModal`)
+for a scoped rule. **Wiring:** `connect` / `connectAcrossWhy` / `linkBlockWhy` return `{flow, refused?, note?}`
+(`connectBlocks` / `connectAcross` / `linkBlock` wrap them); every refusal has a reason the canvas shows in the
+readout (`notice`); nothing becomes a race or a load balancer implicitly (*Race with…* / *Load-balance with…* on a
+card, `convertCard`). While a wire is dragged a block's input covers the whole block (`useInputHandleStyle`,
+`useConnection`). **Placement:** drops and clicks go through `freeSpot` after pinning every block on screen; in an
+arranged flow the layout moves a never-placed block off placed ones (`blockBox`, `CARD_EXTRA_H`). **Undo:** a stack of
+`UndoStep`s (flows, positions, test blocks) recorded by the tracked `onChange` / `onDiscard` / `storePositions` /
+`trackTests`, one step per event handler (typing in one block coalesces), Ctrl/Cmd+Z outside text fields and the
+toolbar's Undo; cleared on save or when saved rule ids change. Every save (canvas and `RuleBuilderModal`)
 sends `workspace` explicitly; the page-level "New Routing Rule" button and the form use the open tab
 (`onWorkspaceChange`), the form has its own Workspace select, and the Rule cards view has the same tab filter.
 **Palette blocks are independent**: Route to Server / Race Servers / Timeout Switch are dropped as a `standalone` flow
