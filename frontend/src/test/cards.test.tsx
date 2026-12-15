@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { FlowCanvas } from "@/components/FlowCanvas";
 import type { Backend, Route } from "@/lib/api";
 import {
+  CARD_EXTRA_H,
   cardFor,
   cardHandles,
   cardsOf,
@@ -16,6 +17,7 @@ import {
   matchFlow,
   newFlow,
   newStep,
+  NODE_H,
   nodeId,
   planTestRun,
   standaloneBlock,
@@ -154,7 +156,8 @@ describe("the canvas draws the cards of one trigger", () => {
     expect(nodes.filter((n) => n.type === "trigger").map((n) => n.id)).toEqual([nodeId.trigger(host.key)]);
     expect(edges.filter((e) => e.kind === "trigger->primary").map((e) => e.source)).toEqual([nodeId.trigger(host.key), nodeId.trigger(host.key)]);
     const [a, b] = nodes.filter((n) => n.type === "server").map((n) => n.position.y);
-    expect(b - a).toBeGreaterThanOrEqual(280); // a block's height: the second card is below the first one
+    // the second card is below the first one, clear of its Handles chips and Race with… row
+    expect(b - a).toBeGreaterThanOrEqual(NODE_H + CARD_EXTRA_H + 24);
   });
 
   it("shows Handles on each card, a conflict on both, and blocks saving them", () => {

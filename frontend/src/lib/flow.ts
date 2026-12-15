@@ -1248,8 +1248,11 @@ export const RACE_STEP_H = 300;
 export const FALLBACK_DROP = 120;
 /** Extra height of an expanded Group block per server inside it. */
 export const GROUP_MEMBER_H = 96;
-/** Vertical space between two cards of one trigger, stacked below each other. */
-export const CARD_GAP = 60;
+/** Vertical space between two cards of one trigger, stacked below each other: a card's server block is taller than
+ * NODE_H by its Handles chips and its Race with… / Load-balance with… row (~90px), and still keeps ~30px of air. */
+export const CARD_GAP = 120;
+/** Extra height of a block that is a card of its trigger (its Handles chips, and on a server its Race with… row). */
+export const CARD_EXTRA_H = 90;
 
 export const nodeId = {
   trigger: (flowKey: string) => `${flowKey}:trigger`,
@@ -1291,8 +1294,11 @@ export const BLOCK_W = 320;
 export const BLOCK_GAP = 24;
 
 /** The box a block is assumed to take until React Flow has measured it. */
-export function blockBox(spec: Pick<FlowNodeSpec, "type" | "position">, flow?: Flow): Box {
-  const h = spec.type === "group" && flow?.group && !flow.group.collapsed ? NODE_H + flow.group.members.length * GROUP_MEMBER_H : NODE_H;
+export function blockBox(spec: Pick<FlowNodeSpec, "type" | "position" | "slot">, flow?: Flow): Box {
+  const base = spec.type === "group" && flow?.group && !flow.group.collapsed ? NODE_H + flow.group.members.length * GROUP_MEMBER_H : NODE_H;
+  // the first block after the trigger carries the card's Handles (and on a server its Race with… row)
+  const card = flow && !flow.standalone && (spec.type === "server" ? spec.slot === "primary" && flow.kind === "direct" : spec.type !== "trigger");
+  const h = base + (card ? CARD_EXTRA_H : 0);
   return { x: spec.position.x, y: spec.position.y, w: BLOCK_W, h };
 }
 
