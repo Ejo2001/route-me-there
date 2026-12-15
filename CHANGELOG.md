@@ -9,8 +9,22 @@ the database, environment variables, ports or established UI features
 
 ## [Unreleased]
 
+### Added
+
+- A capability matrix per provider type, checked against each provider's current documentation: what its server
+  really serves and RMT can talk to. `GET /api/admin/backends/providers` serves it read-only, and the backend form
+  reads it from there: what a provider cannot serve is disabled with the reason next to it ("Anthropic's API has no
+  image endpoint"), and a new server starts with what its provider usually serves.
+
 ### Changed
 
+- New backends are checked against the capability matrix (the old rules let llama.cpp, vLLM and Ollama be given
+  anything). Highlights: Ollama may be given speech to text and text to speech, llama.cpp text to speech, vLLM
+  speech to text, Strata chat and images; OpenAI no longer offers completions (its last completion models shut down
+  on 2026-09-28) or video (its Videos API shut down on 2026-09-24); Anthropic offers chat and completions.
+  Existing servers are not affected: a server without stored capabilities is sent exactly what it was before, and a
+  capability stored earlier that the matrix no longer offers is kept and routed as before (its card shows a
+  "no longer offered" badge, and the form keeps it tickable). Only capabilities a save adds are checked.
 - *Add backend server* has no "Preset" picker any more: the provider you pick fills in what the presets did (its
   usual address as a placeholder, its health path and the capabilities it serves, plus a short hint for media
   servers). The lock on the health check path now reads "Provider default".

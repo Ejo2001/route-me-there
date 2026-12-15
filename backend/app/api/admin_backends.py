@@ -23,6 +23,7 @@ from app.api.schemas import (
 from app.core.security import SecretBox
 from app.services.event_bus import make_event
 from app.db.models import BackendServer, BackendStatus, User
+from app.db.provider_matrix import matrix_payload
 from app.services.avatars import clear_avatar, remove_avatar, replace_avatar
 from app.services.model_sync import sync_discovered_models
 from app.services import wol_service
@@ -69,6 +70,15 @@ async def _get_or_404(session: AsyncSession, backend_id: int, user: User | None 
 async def list_backends(session: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     rows = (await session.execute(select(BackendServer).order_by(BackendServer.id))).scalars().all()
     return [BackendOut.from_model(b) for b in rows if user.backend_allowed(b.id)]
+
+
+@router.get("/providers")
+async def provider_matrix():
+    """The capability matrix (`app/db/provider_matrix.py`), read-only: per provider type what may be ticked (`allowed`),
+    what a new server starts with (`default`), what a server without stored capabilities is sent (`implicit`), why
+    the rest is not offered (`reasons`) and where that was checked (`source`, `checked`). The UI reads it from here
+    so it never disagrees with the server's validation."""
+    return matrix_payload()
 
 
 @router.post("/test-config", response_model=BackendTestConfigResult, dependencies=[manage])
@@ -182,6 +192,10 @@ async def update_backend(
     user: User = Depends(require_user),
 ):
     backend = await _get_or_404(session, backend_id, user)
+    # What the server is sent now (stored, or its provider's implicit set): an update that keeps the provider may keep
+    # all of it, even what the capability matrix no longer offers. Only capabilities it adds are checked.
+    kept = backend.effective_capabilities
+    previous_provider = backend.provider_type
     changes = body.model_dump(exclude_unset=True)
     api_key = changes.pop("api_key", None) if "api_key" in changes else ...
     webhook_token = changes.pop("wol_webhook_token", None) if "wol_webhook_token" in changes else ...
@@ -199,7 +213,7 @@ async def update_backend(
             if not value.startswith("/"):
                 value = "/" + value
         setattr(backend, field, value)
-    problem = capabilities_problem(backend.provider_type, backend.capabilities)
+    problem = capabilities_problem(backend.provider_type, backend.capabilities, kept if backend.provider_type == previous_provider else ())
     if problem:
         await session.rollback()
         raise HTTPException(status_code=422, detail=f"{problem}: change the capabilities together with the provider")

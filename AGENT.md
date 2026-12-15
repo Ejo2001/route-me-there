@@ -217,11 +217,24 @@ audio, `tts`; `input` required, `speed` 0.25–4.0 checked before routing, `inva
 `/v1` path so the inference port and the alias serve them. `services/endpoints.py` is the single table (name, path,
 capability, body kind); `ProxyRequest.endpoint` carries the name (`audio.speech`, ...), stored in the existing
 `RequestLog.endpoint` column (NOT NULL since 0001, old rows hold chat / completions / embeddings).
-**Capabilities** (migration 0017, `BackendServer.capabilities`, `JSON(none_as_null=True)`): NULL =
-`default_capabilities(provider)` = chat / completions / embeddings (media providers: piper tts, whispercpp stt,
-voicebox stt+tts); `supports(cap)`, `effective_capabilities`; the API keeps a list ⊆ `provider_capabilities` (anthropic
-/ gemini text only; 422 otherwise, also when a provider change no longer fits), stores it canonical, and returns the
-effective list (`BackendOut.capabilities`, `validation_alias="effective_capabilities"`). `manual_models` (JSON NULL):
+**Capabilities** (migration 0017, `BackendServer.capabilities`, `JSON(none_as_null=True)`). **The capability matrix**
+`app/db/provider_matrix.py` (`PROVIDER_MATRIX`, one `ProviderSupport` per provider type, each citing its `source` and
+`checked` date; it imports nothing from `models`, which asserts every `ProviderType` has a row) is the only place that
+says what a provider serves: `allowed` (= `provider_capabilities`, what may be ticked: the software serves it AND RMT
+has a transport for it), `default` (= `new_backend_capabilities`, ticked for a new server in the form) and `implicit`
+(= `default_capabilities`, what NULL means: chat / completions / embeddings, media providers piper tts, whispercpp
+stt, voicebox stt+tts; **never change it for an existing type**, `test_provider_matrix.IMPLICIT_1_2_0`), plus a
+`reasons` text per capability it does not allow. `GET /api/admin/backends/providers` (any account, read-only,
+`matrix_payload`) serves it; the UI reads it there (`lib/providers.ts` `useProviderMatrix`, one request per page load,
+`null` until loaded = nothing refused in the browser) and keeps no copy; its tests start primed from
+`frontend/src/test/fixtures/provider-matrix.json`, which `test_the_frontend_test_fixture_is_the_matrix` compares
+(`RMT_UPDATE_FIXTURES=1` rewrites it). **Only new saves are validated:** create checks `allowed`; an update checks only
+capabilities it *adds* to what the server is sent now (`capabilities_problem(..., kept=effective_capabilities)` while
+the provider stays; a provider change is checked in full), so a stored capability the matrix no longer offers is
+kept, read and routed as before (Backends card: amber "no longer offered" badge, `lib/media.outdatedCapabilities`;
+BackendModal keeps it tickable with a "Kept from an earlier setup" note). `supports(cap)`, `effective_capabilities`;
+the API stores the list canonical and returns the effective list (`BackendOut.capabilities`,
+`validation_alias="effective_capabilities"`). `manual_models` (JSON NULL):
 hand-listed names, in `hosts_model` / `model_names`, `/v1/models`, `/api/admin/backends/models/all`, the kiosk's model
 sets and the UI pickers (`lib/api.modelNamesOf`). **Engine:** `handle` resolves `capability_of(endpoint)`; an explicit
 rule (or route override) whose servers all lack it (`_incapable_targets`; a rule without any server is left to the old

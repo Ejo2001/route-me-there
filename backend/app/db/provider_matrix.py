@@ -1,0 +1,163 @@
+"""What each provider type can be sent: the single capability matrix of RMT.
+
+Every entry was checked against the provider's current official documentation or source (named in `source`, on the
+`checked` date). Per provider:
+
+* `allowed`: what an admin may tick. The server software really serves it AND RMT has a working transport for it
+  (OpenAI passthrough, a translator or a `MediaAdapter`). Something a provider serves that RMT cannot talk to yet is
+  not allowed (it is a follow-up, never a silent failure).
+* `default`: what the backend form ticks for a NEW server of that type.
+* `implicit`: what a server with no stored capabilities (NULL) is sent. This never changes for a provider type that
+  existed before, so an upgraded server keeps exactly what it was sent (chat / completions / embeddings for every
+  LLM provider, what the media servers serve for Piper, Voicebox and whisper.cpp).
+* `reasons`: why a capability is not allowed, shown next to its disabled checkbox.
+
+Only NEW saves are checked against `allowed`: a capability stored before stays (it is still routed as before) and
+the UI marks it. The API serves this table read-only (`GET /api/admin/backends/providers`), so the UI never keeps
+a copy of its own.
+
+Keys are `ProviderType` values (this module imports nothing from `models`, which builds its lookups from it).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+# Every capability, in the order the API and the UI list them.
+CAPABILITIES = ("chat", "completions", "embeddings", "stt", "tts", "image", "video")
+TEXT = ("chat", "completions", "embeddings")
+CAPABILITY_LABELS = {
+    "chat": "chat", "completions": "completions", "embeddings": "embeddings", "stt": "speech to text",
+    "tts": "text to speech", "image": "image", "video": "video",
+}
+
+
+@dataclass(frozen=True)
+class ProviderSupport:
+    allowed: tuple[str, ...]
+    default: tuple[str, ...]
+    implicit: tuple[str, ...]
+    source: str
+    checked: str
+    reasons: dict[str, str] = field(default_factory=dict)
+
+    def reason(self, capability: str, label: str) -> str:
+        return self.reasons.get(capability) or f"{label} servers do not serve {CAPABILITY_LABELS.get(capability, capability)} requests"
+
+
+def _no(name: str, *capabilities: str, what: str = "endpoint") -> dict[str, str]:
+    return {c: f"{name} has no {CAPABILITY_LABELS[c]} {what}" for c in capabilities}
+
+
+PROVIDER_MATRIX: dict[str, ProviderSupport] = {
+    # llama-server README (tools/server/README.md, master): /v1/chat/completions, /v1/completions, /v1/embeddings and,
+    # for models that can generate audio, an OpenAI-shaped /v1/audio/speech. Speech to text only over its realtime
+    # WebSocket; no image, video or classification endpoint (/v1/systemone is a decision API, not classification).
+    "llamacpp": ProviderSupport(
+        allowed=(*TEXT, "tts"), default=TEXT, implicit=TEXT,
+        source="https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md", checked="2026-12-15",
+        reasons={
+            "stt": "llama.cpp's server transcribes only over its realtime WebSocket, which RMT does not speak",
+            **_no("llama.cpp's server", "image", "video"),
+        },
+    ),
+    # vLLM online serving docs (latest, 2026-12-04): chat, completions, embeddings, /v1/audio/transcriptions and
+    # /translations (ASR models). No /v1/audio/speech or /v1/images (that is the separate vLLM-Omni project).
+    "vllm": ProviderSupport(
+        allowed=(*TEXT, "stt"), default=TEXT, implicit=TEXT,
+        source="https://docs.vllm.ai/en/latest/serving/online_serving/", checked="2026-12-15",
+        reasons={
+            "tts": "vLLM has no text to speech endpoint (vLLM-Omni is a separate project)",
+            "image": "vLLM has no image endpoint (vLLM-Omni is a separate project)",
+            **_no("vLLM", "video"),
+        },
+    ),
+    # Ollama OpenAI compatibility docs: /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/models,
+    # /v1/responses, /v1/audio/speech, /v1/audio/transcriptions and /v1/audio/translations. No images or video.
+    "ollama": ProviderSupport(
+        allowed=(*TEXT, "stt", "tts"), default=TEXT, implicit=TEXT,
+        source="https://docs.ollama.com/api/openai-compatibility", checked="2026-12-15",
+        reasons={"image": "Ollama's OpenAI-compatible API documents no image endpoint", **_no("Ollama", "video")},
+    ),
+    # Strata (github.com/Niko1221/Strata 0.2.31, docs/AI_REFERENCE.md and terminal/serve/server.py): POST
+    # /v1/chat/completions, /v1/responses, /v1/messages, GET /v1/models, /health and, when its config has an "images"
+    # section, an OpenAI-shaped POST /v1/images/generations. No /v1/completions or /v1/embeddings.
+    "strata": ProviderSupport(
+        allowed=("chat", "image"), default=("chat",), implicit=TEXT,
+        source="https://github.com/Niko1221/Strata (docs/AI_REFERENCE.md, terminal/serve/server.py)", checked="2026-12-15",
+        reasons={
+            "completions": "Strata serves /v1/chat/completions but no /v1/completions",
+            "embeddings": "Strata has no embeddings endpoint",
+            **_no("Strata", "stt", "tts", "video"),
+        },
+    ),
+    # Custom OpenAI-compatible servers: the admin knows what theirs serves, so everything may be ticked.
+    "openai_compat": ProviderSupport(allowed=CAPABILITIES, default=TEXT, implicit=TEXT, source="(the admin's own server)", checked="2026-12-15"),
+    # OpenAI deprecations page: the Videos API (Sora) shut down 2026-09-24; the last /v1/completions models
+    # (gpt-3.5-turbo-instruct, babbage-002, davinci-002) shut down 2026-09-28. Chat, embeddings, audio and images remain.
+    "openai": ProviderSupport(
+        allowed=("chat", "embeddings", "stt", "tts", "image"), default=("chat", "embeddings", "stt", "tts", "image"), implicit=TEXT,
+        source="https://developers.openai.com/api/docs/deprecations", checked="2026-12-15",
+        reasons={
+            "completions": "OpenAI shut down the last /v1/completions models on 2026-09-28",
+            "video": "OpenAI shut down its Videos API (Sora) on 2026-09-24",
+        },
+    ),
+    # Anthropic: the Messages API only. RMT's translator answers /v1/completions through it; there is no embeddings,
+    # audio, image or video API.
+    "anthropic": ProviderSupport(
+        allowed=("chat", "completions"), default=("chat", "completions"), implicit=TEXT,
+        source="https://docs.anthropic.com/en/api/messages (RMT translator: app/services/translators.py)", checked="2026-12-15",
+        reasons=_no("Anthropic's API", "embeddings", "stt", "tts", "image", "video"),
+    ),
+    # Gemini API: chat, completions and embeddings through RMT's translator (generateContent, batchEmbedContents).
+    "gemini": ProviderSupport(
+        allowed=TEXT, default=TEXT, implicit=TEXT,
+        source="https://aistudio.google.com/docs/openai, /docs/speech-generation, /docs/image-generation, /docs/audio", checked="2026-12-15",
+        reasons={
+            "stt": "Gemini has no speech to text endpoint (transcription is a chat prompt there)",
+            "tts": "RMT does not map Gemini's speech generation yet",
+            "image": "RMT does not map Gemini's image generation yet",
+            "video": "Gemini's video generation is not served on an endpoint RMT speaks",
+        },
+    ),
+    # piper1-gpl HTTP server: POST /synthesize (WAV), GET /voices.
+    "piper": ProviderSupport(
+        allowed=("tts",), default=("tts",), implicit=("tts",),
+        source="https://github.com/OHF-Voice/piper1-gpl (HTTP server; checked for 1.2.0)", checked="2026-12-10",
+        reasons={c: "Piper only speaks text (text to speech)" for c in CAPABILITIES if c != "tts"},
+    ),
+    # jamiepine/voicebox: OpenAI /v1/audio/speech and /v1/audio/transcriptions, native /generate/stream and /transcribe.
+    "voicebox": ProviderSupport(
+        allowed=("stt", "tts"), default=("stt", "tts"), implicit=("stt", "tts"),
+        source="https://github.com/jamiepine/voicebox (server routes; checked for 1.2.0)", checked="2026-12-10",
+        reasons={c: "Voicebox serves speech only (speech to text, text to speech)" for c in CAPABILITIES if c not in ("stt", "tts")},
+    ),
+    # whisper.cpp server: POST /inference (transcribe or translate), GET /health.
+    "whispercpp": ProviderSupport(
+        allowed=("stt",), default=("stt",), implicit=("stt",),
+        source="https://github.com/ggml-org/whisper.cpp (examples/server; checked for 1.2.0)", checked="2026-12-10",
+        reasons={c: "whisper.cpp's server only transcribes (speech to text)" for c in CAPABILITIES if c != "stt"},
+    ),
+}
+
+for _name, _support in PROVIDER_MATRIX.items():
+    assert set(_support.allowed) <= set(CAPABILITIES), _name
+    assert set(_support.default) <= set(_support.allowed), _name
+    assert not set(_support.reasons) & set(_support.allowed), _name
+
+
+def matrix_payload(labels: dict[str, str] | None = None) -> dict:
+    """The matrix as the API serves it (and the frontend's test fixture holds it)."""
+    labels = labels or {}
+    providers = {}
+    for name, support in PROVIDER_MATRIX.items():
+        label = labels.get(name, name)
+        providers[name] = {
+            "allowed": list(support.allowed),
+            "default": list(support.default),
+            "implicit": list(support.implicit),
+            "reasons": {c: support.reason(c, label) for c in CAPABILITIES if c not in support.allowed},
+            "source": support.source,
+            "checked": support.checked,
+        }
+    return {"capabilities": list(CAPABILITIES), "providers": providers}

@@ -1,4 +1,5 @@
 /* Typed client for the RMT backend. All admin calls rely on the HttpOnly session cookie. */
+import type { ProviderMatrix } from "@/lib/providers";
 
 export type ProviderType =
   | "llamacpp"
@@ -824,6 +825,8 @@ export const api = {
     wake: (id: number) => request<WakeResult>(`/api/admin/backends/${id}/wake`, { method: "POST" }),
     discover: (id: number) => request<{ backend_id: number; models: DiscoveredModel[]; new_models: string[] }>(`/api/admin/backends/${id}/discover`, { method: "POST" }),
     allModels: () => request<string[]>("/api/admin/backends/models/all"),
+    /** The capability matrix (read-only; see lib/providers.ts). */
+    providers: () => request<ProviderMatrix>("/api/admin/backends/providers"),
     uploadAvatar: (id: number, file: Blob) => uploadAvatar<Backend>(`/api/admin/backends/${id}/avatar`, file),
     removeAvatar: (id: number) => request<Backend>(`/api/admin/backends/${id}/avatar`, { method: "DELETE" }),
   },

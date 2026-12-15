@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendModal, EMPTY, validateBackend } from "@/components/BackendModal";
 import { PROVIDER_META } from "@/components/ProviderIcon";
@@ -11,12 +11,19 @@ import {
   capabilitiesOf,
   capabilityBadges,
   capabilityProblems,
+  capabilityReason,
   defaultCapabilities,
   endpointIcon,
   endpointLabel,
+  implicitCapabilities,
+  outdatedCapabilities,
   parseModelList,
   providerCapabilities,
 } from "@/lib/media";
+import { primeProviderMatrix, type ProviderMatrix } from "@/lib/providers";
+import fixture from "@/test/fixtures/provider-matrix.json";
+
+const M = fixture as ProviderMatrix;
 
 const llm: Backend = {
   id: 7, name: "ollama-box", provider_type: "ollama", base_url: "http://10.0.0.5:11434", health_check_path: "/api/tags", status: "ONLINE", last_latency_ms: null,
@@ -32,23 +39,37 @@ function saving(): ReturnType<typeof vi.fn> {
 }
 
 describe("capabilities", () => {
-  it("default to the text endpoints for LLM servers and to what a media server serves", () => {
-    expect(defaultCapabilities("vllm")).toEqual(["chat", "completions", "embeddings"]);
-    expect(defaultCapabilities("piper")).toEqual(["tts"]);
-    expect(defaultCapabilities("voicebox")).toEqual(["stt", "tts"]);
-    expect(providerCapabilities("anthropic")).toEqual(["chat", "completions", "embeddings"]);
-    expect(providerCapabilities("openai_compat")).toContain("video");
-    expect(capabilitiesOf(llm)).toEqual(["chat", "completions", "embeddings"]); // an upgraded server has none stored
+  it("come from the server's capability matrix: new servers, NULL and what may be ticked", () => {
+    expect(defaultCapabilities("vllm", M)).toEqual(["chat", "completions", "embeddings"]);
+    expect(defaultCapabilities("piper", M)).toEqual(["tts"]);
+    expect(defaultCapabilities("voicebox", M)).toEqual(["stt", "tts"]);
+    expect(defaultCapabilities("anthropic", M)).toEqual(["chat", "completions"]);
+    expect(implicitCapabilities("anthropic", M)).toEqual(["chat", "completions", "embeddings"]); // NULL never changes meaning
+    expect(providerCapabilities("anthropic", M)).toEqual(["chat", "completions"]);
+    expect(providerCapabilities("openai_compat", M)).toContain("video");
+    expect(capabilityReason("anthropic", "image", M)).toBe("Anthropic's API has no image endpoint");
+    expect(capabilitiesOf(llm, M)).toEqual(["chat", "completions", "embeddings"]); // an upgraded server has none stored
     expect(capabilitiesOf({ ...llm, capabilities: ["tts", "chat"] })).toEqual(["chat", "tts"]);
+    // before the matrix has loaded nothing is refused in the browser: the server still decides
+    expect(providerCapabilities("anthropic", null)).toContain("image");
   });
 
-  it("are saved as null while they equal the provider's default", () => {
-    expect(capabilitiesForSave("ollama", ["embeddings", "chat", "completions"])).toBeNull();
-    expect(capabilitiesForSave("ollama", ["chat", "stt"])).toEqual(["chat", "stt"]);
-    expect(capabilitiesForSave("piper", ["tts"])).toBeNull();
-    expect(capabilityProblems("ollama", [])).toEqual(["Pick at least one capability (disable the server to stop sending it requests)."]);
-    expect(capabilityProblems("gemini", ["chat", "image"], "Google Gemini")).toEqual(["Google Gemini servers cannot serve Images."]);
+  it("are saved as null while they equal what NULL means for the provider", () => {
+    expect(capabilitiesForSave("ollama", ["embeddings", "chat", "completions"], M)).toBeNull();
+    expect(capabilitiesForSave("ollama", ["chat", "stt"], M)).toEqual(["chat", "stt"]);
+    expect(capabilitiesForSave("piper", ["tts"], M)).toBeNull();
+    expect(capabilitiesForSave("anthropic", ["chat", "completions"], M)).toEqual(["chat", "completions"]); // a new Claude server
+    expect(capabilityProblems("ollama", [], M)).toEqual(["Pick at least one capability (disable the server to stop sending it requests)."]);
+    expect(capabilityProblems("gemini", ["chat", "video"], M, "Google Gemini")).toEqual(["Google Gemini servers cannot serve Video (experimental)."]);
+    expect(capabilityProblems("llamacpp", ["chat", "stt"], M, "llama.cpp", ["chat", "stt"])).toEqual([]); // kept from before
     expect(validateBackend({ ...EMPTY, name: "x", base_url: "http://x", capabilities: [] })).toHaveLength(1);
+  });
+
+  it("mark only what a server was given beyond the matrix, never a server nobody customised", () => {
+    expect(outdatedCapabilities({ provider_type: "llamacpp", capabilities: ["chat", "stt"] }, M)).toEqual(["stt"]);
+    expect(outdatedCapabilities({ provider_type: "anthropic", capabilities: ["chat", "completions", "embeddings"] }, M)).toEqual([]);
+    expect(outdatedCapabilities({ provider_type: "anthropic", capabilities: ["chat", "embeddings"] }, M)).toEqual(["embeddings"]);
+    expect(outdatedCapabilities({ provider_type: "llamacpp", capabilities: ["chat", "stt"] }, null)).toEqual([]);
   });
 
   it("show as badges only when a server is more than an LLM server", () => {
@@ -111,6 +132,38 @@ describe("the backend modal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ capabilities: ["chat", "completions", "stt"], manual_models: ["whisper-1", "large-v3"] });
+  });
+
+  it("disables what the provider cannot serve and says why", () => {
+    render(<BackendModal open onOpenChange={() => {}} backend={{ ...llm, provider_type: "anthropic", capabilities: ["chat", "completions"] }} onSaved={() => {}} />);
+    expect(screen.getByLabelText("Images")).toBeDisabled();
+    expect(screen.getByLabelText("Images")).toHaveAccessibleDescription("Anthropic's API has no image endpoint");
+    expect(screen.getByTestId("capability-option-image")).toHaveAttribute("title", "Anthropic's API has no image endpoint");
+    expect(screen.getByLabelText("Chat")).not.toBeDisabled();
+    expect(screen.getByLabelText("Chat")).toHaveAccessibleDescription("/v1/chat/completions");
+  });
+
+  it("keeps a capability stored before the matrix stopped offering it, with a warning, and saves it back", async () => {
+    const fetchMock = saving();
+    const onSaved = vi.fn();
+    render(<BackendModal open onOpenChange={() => {}} backend={{ ...llm, provider_type: "llamacpp", capabilities: ["chat", "stt"] }} onSaved={onSaved} />);
+    expect(screen.getByLabelText("Speech to text")).toBeChecked();
+    expect(screen.getByLabelText("Speech to text")).not.toBeDisabled();
+    expect(screen.getByTestId("capability-outdated-stt")).toHaveTextContent("Kept from an earlier setup: llama.cpp's server transcribes only over its realtime WebSocket");
+    expect(screen.getByLabelText("Images")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ capabilities: ["chat", "stt"] });
+  });
+
+  it("starts a new server with what its provider serves once the matrix arrives", () => {
+    primeProviderMatrix(null);
+    const { rerender } = render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
+    expect(screen.getByLabelText("Chat")).toBeChecked();
+    act(() => primeProviderMatrix(M));
+    rerender(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
+    expect(screen.getByLabelText("Chat")).toBeChecked();
+    expect(screen.getByLabelText("Speech to text")).toBeDisabled(); // llama.cpp: no speech to text endpoint
   });
 
   it("offers only what a media server can serve and refuses saving without a capability", async () => {

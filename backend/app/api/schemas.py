@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from collections.abc import Iterable
 from typing import Any, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from app.db.models import CAPABILITIES, DEFAULT_WORKSPACE, BackendStatus, OfflinePolicy, ProviderType, RoutingMode, UserRole, provider_capabilities
+from app.db.provider_matrix import PROVIDER_MATRIX
 from app.services import avatars, target_settings
 from app.services.target_settings import MASK
 
@@ -368,13 +370,17 @@ def clean_capabilities(value: Any) -> list[str] | None:
     return [c for c in CAPABILITIES if c in set(value)]
 
 
-def capabilities_problem(provider: ProviderType, capabilities: list[str] | None) -> str | None:
-    """Why a `provider` server cannot be given `capabilities`, None when it can."""
+def capabilities_problem(provider: ProviderType, capabilities: list[str] | None, kept: Iterable[str] = ()) -> str | None:
+    """Why a `provider` server cannot be given `capabilities`, None when it can. Only new saves are checked against the
+    capability matrix: `kept` (what the server was already sent, for an update that keeps its provider) always stays,
+    even when the matrix no longer offers it, so an existing server never stops working."""
     if capabilities is None:
         return None
-    unsupported = [c for c in capabilities if c not in provider_capabilities(provider)]
+    unsupported = [c for c in capabilities if c not in provider_capabilities(provider) and c not in set(kept)]
     if unsupported:
-        return f"{provider.value} servers cannot serve {', '.join(unsupported)}"
+        support = PROVIDER_MATRIX[provider.value]
+        why = "; ".join(support.reason(c, provider.value) for c in unsupported)
+        return f"{provider.value} servers cannot serve {', '.join(unsupported)} ({why})"
     return None
 
 

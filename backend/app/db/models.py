@@ -18,6 +18,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from app.db.provider_matrix import CAPABILITIES, PROVIDER_MATRIX, TEXT as DEFAULT_CAPABILITIES
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -69,32 +71,28 @@ class OfflinePolicy(str, enum.Enum):
 
 
 # What a backend server may be sent. A server stores the ones it serves in `BackendServer.capabilities`; NULL means
-# what its provider serves by default (`PROVIDER_DEFAULT_CAPABILITIES`), which for every provider RMT had before the
-# media endpoints is exactly the three text endpoints, so an upgraded server is sent what it always was.
-CAPABILITIES = ("chat", "completions", "embeddings", "stt", "tts", "image", "video")
-DEFAULT_CAPABILITIES = ("chat", "completions", "embeddings")
-# What each provider's transport can serve at all: the Anthropic / Gemini translators speak text only.
-PROVIDER_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {
-    ProviderType.ANTHROPIC: DEFAULT_CAPABILITIES,
-    ProviderType.GEMINI: DEFAULT_CAPABILITIES,
-    ProviderType.PIPER: ("tts",),
-    ProviderType.VOICEBOX: ("stt", "tts"),
-    ProviderType.WHISPERCPP: ("stt",),
-}
-# A media server is sent what it serves; every other provider defaults to the text endpoints.
-PROVIDER_DEFAULT_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {
-    ProviderType.PIPER: ("tts",),
-    ProviderType.VOICEBOX: ("stt", "tts"),
-    ProviderType.WHISPERCPP: ("stt",),
-}
+# what its provider implicitly serves (`provider_matrix`: chat / completions / embeddings for every LLM provider RMT had
+# before the media endpoints, so an upgraded server is sent what it always was). Which ones a provider may be given at
+# all, and which a new server starts with, is the capability matrix in `app/db/provider_matrix.py`.
+assert {p.value for p in ProviderType} == set(PROVIDER_MATRIX), "every provider type needs a row in the capability matrix"
+# What each provider may be given (new saves are checked against it) and what NULL means for it.
+PROVIDER_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {p: PROVIDER_MATRIX[p.value].allowed for p in ProviderType}
+PROVIDER_DEFAULT_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {p: PROVIDER_MATRIX[p.value].implicit for p in ProviderType}
 
 
 def provider_capabilities(provider: ProviderType) -> tuple[str, ...]:
-    return PROVIDER_CAPABILITIES.get(provider, CAPABILITIES)
+    """What a `provider` server may be given (the matrix's `allowed`)."""
+    return PROVIDER_CAPABILITIES[provider]
 
 
 def default_capabilities(provider: ProviderType) -> tuple[str, ...]:
-    return PROVIDER_DEFAULT_CAPABILITIES.get(provider, DEFAULT_CAPABILITIES)
+    """What a `provider` server with NULL capabilities is sent (the matrix's `implicit`; unchanged since 1.2.0)."""
+    return PROVIDER_DEFAULT_CAPABILITIES[provider]
+
+
+def new_backend_capabilities(provider: ProviderType) -> tuple[str, ...]:
+    """What the backend form ticks for a new `provider` server (the matrix's `default`)."""
+    return PROVIDER_MATRIX[provider.value].default
 
 
 def _enum(enum_cls, name: str):

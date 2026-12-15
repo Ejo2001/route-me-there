@@ -1,6 +1,13 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
-import { afterEach } from "vitest";
+import { afterEach, beforeEach } from "vitest";
+import { primeProviderMatrix, type ProviderMatrix } from "@/lib/providers";
+// The server's capability matrix, written by backend/tests/test_provider_matrix.py (which fails when it drifts).
+import providerMatrix from "@/test/fixtures/provider-matrix.json";
+
+// Components read the matrix from GET /api/admin/backends/providers once per page load; tests start with it loaded,
+// so their fetch stubs never see that request.
+beforeEach(() => primeProviderMatrix(providerMatrix as ProviderMatrix));
 
 afterEach(() => {
   cleanup();

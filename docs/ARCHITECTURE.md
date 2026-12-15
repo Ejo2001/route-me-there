@@ -443,8 +443,13 @@ Wake-on-LAN, the gateway queue, the timeout switch, client-disconnect handling a
 
 **Capabilities.** `BackendServer.capabilities` (migration 0017) lists what a server may be sent: `chat`,
 `completions`, `embeddings`, `stt`, `tts`, `image`, `video`. NULL means the provider's default: chat, completions and
-embeddings, except for the media providers (`piper`: tts, `whispercpp`: stt, `voicebox`: stt and tts). The API refuses
-capabilities a provider's transport cannot serve (Anthropic and Gemini speak text only). `BackendServer.manual_models`
+embeddings, except for the media providers (`piper`: tts, `whispercpp`: stt, `voicebox`: stt and tts); that meaning
+never changes for an existing provider type. What a provider may be given at all is the **capability matrix**
+(`app/db/provider_matrix.py`, served read-only at `GET /api/admin/backends/providers`): per provider type the
+capabilities its software really serves and RMT can transport (`allowed`), what a new server starts with (`default`),
+what NULL means (`implicit`) and why the rest is not offered. Only new saves are checked against it: a new server, a
+capability an update adds, or a provider change. A capability stored earlier that the matrix no longer offers stays
+and is routed as before; the UI marks it. `BackendServer.manual_models`
 lists model or voice names by hand, for servers without a model list (whisper.cpp) or names a list misses. They are
 routed and listed on `/v1/models` like discovered ones.
 

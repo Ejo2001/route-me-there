@@ -17,7 +17,8 @@ import { useToast } from "@/components/ui/toast";
 import { useAuth } from "@/auth";
 import { LockedBadge } from "@/components/LockedOverlay";
 import { api, ApiError, canManageBackends, canManageRoutes, type Backend, type DiscoveredModel, type Route } from "@/lib/api";
-import { CAPABILITY_META, capabilityBadges } from "@/lib/media";
+import { CAPABILITY_META, capabilityBadges, capabilityReason, outdatedCapabilities } from "@/lib/media";
+import { useProviderMatrix } from "@/lib/providers";
 import { cn, formatMs, timeAgo } from "@/lib/utils";
 import { useRealtime } from "@/realtime";
 
@@ -38,6 +39,7 @@ export function remapsFor(routes: Route[], backendId: number): Array<{ requested
 
 export default function Backends() {
   const { toast } = useToast();
+  const matrix = useProviderMatrix();
   const { user } = useAuth();
   const canManage = canManageBackends(user);
   const canRoute = canManageRoutes(user);
@@ -215,6 +217,11 @@ export default function Backends() {
                       {capabilityBadges(b).map((c) => (
                         <Badge key={c} variant="info" data-testid={`capability-${b.id}-${c}`} title={CAPABILITY_META[c].endpoints}>
                           <span aria-hidden>{CAPABILITY_META[c].icon}</span> {CAPABILITY_META[c].short}
+                        </Badge>
+                      ))}
+                      {outdatedCapabilities(b, matrix).map((c) => (
+                        <Badge key={`outdated-${c}`} variant="warning" data-testid={`capability-outdated-${b.id}-${c}`} title={`${capabilityReason(b.provider_type, c, matrix)}. Still sent here (kept from an earlier setup); untick it under Edit to stop.`}>
+                          <span aria-hidden>⚠</span> {CAPABILITY_META[c].short} no longer offered
                         </Badge>
                       ))}
                     </div>

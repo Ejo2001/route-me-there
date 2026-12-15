@@ -16,6 +16,8 @@ describe("<BackendsPage />", () => {
       backend,
       { ...backend, id: 6, name: "stale-mac", mac_address: "AA:BB:CC:DD:EE:FF" }, // WoL off, a MAC left over from before
       { ...backend, id: 7, name: "sleeper", status: "OFFLINE", wol_enabled: true, mac_address: "AA:BB:CC:DD:EE:01" },
+      // stored by an older RMT: the capability matrix no longer offers llama.cpp speech to text, so the card warns
+      { ...backend, id: 8, name: "old-stt", capabilities: ["chat", "stt"] },
     ];
     vi.stubGlobal(
       "fetch",
@@ -46,5 +48,9 @@ describe("<BackendsPage />", () => {
       expect(card.getByRole("button", { name: /Test/ })).toBeInTheDocument();
       expect(card.getByRole("button", { name: /Discover/ })).toBeInTheDocument();
     }
+    const outdated = within(screen.getByTestId("backend-card-8")).getByTestId("capability-outdated-8-stt");
+    expect(outdated).toHaveTextContent("STT no longer offered");
+    expect(outdated).toHaveAttribute("title", expect.stringContaining("llama.cpp's server transcribes only over its realtime WebSocket"));
+    expect(screen.queryByTestId("capability-outdated-5-chat")).toBeNull();
   });
 });

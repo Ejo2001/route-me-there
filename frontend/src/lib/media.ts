@@ -1,6 +1,8 @@
-/* Media endpoints in the UI: server capabilities and the endpoint icons of the topology and the request log. Mirrors
- * the backend's app/services/endpoints.py and app/db/models.py. */
+/* Server capabilities and the endpoint icons of the topology and the request log. The endpoint table mirrors the
+ * backend's app/services/endpoints.py; which provider may serve what comes from the server's capability matrix
+ * (lib/providers.ts), never from a copy here. */
 import type { Backend, Capability, ProviderType } from "@/lib/api";
+import { providerSupport, type ProviderMatrix } from "@/lib/providers";
 
 export const CAPABILITIES: Capability[] = ["chat", "completions", "embeddings", "stt", "tts", "image", "video"];
 /** What every server is sent unless told otherwise: an upgraded install keeps exactly these. */
@@ -16,22 +18,24 @@ export const CAPABILITY_META: Record<Capability, { label: string; short: string;
   video: { label: "Video (experimental)", short: "Video", icon: "🎬", endpoints: "/v1/videos" },
 };
 
-/** What a provider's transport can serve at all (the Anthropic / Gemini translators speak text only). */
-const PROVIDER_CAPABILITIES: Partial<Record<ProviderType, Capability[]>> = {
-  anthropic: TEXT_CAPABILITIES,
-  gemini: TEXT_CAPABILITIES,
-  piper: ["tts"],
-  voicebox: ["stt", "tts"],
-  whispercpp: ["stt"],
-};
-const PROVIDER_DEFAULTS: Partial<Record<ProviderType, Capability[]>> = { piper: ["tts"], voicebox: ["stt", "tts"], whispercpp: ["stt"] };
-
-export function providerCapabilities(provider: ProviderType): Capability[] {
-  return PROVIDER_CAPABILITIES[provider] ?? CAPABILITIES;
+/** What a `provider` server may be given. Until the matrix has loaded everything is offered (the server decides). */
+export function providerCapabilities(provider: ProviderType, matrix: ProviderMatrix | null): Capability[] {
+  return providerSupport(matrix, provider)?.allowed ?? CAPABILITIES;
 }
 
-export function defaultCapabilities(provider: ProviderType): Capability[] {
-  return PROVIDER_DEFAULTS[provider] ?? TEXT_CAPABILITIES;
+/** What the form ticks for a new `provider` server. */
+export function defaultCapabilities(provider: ProviderType, matrix: ProviderMatrix | null): Capability[] {
+  return providerSupport(matrix, provider)?.default ?? TEXT_CAPABILITIES;
+}
+
+/** What a `provider` server without stored capabilities (NULL) is sent. */
+export function implicitCapabilities(provider: ProviderType, matrix: ProviderMatrix | null): Capability[] {
+  return providerSupport(matrix, provider)?.implicit ?? TEXT_CAPABILITIES;
+}
+
+/** Why `provider` servers are not offered `capability` ("" while it is offered or the matrix is not loaded). */
+export function capabilityReason(provider: ProviderType, capability: Capability, matrix: ProviderMatrix | null): string {
+  return providerSupport(matrix, provider)?.reasons[capability] ?? "";
 }
 
 /** Known names, each once, in CAPABILITIES order. */
@@ -46,20 +50,42 @@ export function sameCapabilities(a: readonly string[], b: readonly string[]): bo
   return x.length === y.length && x.every((c, i) => c === y[i]);
 }
 
-/** What a server is sent: its stored capabilities, or its provider's default. */
-export function capabilitiesOf(backend: Pick<Backend, "provider_type" | "capabilities">): Capability[] {
-  return backend.capabilities?.length ? canonicalCapabilities(backend.capabilities) : defaultCapabilities(backend.provider_type);
+/** What a server is sent: its stored capabilities, or what its provider sends a server without any. */
+export function capabilitiesOf(backend: Pick<Backend, "provider_type" | "capabilities">, matrix: ProviderMatrix | null = null): Capability[] {
+  return backend.capabilities?.length ? canonicalCapabilities(backend.capabilities) : implicitCapabilities(backend.provider_type, matrix);
 }
 
-/** The value saved: null while the ticks equal the provider's default, so a server nobody customised stays NULL. */
-export function capabilitiesForSave(provider: ProviderType, ticked: readonly Capability[]): Capability[] | null {
-  return sameCapabilities(ticked, defaultCapabilities(provider)) ? null : canonicalCapabilities(ticked);
+/** The value saved: null while the ticks equal what NULL means for the provider, so a server nobody customised stays
+ * NULL (and an upgraded one keeps exactly what it was sent). */
+export function capabilitiesForSave(provider: ProviderType, ticked: readonly Capability[], matrix: ProviderMatrix | null): Capability[] | null {
+  return sameCapabilities(ticked, implicitCapabilities(provider, matrix)) ? null : canonicalCapabilities(ticked);
 }
 
-export function capabilityProblems(provider: ProviderType, ticked: readonly Capability[], providerLabel: string = provider): string[] {
+/**
+ * Why the ticks cannot be saved. Only what is added is checked against the matrix: `kept` (what the server is sent
+ * now, when its provider stays) may stay even when the matrix no longer offers it, exactly as the server decides.
+ */
+export function capabilityProblems(
+  provider: ProviderType,
+  ticked: readonly Capability[],
+  matrix: ProviderMatrix | null,
+  providerLabel: string = provider,
+  kept: readonly Capability[] = [],
+): string[] {
   if (!ticked.length) return ["Pick at least one capability (disable the server to stop sending it requests)."];
-  const unsupported = ticked.filter((c) => !providerCapabilities(provider).includes(c));
+  const allowed = providerCapabilities(provider, matrix);
+  const unsupported = ticked.filter((c) => !allowed.includes(c) && !kept.includes(c));
   return unsupported.length ? [`${providerLabel} servers cannot serve ${unsupported.map((c) => CAPABILITY_META[c].label).join(", ")}.`] : [];
+}
+
+/** Capabilities a server is sent that the matrix no longer offers its provider: they keep working, the UI marks them.
+ * A server that only has what NULL always meant for its provider is not marked (nothing was customised). */
+export function outdatedCapabilities(backend: Pick<Backend, "provider_type" | "capabilities">, matrix: ProviderMatrix | null): Capability[] {
+  const support = providerSupport(matrix, backend.provider_type);
+  if (!support) return [];
+  const caps = capabilitiesOf(backend, matrix);
+  if (sameCapabilities(caps, support.implicit)) return [];
+  return caps.filter((c) => !support.allowed.includes(c));
 }
 
 /** Capability chips a backend card shows: none for a plain LLM server (chat, completions, embeddings). */

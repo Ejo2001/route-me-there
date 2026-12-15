@@ -1,0 +1,276 @@
+{
+  "capabilities": [
+    "chat",
+    "completions",
+    "embeddings",
+    "stt",
+    "tts",
+    "image",
+    "video"
+  ],
+  "providers": {
+    "llamacpp": {
+      "allowed": [
+        "chat",
+        "completions",
+        "embeddings",
+        "tts"
+      ],
+      "default": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "implicit": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "reasons": {
+        "stt": "llama.cpp's server transcribes only over its realtime WebSocket, which RMT does not speak",
+        "image": "llama.cpp's server has no image endpoint",
+        "video": "llama.cpp's server has no video endpoint"
+      },
+      "source": "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md",
+      "checked": "2026-12-15"
+    },
+    "vllm": {
+      "allowed": [
+        "chat",
+        "completions",
+        "embeddings",
+        "stt"
+      ],
+      "default": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "implicit": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "reasons": {
+        "tts": "vLLM has no text to speech endpoint (vLLM-Omni is a separate project)",
+        "image": "vLLM has no image endpoint (vLLM-Omni is a separate project)",
+        "video": "vLLM has no video endpoint"
+      },
+      "source": "https://docs.vllm.ai/en/latest/serving/online_serving/",
+      "checked": "2026-12-15"
+    },
+    "ollama": {
+      "allowed": [
+        "chat",
+        "completions",
+        "embeddings",
+        "stt",
+        "tts"
+      ],
+      "default": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "implicit": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "reasons": {
+        "image": "Ollama's OpenAI-compatible API documents no image endpoint",
+        "video": "Ollama has no video endpoint"
+      },
+      "source": "https://docs.ollama.com/api/openai-compatibility",
+      "checked": "2026-12-15"
+    },
+    "strata": {
+      "allowed": [
+        "chat",
+        "image"
+      ],
+      "default": [
+        "chat"
+      ],
+      "implicit": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "reasons": {
+        "completions": "Strata serves /v1/chat/completions but no /v1/completions",
+        "embeddings": "Strata has no embeddings endpoint",
+        "stt": "Strata has no speech to text endpoint",
+        "tts": "Strata has no text to speech endpoint",
+        "video": "Strata has no video endpoint"
+      },
+      "source": "https://github.com/Niko1221/Strata (docs/AI_REFERENCE.md, terminal/serve/server.py)",
+      "checked": "2026-12-15"
+    },
+    "openai_compat": {
+      "allowed": [
+        "chat",
+        "completions",
+        "embeddings",
+        "stt",
+        "tts",
+        "image",
+        "video"
+      ],
+      "default": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "implicit": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "reasons": {},
+      "source": "(the admin's own server)",
+      "checked": "2026-12-15"
+    },
+    "openai": {
+      "allowed": [
+        "chat",
+        "embeddings",
+        "stt",
+        "tts",
+        "image"
+      ],
+      "default": [
+        "chat",
+        "embeddings",
+        "stt",
+        "tts",
+        "image"
+      ],
+      "implicit": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "reasons": {
+        "completions": "OpenAI shut down the last /v1/completions models on 2026-09-28",
+        "video": "OpenAI shut down its Videos API (Sora) on 2026-09-24"
+      },
+      "source": "https://developers.openai.com/api/docs/deprecations",
+      "checked": "2026-12-15"
+    },
+    "anthropic": {
+      "allowed": [
+        "chat",
+        "completions"
+      ],
+      "default": [
+        "chat",
+        "completions"
+      ],
+      "implicit": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "reasons": {
+        "embeddings": "Anthropic's API has no embeddings endpoint",
+        "stt": "Anthropic's API has no speech to text endpoint",
+        "tts": "Anthropic's API has no text to speech endpoint",
+        "image": "Anthropic's API has no image endpoint",
+        "video": "Anthropic's API has no video endpoint"
+      },
+      "source": "https://docs.anthropic.com/en/api/messages (RMT translator: app/services/translators.py)",
+      "checked": "2026-12-15"
+    },
+    "gemini": {
+      "allowed": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "default": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "implicit": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "reasons": {
+        "stt": "Gemini has no speech to text endpoint (transcription is a chat prompt there)",
+        "tts": "RMT does not map Gemini's speech generation yet",
+        "image": "RMT does not map Gemini's image generation yet",
+        "video": "Gemini's video generation is not served on an endpoint RMT speaks"
+      },
+      "source": "https://aistudio.google.com/docs/openai, /docs/speech-generation, /docs/image-generation, /docs/audio",
+      "checked": "2026-12-15"
+    },
+    "piper": {
+      "allowed": [
+        "tts"
+      ],
+      "default": [
+        "tts"
+      ],
+      "implicit": [
+        "tts"
+      ],
+      "reasons": {
+        "chat": "Piper only speaks text (text to speech)",
+        "completions": "Piper only speaks text (text to speech)",
+        "embeddings": "Piper only speaks text (text to speech)",
+        "stt": "Piper only speaks text (text to speech)",
+        "image": "Piper only speaks text (text to speech)",
+        "video": "Piper only speaks text (text to speech)"
+      },
+      "source": "https://github.com/OHF-Voice/piper1-gpl (HTTP server; checked for 1.2.0)",
+      "checked": "2026-12-10"
+    },
+    "voicebox": {
+      "allowed": [
+        "stt",
+        "tts"
+      ],
+      "default": [
+        "stt",
+        "tts"
+      ],
+      "implicit": [
+        "stt",
+        "tts"
+      ],
+      "reasons": {
+        "chat": "Voicebox serves speech only (speech to text, text to speech)",
+        "completions": "Voicebox serves speech only (speech to text, text to speech)",
+        "embeddings": "Voicebox serves speech only (speech to text, text to speech)",
+        "image": "Voicebox serves speech only (speech to text, text to speech)",
+        "video": "Voicebox serves speech only (speech to text, text to speech)"
+      },
+      "source": "https://github.com/jamiepine/voicebox (server routes; checked for 1.2.0)",
+      "checked": "2026-12-10"
+    },
+    "whispercpp": {
+      "allowed": [
+        "stt"
+      ],
+      "default": [
+        "stt"
+      ],
+      "implicit": [
+        "stt"
+      ],
+      "reasons": {
+        "chat": "whisper.cpp's server only transcribes (speech to text)",
+        "completions": "whisper.cpp's server only transcribes (speech to text)",
+        "embeddings": "whisper.cpp's server only transcribes (speech to text)",
+        "tts": "whisper.cpp's server only transcribes (speech to text)",
+        "image": "whisper.cpp's server only transcribes (speech to text)",
+        "video": "whisper.cpp's server only transcribes (speech to text)"
+      },
+      "source": "https://github.com/ggml-org/whisper.cpp (examples/server; checked for 1.2.0)",
+      "checked": "2026-12-10"
+    }
+  }
+}

@@ -9,7 +9,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api, ApiError, type Backend, type BackendInput, type BackendTestConfigResult, type Capability, type ProviderType } from "@/lib/api";
-import { CAPABILITIES, CAPABILITY_META, capabilitiesForSave, capabilitiesOf, capabilityProblems, defaultCapabilities, parseModelList, providerCapabilities } from "@/lib/media";
+import { CAPABILITIES, CAPABILITY_META, capabilitiesForSave, capabilitiesOf, capabilityProblems, capabilityReason, defaultCapabilities, parseModelList, providerCapabilities, TEXT_CAPABILITIES } from "@/lib/media";
+import { useProviderMatrix, type ProviderMatrix } from "@/lib/providers";
 import { cn } from "@/lib/utils";
 
 const PROVIDERS: ProviderType[] = ["llamacpp", "vllm", "ollama", "strata", "openai_compat", "openai", "anthropic", "gemini", "piper", "voicebox", "whispercpp"];
@@ -30,7 +31,7 @@ interface FormState {
   wol_check_interval_seconds: string;
   /** Concurrency limit ("" or "0" = unlimited). */
   max_concurrent: string;
-  /** What RMT may send the server; saved as null while it equals the provider's default. */
+  /** What RMT may send the server; saved as null while it equals what NULL means for the provider. */
   capabilities: Capability[];
   /** Hand-listed model / voice names, comma separated. */
   manual_models: string;
@@ -52,11 +53,11 @@ export const EMPTY: FormState = {
   wol_timeout_seconds: "60",
   wol_check_interval_seconds: "60",
   max_concurrent: "",
-  capabilities: defaultCapabilities("llamacpp"),
+  capabilities: TEXT_CAPABILITIES, // llama.cpp's default; the capability matrix decides once it has loaded
   manual_models: "",
 };
 
-function fromBackend(b: Backend): FormState {
+function fromBackend(b: Backend, matrix: ProviderMatrix | null): FormState {
   return {
     name: b.name,
     provider_type: b.provider_type,
@@ -72,7 +73,7 @@ function fromBackend(b: Backend): FormState {
     wol_timeout_seconds: String(b.wol_timeout_seconds),
     wol_check_interval_seconds: String(b.wol_check_interval_seconds ?? 60),
     max_concurrent: b.max_concurrent_requests ? String(b.max_concurrent_requests) : "",
-    capabilities: capabilitiesOf(b),
+    capabilities: capabilitiesOf(b, matrix),
     manual_models: (b.manual_models ?? []).join(", "),
   };
 }
@@ -128,13 +129,14 @@ export function concurrencyLimit(text: string): number | null {
   return text.trim() && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-export function validateBackend(form: FormState): string[] {
+/** `kept`: what the server being edited is sent now (it may keep that even where the capability matrix no longer offers it). */
+export function validateBackend(form: FormState, matrix: ProviderMatrix | null = null, kept: readonly Capability[] = []): string[] {
   const errors: string[] = [];
   if (!form.name.trim()) errors.push("Name is required.");
   if (!/^https?:\/\//.test(form.base_url.trim())) errors.push("Base URL must start with http:// or https://.");
   const limit = form.max_concurrent.trim();
   if (limit && (!/^\d+$/.test(limit) || Number(limit) > 10000)) errors.push("Max Concurrent Requests must be a whole number from 0 to 10000 (empty or 0 = unlimited).");
-  errors.push(...capabilityProblems(form.provider_type, form.capabilities, PROVIDER_META[form.provider_type].label));
+  errors.push(...capabilityProblems(form.provider_type, form.capabilities, matrix, PROVIDER_META[form.provider_type].label, kept));
   if (parseModelList(form.manual_models).some((m) => m.length > 255)) errors.push("Manual model names may be at most 255 characters.");
   return [...errors, ...advancedWolProblems(form)];
 }
@@ -165,11 +167,13 @@ export function BackendModal({
   const [testResult, setTestResult] = useState<BackendTestConfigResult | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [capsTouched, setCapsTouched] = useState(false);
+  const matrix = useProviderMatrix();
 
   useEffect(() => {
     if (open) {
       setAvatarUrl(backend?.avatar_url ?? null);
-      const initial = backend ? fromBackend(backend) : EMPTY;
+      const initial = backend ? fromBackend(backend, matrix) : { ...EMPTY, capabilities: defaultCapabilities(EMPTY.provider_type, matrix) };
       setForm(initial);
       setAdvanced(hasCustomWol(initial));
       setTouchedUrl(Boolean(backend));
@@ -180,11 +184,21 @@ export function BackendModal({
       setClearKey(false);
       setClearToken(false);
       setShowKey(false);
+      setCapsTouched(false);
     }
+    // the matrix is read when the form opens; a late one is folded in below
   }, [open, backend]);
+
+  // The capability matrix arrived after the form opened: a new server's untouched ticks follow its provider's default.
+  useEffect(() => {
+    if (open && !backend && matrix && !capsTouched) setForm((f) => ({ ...f, capabilities: defaultCapabilities(f.provider_type, matrix) }));
+  }, [matrix]);
 
   const meta = useMemo(() => PROVIDER_META[form.provider_type], [form.provider_type]);
   const dropped = droppedSecrets(backend, form, clearKey, clearToken);
+  // What the edited server is sent now: it may keep that while its provider stays, even what the matrix no longer offers.
+  const kept = useMemo(() => (backend && form.provider_type === backend.provider_type ? capabilitiesOf(backend, matrix) : []), [backend, form.provider_type, matrix]);
+  const allowed = providerCapabilities(form.provider_type, matrix);
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
 
   // The provider drives what presets used to: its address placeholder, its health path and its default capabilities.
@@ -198,12 +212,15 @@ export function BackendModal({
       // Cloud providers have one well-known API base; local servers stay empty until the admin types an address.
       base_url: touchedUrl && f.base_url.trim() ? f.base_url : provider.defaultBaseUrl,
       health_check_path: provider.healthPath,
-      capabilities: defaultCapabilities(value),
+      capabilities: backend && value === backend.provider_type ? capabilitiesOf(backend, matrix) : defaultCapabilities(value, matrix),
     }));
+    setCapsTouched(false);
   };
 
-  const toggleCapability = (capability: Capability, on: boolean) =>
+  const toggleCapability = (capability: Capability, on: boolean) => {
+    setCapsTouched(true);
     setForm((f) => ({ ...f, capabilities: CAPABILITIES.filter((c) => (c === capability ? on : f.capabilities.includes(c))) }));
+  };
 
   const testConnection = async () => {
     if (!/^https?:\/\//.test(form.base_url.trim())) {
@@ -239,7 +256,7 @@ export function BackendModal({
   };
 
   const submit = async () => {
-    const problems = validateBackend(form);
+    const problems = validateBackend(form, matrix, kept);
     setErrors(problems);
     if (advancedWolProblems(form).length) setAdvanced(true); // never hide the field that needs fixing
     if (problems.length) return;
@@ -258,7 +275,7 @@ export function BackendModal({
         wol_timeout_seconds: Number(form.wol_timeout_seconds),
         wol_check_interval_seconds: Number(form.wol_check_interval_seconds) || 60,
         max_concurrent_requests: concurrencyLimit(form.max_concurrent),
-        capabilities: capabilitiesForSave(form.provider_type, form.capabilities),
+        capabilities: capabilitiesForSave(form.provider_type, form.capabilities, matrix),
         manual_models: parseModelList(form.manual_models).length ? parseModelList(form.manual_models) : null,
       };
       let saved: Backend;
@@ -447,21 +464,43 @@ export function BackendModal({
             <p className="text-xs text-muted-foreground">What RMT may send this server. Requests for anything else never reach it: routing rules and Smart Auto-Routing skip it for those endpoints.</p>
             <div className="mt-3 grid gap-2 sm:grid-cols-2">
               {CAPABILITIES.map((capability) => {
-                const supported = providerCapabilities(form.provider_type).includes(capability);
+                const offered = allowed.includes(capability);
+                // stored before the capability matrix stopped offering it: still sent, so it stays tickable here
+                const outdated = !offered && kept.includes(capability);
                 const info = CAPABILITY_META[capability];
+                const reason = offered ? "" : capabilityReason(form.provider_type, capability, matrix) || `${meta.label} servers cannot serve this`;
+                const describedBy = `b-cap-${capability}-note`;
                 return (
-                  <label key={capability} className={cn("flex items-start gap-2 text-sm", !supported && "opacity-50")} title={supported ? info.endpoints : `${meta.label} servers cannot serve this`}>
+                  <label
+                    key={capability}
+                    className={cn("flex items-start gap-2 text-sm", !offered && !outdated && "cursor-not-allowed opacity-50")}
+                    title={offered ? info.endpoints : reason}
+                    data-testid={`capability-option-${capability}`}
+                  >
                     <input
                       type="checkbox"
                       className="mt-0.5 accent-emerald-500"
                       checked={form.capabilities.includes(capability)}
-                      disabled={!supported}
+                      disabled={!offered && !outdated}
                       onChange={(e) => toggleCapability(capability, e.target.checked)}
                       aria-label={info.label}
+                      aria-describedby={describedBy}
                     />
-                    <span>
+                    <span className="min-w-0">
                       <span aria-hidden>{info.icon}</span> {info.label}
-                      <span className="block font-mono text-[10px] text-muted-foreground">{info.endpoints}</span>
+                      {offered ? (
+                        <span id={describedBy} className="block font-mono text-[10px] text-muted-foreground">
+                          {info.endpoints}
+                        </span>
+                      ) : outdated ? (
+                        <span id={describedBy} className="block text-[10px] text-amber-600 dark:text-amber-400" data-testid={`capability-outdated-${capability}`}>
+                          Kept from an earlier setup: {reason}. Untick it to stop sending these requests here.
+                        </span>
+                      ) : (
+                        <span id={describedBy} className="block text-[10px] text-muted-foreground">
+                          {reason}
+                        </span>
+                      )}
                     </span>
                   </label>
                 );
