@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Backend, Route } from "@/lib/api";
 import { allKnownModels } from "@/lib/api";
-import { addRaceBlock, addServerBlock, autoArrange, COLUMN_X, compileFlow, connectAcross, connectBlocks, describeFlow, disconnectEdge, flowFromRoute, isEmptyStandalone, layoutFlow, layoutFlows, migratePositions, modelMissingOnServer, NODE_H, newFlow, newStep, nodeId, removeRaceBlock, removeStep, sentenceSegments, standaloneBlock, updateStep } from "@/lib/flow";
+import { addRaceBlock, addServerBlock, autoArrange, COLUMN_X, compileFlow, connect, connectAcross, connectAcrossWhy, connectBlocks, HAS_CARD, describeFlow, disconnectEdge, flowFromRoute, isEmptyStandalone, layoutFlow, layoutFlows, migratePositions, modelMissingOnServer, NODE_H, newFlow, newStep, nodeId, removeRaceBlock, removeStep, sentenceSegments, standaloneBlock, updateStep, type Flow } from "@/lib/flow";
 
 const backend = (id: number, name: string, wol = false, models: string[] = ["gemma4:12b", "gemma4:e4b"]): Backend => ({
   id, name, provider_type: "llamacpp", base_url: `http://${name}:8080`, health_check_path: "/health", status: "ONLINE", last_latency_ms: 5,
@@ -118,10 +118,15 @@ describe("block operations", () => {
     expect(f.loose).toEqual([]);
   });
 
-  it("turns a second direct target into a race and back", () => {
+  it("never turns a second wire from the trigger into a race; a race is built on purpose and taken apart again", () => {
     const base = addServerBlock(newFlow({ model: "m" }), { backend_id: 3 });
     const loose = addServerBlock(base.flow, { backend_id: 4 }, true);
-    let f = connectBlocks(loose.flow, { handle: "trigger:out" }, loose.step.key);
+    // a second wire from a trigger that has a card: refused here, with the reason (the canvas makes it another card)
+    const second = connect(loose.flow, { handle: "trigger:out" }, loose.step.key);
+    expect(second.flow).toBe(loose.flow);
+    expect(second.refused).toBe(HAS_CARD);
+    // racing is explicit: the Race block (Race with… on the card does this)
+    let f: Flow = { ...addRaceBlock(loose.flow), race: [loose.flow.primary!, loose.step], loose: [] };
     expect(f.kind).toBe("race");
     expect(f.race.map((s) => s.backend_id)).toEqual([3, 4]);
     f = disconnectEdge(f, "race->target", loose.step.key);
@@ -214,9 +219,10 @@ describe("standalone blocks (dropped without a trigger)", () => {
     const rule = connectAcross(newFlow({ key: "t", model: "racer" }), { handle: "trigger:out" }, race, "race", () => ({ x: 400, y: 0 }));
     expect(rule).toMatchObject({ kind: "race", racePos: { x: 400, y: 0 } });
     expect(compileFlow(rule, byId).input).toMatchObject({ routing_mode: "RACE_FASTEST", race_targets: [{ backend_id: 3 }, { backend_id: 4 }] });
-    // a trigger that already has a target joins the race with it
+    // a trigger that already has a target never joins a race implicitly: it gets another card (wireCard)
     const busy = newFlow({ key: "b", model: "racer", primary: newStep({ backend_id: 2 }) });
-    expect(connectAcross(busy, { handle: "trigger:out" }, race, "race").race.map((s) => s.backend_id)).toEqual([2, 3, 4]);
+    expect(connectAcross(busy, { handle: "trigger:out" }, race, "race")).toBe(busy);
+    expect(connectAcrossWhy(busy, { handle: "trigger:out" }, race, "race").refused).toBe(HAS_CARD);
   });
 
   it("refuses wires into blocks of another rule or that mean nothing", () => {

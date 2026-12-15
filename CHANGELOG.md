@@ -52,6 +52,9 @@ the database, environment variables, ports or established UI features
   out those that cannot serve the rule, model pickers label voices and classifiers, blocks warn when a server would
   be skipped, and the Advanced Settings drawer switches parameters and thinking off for media targets (and suggests
   `b64_json` for image targets).
+- Undo in the visual builder: Ctrl+Z (Cmd+Z on a Mac), or the toolbar's Undo, takes back the last canvas action
+  (adding, wiring, unwiring, moving or removing blocks, Handles, Auto-Arrange, test blocks), up to 50 steps; a text
+  field keeps its own Ctrl+Z. Saving or deleting rules is not undone (those are confirmed server writes).
 - Every card of the visual builder (a Route to Server, Race, Load Balancer, Group or Timeout block wired to an
   Incoming Model Request) has a **Handles** selector: toggle chips of what its servers can serve, all of them by
   default (exactly as before). Wiring a trigger that already has a card into another block makes it a second card
@@ -101,6 +104,17 @@ the database, environment variables, ports or established UI features
   only while it is true.
 
 ### Fixed
+
+- Visual builder: a wire is never refused silently. Every connection that is not made says why in the readout (for
+  example "A Load Balancer has no backup port"), and so does one that changed something else ("The previous backup is
+  now unconnected"). While a wire is dragged, a whole block is its input, so letting go anywhere on it connects.
+- Visual builder: a second wire from an Incoming Model Request no longer turns its server into a race (or merges it
+  into a dropped Race / Load Balancer block): the block becomes another card of the trigger (see Handles). Racing and
+  load balancing are explicit: drag in a Race or Load Balancer block, or use *Race with…* / *Load-balance with…* on a
+  card's server.
+- Visual builder: a dropped or clicked block lands where it was dropped, or on the nearest free spot when that is on
+  another block, and nothing else on the canvas moves. A block RMT places itself (a new Race block in front of a
+  server, a block just wired in) never covers a block you placed.
 
 - Existing MySQL 8 databases can now be upgraded through the migrations. MySQL refuses a literal default on a JSON
   column, which the upgrade steps add (`server_default='[]'` from Alembic 0003 on), so an upgrade stopped there; RMT

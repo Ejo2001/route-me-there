@@ -438,132 +438,167 @@ export function updateStep(flow: Flow, key: string, patch: Partial<FlowStep>): F
 
 export type FlowHandle = "trigger:out" | "server:unavailable" | "race:out" | "race:unavailable" | "timeout:primary" | "timeout:slow" | "group:unavailable" | "balancer:out";
 
+/** What a wire did: the flow after it, or (`refused`) why it was not made (the flow is then unchanged). */
+export interface Wired {
+  flow: Flow;
+  refused?: string;
+  /** Something else the wire changed that the user should know about (e.g. a backup left unconnected). */
+  note?: string;
+}
+
+/** The reason a trigger with a card gives when a wire would turn it into something else. */
+export const HAS_CARD =
+  "This trigger already has a card: wiring it into another block adds a card of its own for other request types. To race or load-balance servers, use Race with… / Load-balance with… on the card, or drag a Race or Load Balancer block in.";
+
 /**
  * Wire two blocks. `source` is the block the wire starts from (with its handle), `targetKey` the block it lands on
- * ("race" for the race block, otherwise a step key). Returns the flow unchanged when the connection is meaningless.
+ * ("race" for the race block, otherwise a step key). A wire that means nothing changes nothing and says why. Nothing is
+ * ever turned into a race or a load balancer implicitly: a trigger that already has a card gets another card instead
+ * (`wireCard`, done by the canvas before it gets here).
  */
-export function connectBlocks(flow: Flow, source: { handle: FlowHandle; stepKey?: string }, targetKey: string): Flow {
+export function connect(flow: Flow, source: { handle: FlowHandle; stepKey?: string }, targetKey: string): Wired {
+  const no = (refused: string): Wired => ({ flow, refused });
   if (targetKey === "balancer") {
     // trigger ➔ Load Balancer: the balancer decides which of its backends answers
-    if (source.handle !== "trigger:out" || flow.kind === "balancer" || flow.kind === "race" || flow.kind === "group" || flow.timeout) return flow;
-    return addBalancerBlock(flow);
+    if (source.handle !== "trigger:out") return no("A Load Balancer's input takes the wire of an Incoming Model Request block.");
+    if (flow.kind === "balancer") return no("This Load Balancer is already wired to the trigger.");
+    if (hasCard(flow) || flow.timeout) return no(HAS_CARD);
+    return { flow: addBalancerBlock(flow) };
   }
   if (flow.kind === "balancer" || source.handle === "balancer:out") {
     // BACKENDS ➔ takes any number of Route to Server blocks; the trigger already feeds the balancer
-    if (flow.kind !== "balancer" || source.handle !== "balancer:out") return flow;
+    if (source.handle === "trigger:out") return no(HAS_CARD);
+    if (source.handle !== "balancer:out") return no("A Load Balancer has no backup port: wire its BACKENDS ➔ port into the servers that share the load.");
     const found = findStep(flow, targetKey);
-    if (!found || found.slot === "race") return flow;
-    return { ...without(flow, targetKey), race: [...flow.race, found.step] };
+    if (!found) return no("BACKENDS ➔ goes into a Route to Server block.");
+    if (found.slot === "race") return no("This server is already a backend of the Load Balancer.");
+    return { flow: { ...without(flow, targetKey), race: [...flow.race, found.step] } };
   }
   if (targetKey === "group") {
-    // trigger ➔ Group: the group decides which server answers; a direct target that was wired is left loose.
-    if (source.handle !== "trigger:out" || !flow.group || flow.kind === "group" || flow.kind === "race" || flow.timeout) return flow;
-    return { ...flow, kind: "group", primary: null, loose: [...flow.loose, ...(flow.primary ? [flow.primary] : [])] };
+    // trigger ➔ Group: the group decides which server answers
+    if (source.handle !== "trigger:out") return no("A Group block's input takes the wire of an Incoming Model Request block.");
+    if (!flow.group) return no("This rule has no Group block.");
+    if (flow.kind === "group") return no("This Group is already wired to the trigger.");
+    if (hasCard(flow) || flow.timeout) return no(HAS_CARD);
+    return { flow: { ...flow, kind: "group" } };
   }
   if (source.handle === "group:unavailable") {
     // "If All Busy / Offline ➔": the backup server behind the whole group
-    if (flow.kind !== "group") return flow;
+    if (flow.kind !== "group") return no("Wire the trigger into the Group block first: its backup port works once the group is in use.");
     const found = findStep(flow, targetKey);
-    if (!found || found.slot === "fallback") return flow;
+    if (!found) return no("The backup of a group is a Route to Server block.");
+    if (found.slot === "fallback") return no("This server is already the group's backup.");
     const rest = without(flow, targetKey);
-    return { ...rest, fallback: found.step, loose: [...rest.loose, ...(flow.fallback ? [flow.fallback] : [])] };
+    const replaced = flow.fallback ? { note: "The previous backup is now unconnected." } : {};
+    return { flow: { ...rest, fallback: found.step, loose: [...rest.loose, ...(flow.fallback ? [flow.fallback] : [])] }, ...replaced };
   }
-  if (flow.kind === "group" && source.handle === "trigger:out") return flow; // the trigger already feeds the group
+  if (flow.kind === "group" && source.handle === "trigger:out") return no(HAS_CARD);
   if (targetKey === "timeout") {
     // Into the Timeout block: straight from the trigger ("gate") or from the primary's failure port ("chain").
-    if (!flow.timeout || flow.kind !== "direct") return flow;
-    if (source.handle === "trigger:out") return { ...flow, timeout: { ...flow.timeout, placement: "gate" } };
-    if (source.handle === "server:unavailable" && flow.primary?.key === source.stepKey) return { ...flow, timeout: { ...flow.timeout, placement: "chain" } };
-    return flow;
+    if (!flow.timeout) return no("This rule has no Timeout block.");
+    if (flow.kind !== "direct") return no("A Timeout block works with Route to Server blocks, not with a race, group or load balancer.");
+    if (source.handle === "trigger:out") return flow.primary ? no(HAS_CARD) : { flow: { ...flow, timeout: { ...flow.timeout, placement: "gate" } } };
+    if (source.handle === "server:unavailable" && flow.primary?.key === source.stepKey) return { flow: { ...flow, timeout: { ...flow.timeout, placement: "chain" } } };
+    return no("Wire the trigger's Route to ➔, or the first server's If Offline / Timeout ➔ port, into the Timeout block.");
   }
   if (source.handle === "timeout:primary") {
-    if (flow.timeout?.placement !== "gate") return flow;
+    if (flow.timeout?.placement !== "gate") return no("Wire the trigger into the Timeout block first: Try Primary ➔ works when the Timeout block sits in front.");
     const found = findStep(flow, targetKey);
-    if (!found || found.slot === "primary") return flow;
+    if (!found) return no("Try Primary ➔ goes into a Route to Server block.");
+    if (found.slot === "primary") return no("This server is already the one tried first.");
     const rest = without(flow, targetKey);
-    return { ...rest, primary: found.step, loose: [...rest.loose, ...(flow.primary ? [flow.primary] : [])] };
+    return { flow: { ...rest, primary: found.step, loose: [...rest.loose, ...(flow.primary ? [flow.primary] : [])] }, ...(flow.primary ? { note: "The server tried first before is now unconnected." } : {}) };
   }
   if (source.handle === "timeout:slow") {
-    if (!flow.timeout || flow.timeout.placement === "loose") return flow;
+    if (!flow.timeout || flow.timeout.placement === "loose") return no("Connect the Timeout block first (from the trigger, or a server's If Offline / Timeout ➔ port).");
     const found = findStep(flow, targetKey);
-    if (!found || found.slot === "fallback" || found.slot === "primary") return flow;
+    if (!found) return no("If No Response ➔ goes into a Route to Server block.");
+    if (found.slot === "fallback") return no("This server is already the backup.");
+    if (found.slot === "primary") return no("The backup must be another server block than the one tried first.");
     const rest = without(flow, targetKey);
-    return { ...rest, fallback: found.step, loose: [...rest.loose, ...(flow.fallback ? [flow.fallback] : [])] };
+    return { flow: { ...rest, fallback: found.step, loose: [...rest.loose, ...(flow.fallback ? [flow.fallback] : [])] }, ...(flow.fallback ? { note: "The previous backup is now unconnected." } : {}) };
   }
   if (source.handle === "trigger:out") {
-    if (targetKey === "race") return addRaceBlock(flow);
+    if (targetKey === "race") return flow.kind === "race" ? no("This race is already wired to the trigger.") : no(HAS_CARD);
     const found = findStep(flow, targetKey);
-    if (!found) return flow;
-    if (flow.kind === "race") {
-      if (found.slot === "race") return flow;
-      return { ...without(flow, targetKey), race: [...flow.race, found.step] };
-    }
-    if (found.slot === "primary") return flow;
-    if (!flow.primary) return { ...without(flow, targetKey), primary: found.step };
-    // A second direct target: the flow turns into a race between both servers.
-    return { ...without(flow, targetKey), kind: "race", primary: null, race: [flow.primary, found.step] };
+    if (!found) return no("Route to ➔ goes into a Route to Server, Race, Load Balancer, Group or Timeout block.");
+    if (found.slot === "primary" || found.slot === "race") return no("This block is already wired to the trigger.");
+    if (hasCard(flow)) return no(HAS_CARD);
+    return { flow: { ...without(flow, targetKey), primary: found.step } };
   }
   if (source.handle === "race:out") {
-    if (flow.kind !== "race") return flow;
+    if (flow.kind !== "race") return no("Wire the trigger into the Race block first.");
     const found = findStep(flow, targetKey);
-    if (!found || found.slot === "race") return flow;
-    return { ...without(flow, targetKey), race: [...flow.race, found.step] };
+    if (!found) return no("Race ➔ goes into a Route to Server block.");
+    if (found.slot === "race") return no("This server already races.");
+    return { flow: { ...without(flow, targetKey), race: [...flow.race, found.step] } };
   }
   // "If Unavailable" from the primary (direct) or the race block -> fallback
-  if (source.handle === "server:unavailable" && (flow.kind !== "direct" || flow.primary?.key !== source.stepKey)) return flow;
-  if (source.handle === "race:unavailable" && flow.kind !== "race") return flow;
+  if (source.handle === "server:unavailable" && (flow.kind !== "direct" || flow.primary?.key !== source.stepKey)) return no("Only the server wired to the trigger has a backup port (If Offline / Fails ➔): a backup has no backup of its own.");
+  if (source.handle === "race:unavailable" && flow.kind !== "race") return no("Wire the trigger into the Race block first.");
   const found = findStep(flow, targetKey);
-  if (!found || found.slot === "fallback" || found.slot === "primary") return flow;
-  if (found.slot === "race" && flow.race.length <= 1) return flow;
+  if (!found) return no("A backup is a Route to Server block.");
+  if (found.slot === "fallback") return no("This server is already the backup.");
+  if (found.slot === "primary") return no("A server cannot be its own backup.");
+  if (found.slot === "race" && flow.race.length <= 1) return no("The race's only server cannot be its backup.");
   const previous = flow.fallback ? [flow.fallback] : [];
-  return { ...without(flow, targetKey), fallback: found.step, loose: [...without(flow, targetKey).loose, ...previous] };
+  return { flow: { ...without(flow, targetKey), fallback: found.step, loose: [...without(flow, targetKey).loose, ...previous] }, ...(previous.length ? { note: "The previous backup is now unconnected." } : {}) };
+}
+
+/** `connect`, for callers that only want the flow (unchanged when the wire means nothing). */
+export function connectBlocks(flow: Flow, source: { handle: FlowHandle; stepKey?: string }, targetKey: string): Flow {
+  return connect(flow, source, targetKey).flow;
 }
 
 /**
  * Wire a block of `into` to a block of `from`, a standalone (trigger-less) flow: every block of `from` moves into
  * `into`, keeping its place on the canvas (`positionOf` = current position by node id) and its own wiring where
- * `into` had none yet, then the wire is made. The caller drops `from`. Returns `into` itself when the connection is
- * meaningless.
+ * `into` had none yet, then the wire is made. The caller drops `from`. Unchanged (with the reason) when the wire means
+ * nothing. A trigger that already has a card never takes a standalone block over here: that block becomes a card of
+ * its own (`wireCard`).
  */
-export function connectAcross(into: Flow, source: { handle: FlowHandle; stepKey?: string }, from: Flow, targetKey: string, positionOf: (nodeId: string) => Position | undefined = () => undefined): Flow {
-  if (into.key === from.key || !from.standalone) return into;
+export function connectAcrossWhy(into: Flow, source: { handle: FlowHandle; stepKey?: string }, from: Flow, targetKey: string, positionOf: (nodeId: string) => Position | undefined = () => undefined): Wired {
+  const no = (refused: string): Wired => ({ flow: into, refused });
+  if (into.key === from.key) return no("A block cannot be wired into itself.");
+  if (!from.standalone) return no("That block belongs to another rule.");
   const pin = (step: FlowStep): FlowStep => ({ ...step, pos: positionOf(nodeId.step(from.key, step.key)) ?? step.pos });
   const racePos = from.kind === "race" ? (positionOf(nodeId.race(from.key)) ?? from.racePos) : undefined;
   const balancer = from.kind === "balancer" ? { ...from.balancer, pos: positionOf(nodeId.balancer(from.key)) ?? from.balancer?.pos } : undefined;
   const timeout = from.timeout ? { ...from.timeout, pos: positionOf(nodeId.timeout(from.key)) ?? from.timeout.pos } : null;
   const group = from.group ? { ...from.group, pos: positionOf(nodeId.group(from.key)) ?? from.group.pos } : null;
-  if (targetKey === "timeout" && (!timeout || into.timeout)) return into;
+  if (targetKey === "timeout" && !timeout) return no("That block has no Timeout block.");
+  if (targetKey === "timeout" && into.timeout) return no("This rule already has a Timeout block.");
+  if (source.handle === "trigger:out" && hasCard(into)) return no(HAS_CARD);
   if (targetKey === "group") {
     // A trigger wired into a standalone Group block: the group (and anything else of that flow) joins this rule.
-    if (source.handle !== "trigger:out" || !group || into.group || into.kind !== "direct" || into.timeout) return into;
+    if (source.handle !== "trigger:out") return no("A Group block's input takes the wire of an Incoming Model Request block.");
+    if (!group) return no("That block has no Group block.");
+    if (into.group || into.kind !== "direct" || into.timeout) return no(HAS_CARD);
     const merged: Flow = { ...into, group, loose: [...into.loose, ...allSteps(from).map(pin)] };
-    const next = connectBlocks(merged, source, "group");
-    return next === merged ? into : next;
+    const next = connect(merged, source, "group");
+    return next.refused ? no(next.refused) : next;
   }
   const blank = into.kind === "direct" && !into.primary && !into.fallback && into.race.length === 0 && !into.timeout;
   if (blank) {
     // Nothing wired in `into` yet (a fresh trigger): it takes over the standalone blocks exactly as they are wired.
-    if (source.handle !== "trigger:out") return into;
+    if (source.handle !== "trigger:out") return no("Wire the trigger's Route to ➔ into a block first.");
     const taken: Flow = { ...into, kind: from.kind, primary: from.primary && pin(from.primary), fallback: from.fallback && pin(from.fallback), race: from.race.map(pin), loose: [...into.loose, ...from.loose.map(pin)], racePos: racePos ?? into.racePos, raceStrategy: from.raceStrategy ?? into.raceStrategy, timeout, balancer: balancer ?? into.balancer };
-    // a standalone Load Balancer is only joined through its own input port
-    if (targetKey === "race" || targetKey === "balancer" || from.kind === "balancer") return from.kind === targetKey ? taken : into;
-    return connectBlocks(taken, source, targetKey);
+    // a standalone Load Balancer / Race is only joined through its own input port
+    if (targetKey === "race" || targetKey === "balancer" || from.kind === "balancer") return from.kind === targetKey ? { flow: taken } : no("Wire into the block's own input port (on its left).");
+    // the block wired in is the one the trigger took over as its target: done
+    if (taken.primary?.key === targetKey) return { flow: taken };
+    const next = connect(taken, source, targetKey);
+    return next.refused ? no(next.refused) : next;
   }
-  if (targetKey === "balancer") {
-    // A trigger that already has a target, wired into a standalone Load Balancer: that target becomes a backend too.
-    if (source.handle !== "trigger:out" || from.kind !== "balancer" || into.kind !== "direct" || into.timeout || into.group) return into;
-    const balanced = addBalancerBlock(into, balancer?.pos);
-    return { ...balanced, race: [...balanced.race, ...from.race.map(pin)], loose: [...balanced.loose, ...from.loose.map(pin)] };
-  }
-  if (targetKey === "race") {
-    // A trigger that already has a target, wired into a standalone race block: both race.
-    if (source.handle !== "trigger:out" || from.kind !== "race") return into;
-    const raced = addRaceBlock(into);
-    return { ...raced, race: [...raced.race, ...from.race.map(pin)], loose: [...raced.loose, ...from.loose.map(pin), ...(from.fallback ? [pin(from.fallback)] : [])], racePos: raced.racePos ?? racePos };
-  }
+  if (targetKey === "balancer" || targetKey === "race") return no(source.handle === "trigger:out" ? HAS_CARD : "A Race or Load Balancer block's input takes the wire of an Incoming Model Request block.");
   const merged: Flow = { ...into, loose: [...into.loose, ...allSteps(from).map(pin)], timeout: into.timeout ?? timeout, group: into.group ?? group };
-  const next = connectBlocks(merged, source, targetKey);
-  return next === merged ? into : next;
+  const next = connect(merged, source, targetKey);
+  return next.refused ? no(next.refused) : next;
+}
+
+/** `connectAcrossWhy`, for callers that only want the flow. */
+export function connectAcross(into: Flow, source: { handle: FlowHandle; stepKey?: string }, from: Flow, targetKey: string, positionOf: (nodeId: string) => Position | undefined = () => undefined): Flow {
+  return connectAcrossWhy(into, source, from, targetKey, positionOf).flow;
 }
 
 export type FlowEdgeKind = "trigger->primary" | "primary->fallback" | "trigger->race" | "race->target" | "race->fallback" | "trigger->timeout" | "primary->timeout" | "timeout->primary" | "timeout->fallback" | "trigger->group" | "group->fallback" | "trigger->balancer" | "balancer->backend";
@@ -807,12 +842,16 @@ export function dropLooseLinks(flow: Flow): Flow {
  * `hostId`): `into` gets its own step with the same server settings, drawn as that very block (no duplicate).
  * Returns `into` itself when the connection is meaningless.
  */
-export function linkBlock(into: Flow, source: { handle: FlowHandle; stepKey?: string }, host: FlowStep, hostId: string): Flow {
-  if (allSteps(into).some((s) => s.link === hostId)) return into; // already wired into this block
+export function linkBlockWhy(into: Flow, source: { handle: FlowHandle; stepKey?: string }, host: FlowStep, hostId: string): Wired {
+  if (allSteps(into).some((s) => s.link === hostId)) return { flow: into, refused: "This rule is already wired into that block." };
   const step = newStep({ backend_id: host.backend_id, upstream_model: host.upstream_model, wake: host.wake, settings: host.settings ?? null, link: hostId });
   const merged: Flow = { ...into, loose: [...into.loose, step] };
-  const next = connectBlocks(merged, source, step.key);
-  return next === merged ? into : dropLooseLinks(next);
+  const next = connect(merged, source, step.key);
+  return next.refused ? { flow: into, refused: next.refused } : { ...next, flow: dropLooseLinks(next.flow) };
+}
+
+export function linkBlock(into: Flow, source: { handle: FlowHandle; stepKey?: string }, host: FlowStep, hostId: string): Flow {
+  return linkBlockWhy(into, source, host, hostId).flow;
 }
 
 /** Server settings a shared block keeps the same in every rule wired into it (Advanced Settings included). */
@@ -1239,6 +1278,49 @@ export function flowHeight(flow: Flow): number {
 /** User-chosen absolute positions keyed by node id (persisted so saved rules keep their layout). */
 export type PositionMap = Record<string, Position>;
 
+/** A block's box on the canvas. */
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+/** Width every block of a rule has on the canvas. */
+export const BLOCK_W = 320;
+/** Air kept around a block placed by RMT (a drop, a new block) so it never touches another one. */
+export const BLOCK_GAP = 24;
+
+/** The box a block is assumed to take until React Flow has measured it. */
+export function blockBox(spec: Pick<FlowNodeSpec, "type" | "position">, flow?: Flow): Box {
+  const h = spec.type === "group" && flow?.group && !flow.group.collapsed ? NODE_H + flow.group.members.length * GROUP_MEMBER_H : NODE_H;
+  return { x: spec.position.x, y: spec.position.y, w: BLOCK_W, h };
+}
+
+const touches = (a: Box, b: Box, gap: number) => a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+
+/**
+ * Where a block of `size` goes when it is wanted at `desired`: right there when that touches none of `taken`, else
+ * the nearest spot that does (searched on a 40px grid, ring by ring around `desired`).
+ */
+export function freeSpot(desired: Position, size: { w: number; h: number }, taken: Box[], step = 40): Position {
+  const fits = (p: Position) => !taken.some((box) => touches({ ...p, ...size }, box, BLOCK_GAP));
+  if (fits(desired)) return desired;
+  let best: Position | null = null;
+  const distance = (p: Position) => Math.hypot(p.x - desired.x, p.y - desired.y);
+  for (let ring = 1; ring <= 80; ring++) {
+    for (let dx = -ring; dx <= ring; dx++) {
+      for (let dy = -ring; dy <= ring; dy++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+        const p = { x: desired.x + dx * step, y: desired.y + dy * step };
+        if (fits(p) && (!best || distance(p) < distance(best))) best = p;
+      }
+    }
+    // a ring's corners are farther out than the next ring's sides: one more ring settles the nearest spot
+    if (best && distance(best) <= (ring + 1) * step) return best;
+  }
+  return best ?? { x: desired.x, y: Math.max(desired.y, ...taken.map((b) => b.y + b.h)) + step };
+}
+
 interface LayoutOptions {
   /** Top-left corner the automatic placement starts from. */
   origin?: Position;
@@ -1423,6 +1505,7 @@ function layoutBand(flows: Flow[], positions: PositionMap = {}, options: { ignor
   const edges: FlowEdgeSpec[] = [];
   const originYByFlow: Record<string, number> = {};
   // The cards of one trigger are laid out together: the host's blocks first, every other card stacked below them.
+  const flowsByKey = new Map(flows.map((f) => [f.key, f]));
   const groups = new Map<string, Flow[]>();
   for (const f of flows) groups.set(hostKeyOf(f), [...(groups.get(hostKeyOf(f)) ?? []), f]);
   const ordered = [...groups.entries()].map(([host, members]) => [...members.filter((f) => f.key === host), ...members.filter((f) => f.key !== host)]);
@@ -1441,6 +1524,16 @@ function layoutBand(flows: Flow[], positions: PositionMap = {}, options: { ignor
       const at = { x: origin.x, y: origin.y + dy };
       const laid = layoutFlow(flow, at.y, positions, { origin: at });
       originYByFlow[flow.key] = at.y;
+      // A block of an arranged flow that was never placed (a Race block just put in front of a server, a block just
+      // wired in) never lands on a placed one: it takes the nearest free spot.
+      const placed = new Set(explicitPositions(flow).filter(([id, pos]) => positions[id] ?? pos).map(([id]) => id));
+      const fixed = [...nodes, ...laid.nodes.filter((n) => placed.has(n.id))].map((n) => blockBox(n, flowsByKey.get(n.flowKey)));
+      for (const node of laid.nodes) {
+        if (placed.has(node.id)) continue;
+        const box = blockBox(node, flow);
+        node.position = freeSpot(node.position, box, fixed);
+        fixed.push(blockBox(node, flow));
+      }
       nodes.push(...laid.nodes);
       edges.push(...laid.edges);
       bottom = Math.max(bottom, ...laid.nodes.map((n) => n.position.y + NODE_H));

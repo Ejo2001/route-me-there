@@ -10,6 +10,7 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  useConnection,
   useNodesState,
   useReactFlow,
   type Connection,
@@ -26,7 +27,7 @@ import {
 } from "@xyflow/react";
 import { AdvancedSettingsDrawer } from "@/components/AdvancedSettingsDrawer";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { AlertTriangle, Boxes, Brain, Check, ChevronRight, FlaskConical, GitBranch, GripVertical, LayoutDashboard, Loader2, Maximize2, Minimize2, MousePointerClick, Play, Plus, Scale, Scan, Server, Settings2, Sparkles, Timer, Trash2, Trophy, X, Zap } from "lucide-react";
+import { AlertTriangle, Boxes, Brain, Check, ChevronRight, FlaskConical, GitBranch, GripVertical, LayoutDashboard, Loader2, Maximize2, Minimize2, MousePointerClick, Play, Plus, Scale, Scan, Server, Settings2, Sparkles, Timer, Trash2, Trophy, Undo2, X, Zap } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { CapabilityIcons } from "@/components/CapabilityIcons";
 import { ModelMissingHint } from "@/components/FormHints";
@@ -48,6 +49,12 @@ import {
   allSteps,
   cardHandles,
   cardsOf,
+  COLUMN_X,
+  connect,
+  connectAcrossWhy,
+  freeSpot,
+  linkBlockWhy,
+  RACE_STEP_H,
   compileCards,
   defaultHandles,
   hasCard,
@@ -62,8 +69,6 @@ import {
   CATCH_ALL,
   CATCH_ALL_LABEL,
   compileFlow,
-  connectAcross,
-  connectBlocks,
   DEFAULT_WORKSPACE,
   describeFlow,
   disconnectEdge,
@@ -73,12 +78,12 @@ import {
   flowsInWorkspace,
   isEmptyStandalone,
   layoutFlows,
-  linkBlock,
   listWorkspaces,
   loadPositions,
   migratePositions,
   modelMissingOnServer,
   newFlow,
+  newStep,
   NODE_H,
   nodeId,
   parseNodeId,
@@ -213,6 +218,26 @@ interface Shared {
   handles?: CardHandles;
   /** Trigger blocks: how many cards hang off it. */
   cardCount?: number;
+  /** "Race with…" / "Load-balance with…" on a card's server: puts a Race or Load Balancer block in front of it. */
+  onConvert?: (flow: Flow, to: "race" | "balancer") => void;
+}
+
+/** One step back of the canvas's undo: the flows, block positions and test blocks as they were before an action. */
+interface UndoStep {
+  flows: Map<string, Flow | null>;
+  positions?: PositionMap;
+  tests?: TestBlock[];
+  at: number;
+}
+
+/**
+ * "Easy connect": while a wire is being dragged from another block, a block's input port covers the whole block, so
+ * letting go anywhere on it connects (not only on the small dot). Back to the dot the moment the drag ends.
+ */
+function useInputHandleStyle(nodeId: string, style: React.CSSProperties): React.CSSProperties {
+  const covering = useConnection((c) => c.inProgress && c.fromNode?.id !== nodeId && c.fromHandle?.type === "source");
+  if (!covering) return style;
+  return { ...style, top: 0, left: 0, width: "100%", height: "100%", transform: "none", borderRadius: 12, opacity: 0, border: "none", boxShadow: "none", zIndex: 5 };
 }
 interface TriggerData extends Record<string, unknown>, Shared {}
 interface ServerData extends Record<string, unknown>, Shared {
@@ -506,8 +531,9 @@ function TriggerNodeComponent({ data }: NodeProps<TriggerNode>) {
   );
 }
 
-function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
-  const { flow, step, slot, backends, active, sim, onChange, onTune, sharedWith, handles } = data;
+function ServerNodeComponent({ id, data }: NodeProps<ServerNode>) {
+  const { flow, step, slot, backends, active, sim, onChange, onTune, sharedWith, handles, onConvert } = data;
+  const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
   const backend = step.backend_id !== null ? backends.find((b) => b.id === step.backend_id) : undefined;
   const patch = (p: Partial<FlowStep>) => onChange(updateStep(flow, step.key, p));
   const slotBadge = sharedWith?.length ? (
@@ -524,7 +550,7 @@ function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
   const requested = flow.model.trim();
   return (
     <div className="relative">
-      <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
+      <Handle id="in" type="target" position={Position.Left} style={inputStyle} />
       <Frame accent={cn("border-emerald-500/50 text-emerald-600 dark:text-emerald-300", slot === "loose" && "border-dashed")} active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Route to Server" step={2} kind="Action" icon={Server} badge={slotBadge} actions={<TuneButton settings={step.settings} label="Advanced settings" onClick={() => onTune(flow, step.key)} />} onRemove={() => onChange(removeStep(flow, step.key))}>
         <label className="text-xs text-foreground">Use Server:</label>
         <Select value={step.backend_id === null ? "" : String(step.backend_id)} onValueChange={(v) => patch({ backend_id: Number(v), upstream_model: "" })}>
@@ -559,6 +585,16 @@ function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
             <input type="number" min={0.5} step={0.5} inputMode="decimal" value={step.timeoutSeconds ?? ""} placeholder="off" onChange={(e) => patch({ timeoutSeconds: e.target.value === "" ? null : Number(e.target.value) })} aria-label="Timeout (seconds)" className="h-6 w-20 rounded-md border border-input bg-background px-1.5 text-right font-mono text-xs text-foreground" />
           </label>
         )}
+        {handles && onConvert && flow.kind === "direct" && (
+          <div className="nodrag flex flex-wrap gap-1" data-testid="card-convert">
+            <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-[10px] text-violet-600 dark:text-violet-300" title="Put a Race block in front of this server and add a second server to race it" onClick={() => onConvert(flow, "race")}>
+              <Trophy className="h-3 w-3" /> Race with…
+            </Button>
+            <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-[10px] text-teal-600 dark:text-teal-300" title="Put a Load Balancer block in front of this server and add a second backend" onClick={() => onConvert(flow, "balancer")}>
+              <Scale className="h-3 w-3" /> Load-balance with…
+            </Button>
+          </div>
+        )}
         <div className="flex items-center justify-between">
           <span className="text-[10px] text-muted-foreground">{flow.standalone && slot === "primary" ? "drag a trigger's Route to ➔ here" : slot === "loose" ? "drag a wire here" : slot === "primary" && timeout?.placement === "gate" ? "the Timeout block decides when to switch" : ""}</span>
           {slot === "race" ? null : unavailableConnectable ? <PortLabel className="border-amber-500/50 text-amber-600 dark:text-amber-500" title="Drag this port to another Route to Server block (fallback) or into a Timeout Switch block">{intoTimeout || inlineTimeout ? "If Offline / Timeout ➔" : "If Offline / Fails ➔"}</PortLabel> : <PortLabel className="border-border text-muted-foreground">error if offline</PortLabel>}
@@ -569,11 +605,12 @@ function ServerNodeComponent({ data }: NodeProps<ServerNode>) {
   );
 }
 
-function RaceNodeComponent({ data }: NodeProps<RaceNode>) {
+function RaceNodeComponent({ id, data }: NodeProps<RaceNode>) {
   const { flow, active, sim, onChange, handles } = data;
+  const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
   return (
     <div className="relative">
-      <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
+      <Handle id="in" type="target" position={Position.Left} style={inputStyle} />
       <Frame accent="border-violet-500/50 text-violet-600 dark:text-violet-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Race Multiple Servers" step={3} kind="Fastest Wins" icon={Trophy} badge={flow.standalone ? <Badge variant="warning" title="Drag the Route to ➔ port of an Incoming Model Request block onto this block">no trigger yet</Badge> : <Badge variant="violet">{flow.race.length} connected</Badge>} onRemove={() => onChange(removeRaceBlock(flow))}>
         <p className="text-xs text-muted-foreground">Connect 2 or more Route to Server blocks to the right. Every server gets the request at the same time; the winner answers, the others are cancelled.</p>
         <p className="text-[11px] leading-snug text-violet-700 dark:text-violet-300" data-testid="race-balances-media">Speech, image, video and classification requests are not raced: the race acts as a load balancer for them and one server (the least busy) answers.</p>
@@ -607,8 +644,9 @@ function RaceNodeComponent({ data }: NodeProps<RaceNode>) {
  * token, shortest queue) that hosts the requested model; if it fails the next best one answers. Folds away to a
  * one-line summary.
  */
-function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
+function GroupNodeComponent({ id, data }: NodeProps<GroupNode>) {
   const { flow, backends, active, sim, onChange, onTune, handles } = data;
+  const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
   const group = flow.group;
   if (!group) return null;
   const collapsed = Boolean(group.collapsed);
@@ -618,7 +656,7 @@ function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
   const badge = flow.standalone ? <Badge variant="warning" title="Drag the Route to ➔ port of an Incoming Model Request block onto this block">no trigger yet</Badge> : !wired ? <Badge variant="destructive">not connected</Badge> : <Badge variant="violet">{group.members.length} server{group.members.length === 1 ? "" : "s"}</Badge>;
   return (
     <div className="relative" data-testid="group-node">
-      <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
+      <Handle id="in" type="target" position={Position.Left} style={inputStyle} />
       <Frame accent="border-purple-500/60 text-purple-600 dark:text-purple-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Group (Backup Servers)" step={6} kind="Least busy wins" icon={Boxes} badge={badge} onRemove={() => onChange(removeGroupBlock(flow))} removeLabel="Remove Group block">
         <button type="button" className="nodrag flex min-w-0 items-center gap-1.5 text-left text-xs font-medium text-foreground" aria-expanded={!collapsed} aria-label={collapsed ? "Expand group" : "Collapse group"} onClick={() => onChange(updateGroup(flow, { collapsed: !collapsed }))}>
           <ChevronRight className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform", !collapsed && "rotate-90")} />
@@ -684,8 +722,9 @@ function GroupNodeComponent({ data }: NodeProps<GroupNode>) {
  * number of Route to Server blocks wired to its BACKENDS ➔ port. The backend with the fewest requests in flight,
  * fastest recent first token and lowest ping answers; the others take over if it fails.
  */
-function BalancerNodeComponent({ data }: NodeProps<BalancerNode>) {
+function BalancerNodeComponent({ id, data }: NodeProps<BalancerNode>) {
   const { flow, backends, active, sim, onChange, handles } = data;
+  const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
   const members = flow.race.map((s) => backends.find((b) => b.id === s.backend_id));
   const named = members.map((b) => b?.name ?? "pick a server");
   const gaps = members.map((b) => scopeFitReason(b?.name ?? "", scopeFit(b, flow.appliesTo))).filter(Boolean);
@@ -698,7 +737,7 @@ function BalancerNodeComponent({ data }: NodeProps<BalancerNode>) {
   );
   return (
     <div className="relative" data-testid="balancer-node">
-      <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
+      <Handle id="in" type="target" position={Position.Left} style={inputStyle} />
       <Frame accent="border-teal-500/60 text-teal-600 dark:text-teal-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Load Balancer" step={7} kind="Least busy wins" icon={Scale} badge={badge} onRemove={() => onChange(removeBalancerBlock(flow))} removeLabel="Remove Load Balancer block">
         <p className="text-xs text-muted-foreground">Wire any number of Route to Server blocks into BACKENDS ➔. Each request goes to the backend with the fewest requests in flight, then the fastest recent first token, then the lowest ping; the others take over if it fails.</p>
         {named.length > 0 ? (
@@ -731,15 +770,16 @@ function BalancerNodeComponent({ data }: NodeProps<BalancerNode>) {
  * Gate wiring (trigger ➔ here): Try Primary ➔ server 1, If No Response ➔ server 2. Chain wiring (server 1's
  * If Offline / Timeout ➔ here): only the If No Response ➔ port is used.
  */
-function TimeoutNodeComponent({ data }: NodeProps<TimeoutNode>) {
+function TimeoutNodeComponent({ id, data }: NodeProps<TimeoutNode>) {
   const { flow, active, sim, onChange, handles } = data;
+  const inputStyle = useInputHandleStyle(id, { ...handleStyle("hsl(var(--muted-foreground))"), top: 24 });
   const timeout = flow.timeout;
   if (!timeout) return null;
   const gate = timeout.placement === "gate";
   const badge = flow.standalone ? <Badge variant="warning" title="Drag the Route to ➔ port of an Incoming Model Request block onto this block">no trigger yet</Badge> : timeout.placement === "loose" ? <Badge variant="destructive">not connected</Badge> : <Badge variant="warning">{gate ? "switch" : "after server 1"}</Badge>;
   return (
     <div className="relative" data-testid="timeout-node">
-      <Handle id="in" type="target" position={Position.Left} style={{ ...handleStyle("hsl(var(--muted-foreground))"), top: 24 }} />
+      <Handle id="in" type="target" position={Position.Left} style={inputStyle} />
       <Frame accent="border-amber-500/60 text-amber-600 dark:text-amber-300" active={active} sim={sim} conflict={Boolean(handles?.conflict)} title="Timeout Switch" step={5} kind="If Slow ➔ Reroute" icon={Timer} badge={badge} onRemove={() => onChange(removeTimeoutBlock(flow))} removeLabel="Remove Timeout block">
         <p className="text-xs text-muted-foreground">Connect to server 1. If it does not respond within the time below, cancel it and connect to server 2 instead.</p>
         {handles && <HandlesChips flow={flow} handles={handles} onChange={onChange} />}
@@ -1468,12 +1508,79 @@ function EmptyCanvasCard({ workspace, strict }: { workspace: string | null; stri
   );
 }
 
-function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModels, savingKey, onChange, onActivate, onSave, onSaveCards, onDiscard, onDelete, onOpenBuilder, onWorkspaceChange, onDeleteWorkspace, autoRouting, fullscreen, onToggleFullscreen }: FlowCanvasProps & { fullscreen: boolean; onToggleFullscreen: () => void }) {
+function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModels, savingKey, onChange: rawOnChange, onActivate, onSave, onSaveCards, onDiscard: rawOnDiscard, onDelete, onOpenBuilder, onWorkspaceChange, onDeleteWorkspace, autoRouting, fullscreen, onToggleFullscreen }: FlowCanvasProps & { fullscreen: boolean; onToggleFullscreen: () => void }) {
   const { screenToFlowPosition, fitView } = useReactFlow();
   const theme = useAppTheme();
   const canvasRef = useRef<HTMLDivElement>(null);
   const cascade = useRef(0);
   const byId = useMemo(() => new Map(backends.map((b) => [b.id, b])), [backends]);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // ---- undo (Ctrl/Cmd+Z, or the toolbar's Undo): every canvas action is one step back to the flows, block positions
+  // and test blocks it changed. Saving or deleting rules (server writes) clears it: those are not undone here.
+  const undoStack = useRef<UndoStep[]>([]);
+  const pendingStep = useRef<UndoStep | null>(null);
+  const replaying = useRef(false);
+  const [undoDepth, setUndoDepth] = useState(0);
+  const allFlowsRef = useRef(allFlows);
+  allFlowsRef.current = allFlows;
+  /** The step the current action adds to (everything one event handler changes is one step). */
+  const currentStep = useCallback((): UndoStep => {
+    if (pendingStep.current) return pendingStep.current;
+    const step: UndoStep = { flows: new Map(), at: Date.now() };
+    pendingStep.current = step;
+    queueMicrotask(() => {
+      pendingStep.current = null;
+      if (!step.flows.size && !step.positions && !step.tests) return;
+      // typing into one block (a model name, say) is one step, not one per key
+      const only = (s: UndoStep) => (!s.positions && !s.tests && s.flows.size === 1 ? [...s.flows.keys()][0] : null);
+      const previous = undoStack.current[undoStack.current.length - 1];
+      if (previous && only(step) && only(step) === only(previous) && step.at - previous.at < 800) {
+        previous.at = step.at;
+        return;
+      }
+      undoStack.current = [...undoStack.current.slice(-49), step];
+      setUndoDepth(undoStack.current.length);
+    });
+    return step;
+  }, []);
+  const clearUndo = useCallback(() => {
+    undoStack.current = [];
+    setUndoDepth(0);
+  }, []);
+  const trackFlow = useCallback(
+    (key: string) => {
+      if (replaying.current) return;
+      const step = currentStep();
+      if (!step.flows.has(key)) step.flows.set(key, allFlowsRef.current.find((f) => f.key === key) ?? null);
+    },
+    [currentStep],
+  );
+  const onChange = useCallback(
+    (flow: Flow) => {
+      trackFlow(flow.key);
+      rawOnChange(flow);
+    },
+    [trackFlow, rawOnChange],
+  );
+  const onDiscard = useCallback(
+    (flow: Flow) => {
+      trackFlow(flow.key);
+      rawOnDiscard(flow);
+    },
+    [trackFlow, rawOnDiscard],
+  );
+  // Rules saved or deleted elsewhere (or reloaded): the steps before that no longer apply.
+  const savedIds = allFlows.map((f) => f.routeId).filter((id) => id !== null).sort().join(",");
+  useEffect(() => clearUndo(), [savedIds, clearUndo]);
+
+  // ---- what the last connection did not do, or did besides (shown in the readout, gone after a while)
+  const [notice, setNotice] = useState<{ text: string; tone: "warning" | "info" } | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 9000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   // ---- workspaces: named groups of flows; the canvas shows one tab at a time (or All Flows)
   const [customWorkspaces, setCustomWorkspaces] = useState<string[]>(() => readList(WORKSPACES_KEY));
@@ -1555,13 +1662,19 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
 
   const flowsByKey = useMemo(() => new Map(flows.map((f) => [f.key, f])), [flows]);
   const [positions, setPositions] = useState<PositionMap>(() => loadPositions());
+  const positionsRef = useRef(positions);
+  positionsRef.current = positions;
   const storePositions = useCallback((update: (p: PositionMap) => PositionMap) => {
+    if (!replaying.current) {
+      const step = currentStep();
+      step.positions ??= positionsRef.current;
+    }
     setPositions((p) => {
       const next = update(p);
       savePositions(next);
       return next;
     });
-  }, []);
+  }, [currentStep]);
   // All Flows: one band per workspace, so blocks placed on different tabs never overlap.
   const laid = useMemo(() => layoutFlows(flows, positions, { bands: workspace === null }), [flows, positions, workspace]);
   /** Default spot of the Smart Auto-Routing card: below every rule, as it is evaluated after all of them. */
@@ -1581,6 +1694,14 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   // ---- test request blocks (live simulator): real blocks on the canvas, as many as wanted, each wired into a
   // trigger (or not) with its own inputs, run and result
   const [tests, setTests] = useState<TestBlock[]>(readTestBlocks);
+  const testsRef = useRef(tests);
+  testsRef.current = tests;
+  /** Test blocks added, removed, moved or wired: a step of the undo too. */
+  const trackTests = useCallback(() => {
+    if (replaying.current) return;
+    const step = currentStep();
+    step.tests ??= testsRef.current;
+  }, [currentStep]);
   const aborts = useRef(new Map<string, AbortController>());
   useEffect(() => {
     const running = aborts.current;
@@ -1590,10 +1711,11 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   const patchBlock = useCallback((id: string, update: (t: TestBlock) => TestBlock) => setTests((list) => list.map((t) => (t.id === id ? update(t) : t))), []);
   const patchRun = useCallback((id: string, patch: Partial<TestRun>) => patchBlock(id, (t) => ({ ...t, run: { ...t.run, ...patch } })), [patchBlock]);
   const removeTest = useCallback((id: string) => {
+    trackTests();
     aborts.current.get(id)?.abort();
     aborts.current.delete(id);
     setTests((list) => list.filter((t) => t.id !== id));
-  }, []);
+  }, [trackTests]);
   const connectedOf = useCallback((t: TestBlock) => (t.target ? (allFlows.find((f) => f.key === t.target) ?? null) : null), [allFlows]);
   // A draft that gets saved comes back under a new key (route-N): follow it instead of dropping the wire; and the
   // remembered model follows the wired trigger.
@@ -1616,7 +1738,13 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       return changed ? next : list;
     });
   }, [allFlows]);
-  const connectTest = useCallback((id: string, flow: Flow) => patchBlock(id, (t) => ({ ...t, target: flow.key, targetModel: flow.model.trim() })), [patchBlock]);
+  const connectTest = useCallback(
+    (id: string, flow: Flow) => {
+      trackTests();
+      patchBlock(id, (t) => ({ ...t, target: flow.key, targetModel: flow.model.trim() }));
+    },
+    [patchBlock, trackTests],
+  );
   // One simulation per test that ran, newest first. The moment a run ends (completion event, error or abort)
   // every glow and moving dot of its path stops.
   const sims = useMemo(
@@ -1640,8 +1768,6 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     },
     [allFlows, dirtyKeys],
   );
-  const testsRef = useRef(tests);
-  testsRef.current = tests;
   const sendTest = useCallback(
     async (id: string) => {
       const block = testsRef.current.find((t) => t.id === id);
@@ -1821,12 +1947,15 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       (spec.type === "group" && flow.kind === "group") ||
       (spec.type === "timeout" && flow.kind === "direct" && flow.timeout?.placement === "gate"));
 
+  // "Race with…" needs the blocks on screen (React Flow's nodes, made from these): passed down as a stable callback.
+  const convertRef = useRef<(flow: Flow, to: "race" | "balancer") => void>(() => {});
+  const onConvert = useCallback((flow: Flow, to: "race" | "balancer") => convertRef.current(flow, to), []);
   const layoutNodes = useMemo<CanvasNode[]>(() => {
     const list: CanvasNode[] = laid.nodes.map((spec) => {
       const flow = flowsByKey.get(spec.flowKey)!;
       const cards = cardsOf(allFlows, flow);
       const active = activeKey === flow.key || Boolean(sharers.get(spec.id)?.some((s) => s.flow.key === activeKey)) || (spec.type === "trigger" && cards.some((c) => c.key === activeKey));
-      const shared: Shared = { flow, backends, allModels, active, dirty: cards.some((c) => dirtyKeys.has(c.key)), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow, onTune: openTuning, handles: isCardBlock(spec, flow) ? handlesByFlow.get(flow.key) : undefined, cardCount: cards.length };
+      const shared: Shared = { flow, backends, allModels, active, dirty: cards.some((c) => dirtyKeys.has(c.key)), workspaces, sim: simTone(spec), onChange: change, onRemoveFlow: removeFlow, onTune: openTuning, handles: isCardBlock(spec, flow) ? handlesByFlow.get(flow.key) : undefined, cardCount: cards.length, onConvert };
       if (spec.type === "trigger") return { id: spec.id, type: "trigger", position: spec.position, data: shared, draggable: true, deletable: false } as TriggerNode;
       if (spec.type === "race") return { id: spec.id, type: "race", position: spec.position, data: shared, draggable: true } as RaceNode;
       if (spec.type === "timeout") return { id: spec.id, type: "timeout", position: spec.position, data: shared, draggable: true } as TimeoutNode;
@@ -1844,7 +1973,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
       list.push({ id: testNodeId(t.id), type: "test", position: { x: t.x, y: t.y }, data: { test: t.run, models: allModels, connected, draft, routeLabel: routeLabelOf(t), onChange: (patch) => patchRun(t.id, patch), onSend: () => void sendTest(t.id), onRemove: () => removeTest(t.id) }, draggable: true } as TestNode);
     }
     return list;
-  }, [laid, flowsByKey, allFlows, backends, allModels, activeKey, dirtyKeys, workspaces, simTone, sharers, change, removeFlow, openTuning, handlesByFlow, showAuto, autoRouting, positions, autoHome, tests, connectedOf, routeLabelOf, patchRun, sendTest, removeTest]);
+  }, [laid, flowsByKey, allFlows, backends, allModels, activeKey, dirtyKeys, workspaces, simTone, sharers, change, removeFlow, openTuning, handlesByFlow, onConvert, showAuto, autoRouting, positions, autoHome, tests, connectedOf, routeLabelOf, patchRun, sendTest, removeTest]);
 
   // React Flow owns the node objects (measured size, selection, the position while dragging). Every new layout
   // is merged into them instead of replacing them, so a health check, a WebSocket event or a reload of the rules
@@ -1874,6 +2003,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   const deleteEdge = useCallback(
     (edgeId: string) => {
       if (edgeId.startsWith("test-wire:")) {
+        trackTests();
         patchBlock(edgeId.slice("test-wire:".length), (t) => ({ ...t, target: null, targetModel: undefined }));
         return;
       }
@@ -1887,7 +2017,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         return next;
       });
     },
-    [edgeMeta, flowsByKey, change, patchBlock],
+    [edgeMeta, flowsByKey, change, patchBlock, trackTests],
   );
 
   const edges = useMemo<WireEdge[]>(() => {
@@ -1922,13 +2052,17 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         const hit = c.target ? parseNodeId(c.target) : null;
         const flow = hit?.kind === "trigger" ? flowsByKey.get(hit.flowKey) : undefined;
         if (flow) connectTest(c.source!.slice("test:".length), flow);
+        else setNotice({ text: "A Test Request block's Send Test ➔ goes into the ⬅ Test Input port of an Incoming Model Request block.", tone: "warning" });
         return;
       }
+      // A wire is never refused silently: whatever does not connect says why, in the readout.
+      const refuse = (text: string) => setNotice({ text, tone: "warning" });
       const src = c.source ? parseNodeId(c.source) : null;
       const dst = c.target ? parseNodeId(c.target) : null;
-      if (!src || !dst || dst.kind === "trigger") return;
+      if (!src || !dst) return refuse("That is not a block this canvas knows: drop the wire on a block.");
+      if (dst.kind === "trigger") return refuse("An Incoming Model Request block is where a rule starts: wire its Route to ➔ port into a block instead (Test Request blocks go into its ⬅ Test Input).");
       const flow = flowsByKey.get(src.flowKey);
-      if (!flow) return;
+      if (!flow) return refuse("That block is not on this canvas any more.");
       const target = dst.kind === "step" ? dst.stepKey! : dst.kind;
       const handle: FlowHandle | null =
         src.kind === "trigger" ? "trigger:out"
@@ -1937,46 +2071,50 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         : src.kind === "timeout" ? (c.sourceHandle === "primary" ? "timeout:primary" : "timeout:slow")
         : src.kind === "group" ? "group:unavailable"
         : c.sourceHandle === "unavailable" ? "server:unavailable" : null;
-      if (!handle) return;
+      if (!handle) return refuse("Drag from a block's output port (on its right) into another block.");
       const source = { handle, stepKey: src.stepKey };
       const cards = cardsOf(allFlows, flow);
+      const done = (wired: { refused?: string; note?: string }, key: string) => {
+        if (wired.note) setNotice({ text: wired.note, tone: "info" });
+        onActivate(key);
+      };
       if (handle === "trigger:out" && cards.some(hasCard)) {
         // The trigger already has a card: the block it is wired into becomes another card (one rule for the request
         // types that card handles). Never a race and never merged into the cards there are.
         const result = wireCard(allFlows, flow, { nodeId: c.target!, flowKey: dst.flowKey, kind: dst.kind, stepKey: dst.stepKey }, byId, (id) => nodes.find((n) => n.id === id)?.position);
-        if ("refused" in result) return;
+        if ("refused" in result) return refuse(result.refused);
         const [first, ...rest] = result.changes;
         if (rest.length) change(first);
         else onChange(first);
         rest.forEach((f) => onChange(f));
+        const handles = result.card.appliesTo?.length ? scopeLabel(result.card.appliesTo) : "nothing yet (pick its server)";
+        setNotice({ text: `Added a card for ${flow.model.trim() || "this trigger"}: it handles ${handles}. Change it with the Handles chips on the card.`, tone: "info" });
         onActivate(result.card.key);
         return;
       }
       if (src.flowKey !== dst.flowKey) {
-        // A wire into a standalone block (dropped without a trigger): its blocks join this flow where they stand.
         const other = flowsByKey.get(dst.flowKey);
-        if (!other) return;
+        if (!other) return refuse("That block is not on this canvas any more.");
         if (!other.standalone) {
           // A Route to Server block of another rule: this rule is wired into the same block (no duplicate block).
           const host = dst.kind === "step" ? findStep(other, dst.stepKey!) : null;
-          if (!host || host.slot === "loose") return;
-          const next = linkBlock(flow, source, host.step, c.target!);
-          if (next === flow) return;
-          onChange(next);
-          onActivate(flow.key);
-          return;
+          if (!host || host.slot === "loose") return refuse(`That block belongs to the rule for ${other.model.trim() || "another model"}: only its wired Route to Server blocks can be shared.`);
+          const wired = linkBlockWhy(flow, source, host.step, c.target!);
+          if (wired.refused) return refuse(wired.refused);
+          onChange(wired.flow);
+          return done(wired, flow.key);
         }
-        // Every block keeps the exact spot it has on screen: wiring never moves anything.
-        const next = connectAcross(flow, source, other, target, (id) => nodes.find((n) => n.id === id)?.position ?? laid.nodes.find((n) => n.id === id)?.position);
-        if (next === flow) return;
-        onChange(next);
+        // A wire into a standalone block (dropped without a trigger): its blocks join this flow where they stand.
+        const wired = connectAcrossWhy(flow, source, other, target, (id) => nodes.find((n) => n.id === id)?.position ?? laid.nodes.find((n) => n.id === id)?.position);
+        if (wired.refused) return refuse(wired.refused);
+        onChange(wired.flow);
         onDiscard(other);
-        onActivate(flow.key);
-        return;
+        return done(wired, flow.key);
       }
-      const next = connectBlocks(flow, source, target);
-      if (next !== flow) onChange(next);
-      onActivate(flow.key);
+      const wired = connect(flow, source, target);
+      if (wired.refused) return refuse(wired.refused);
+      onChange(wired.flow);
+      done(wired, flow.key);
     },
     [flowsByKey, allFlows, byId, laid, nodes, change, onChange, onDiscard, onActivate, connectTest],
   );
@@ -2012,28 +2150,115 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     return { x: center.x + step, y: center.y - 140 + step };
   }, [screenToFlowPosition]);
 
+  /** Every block on screen as a box (measured by React Flow, else its usual size): where nothing new may land. */
+  const takenBoxes = useCallback(
+    (except?: string) =>
+      nodes
+        .filter((n) => !n.id.startsWith(BAND_PREFIX) && n.id !== except)
+        .map((n) => ({ x: n.position.x, y: n.position.y, w: n.measured?.width ?? (isTestNode(n.id) ? TEST_NODE_W : n.type === "auto" ? NODE_W + 140 : NODE_W), h: n.measured?.height ?? NODE_H })),
+    [nodes],
+  );
+  /** Every block keeps the spot it has on screen: a new block or a new card never makes another one move. */
+  const pinEverything = useCallback(() => storePositions((p) => pinPositions(p, nodes.filter((n) => !isTestNode(n.id) && !n.id.startsWith(BAND_PREFIX)).map(toStored), [])), [nodes, storePositions, toStored]);
+
   const addBlock = useCallback(
     (type: BlockType, pos?: FlowPosition) => {
-      // Dropped: exactly where the user let go (the block is centred under the pointer). Clicked: in the middle of
-      // the visible canvas. Nothing is pushed below the other rules.
+      // Dropped: where the user let go (the block centred under the pointer), or the nearest free spot when that is
+      // on another block. Clicked: in the middle of the visible canvas, on a free spot. Nothing else moves, nothing is
+      // wired and nothing is raced or balanced on its own.
       const spot = pos ?? viewportSpot();
+      const taken = takenBoxes();
+      pinEverything();
       if (type === "test") {
-        // Any number of Test Request blocks, each with its own run. Clicked with a rule selected: already wired
-        // into that rule.
+        // Any number of Test Request blocks, each with its own run. Clicked (never dropped) with a rule selected: wired
+        // into that rule, which the readout says (Ctrl+Z takes it back).
         const selected = !pos && activeKey ? flowsByKey.get(activeKey) : undefined;
-        const at = spot ? { x: spot.x - TEST_NODE_W / 2, y: spot.y - 20 } : { x: -TEST_NODE_W - 120, y: 0 };
+        const at = spot ? freeSpot({ x: spot.x - TEST_NODE_W / 2, y: spot.y - 20 }, { w: TEST_NODE_W, h: 520 }, taken) : { x: -TEST_NODE_W - 120, y: 0 };
+        trackTests();
         setTests((list) => [...list, { id: newTestId(), ...at, target: selected?.key ?? null, targetModel: selected?.model.trim(), run: { ...EMPTY_TEST } }]);
+        if (selected) setNotice({ text: `The Test Request block is wired into the selected rule (${selected.model.trim() || "unnamed"}): drag its wire elsewhere, or press Ctrl+Z.`, tone: "info" });
         return;
       }
       // Every block lands on its own, in the open workspace tab. Route to Server, Race Servers and Timeout come
       // without any trigger: the user wires an Incoming Model Request block's "Route to ➔" into them when ready.
-      const at = spot ? { x: spot.x - NODE_W / 2, y: spot.y - 20 } : undefined;
+      const at = spot ? freeSpot({ x: spot.x - NODE_W / 2, y: spot.y - 20 }, { w: NODE_W, h: NODE_H }, taken) : undefined;
       const flow = type === "trigger" ? newFlow({ workspace: targetWorkspace, triggerPos: at }) : standaloneBlock(type, targetWorkspace, at);
       onChange(flow);
       onActivate(flow.key);
     },
-    [activeKey, allFlows, flowsByKey, onChange, onActivate, targetWorkspace, viewportSpot],
+    [activeKey, flowsByKey, onChange, onActivate, targetWorkspace, viewportSpot, takenBoxes, pinEverything, trackTests],
   );
+
+  /** "Race with…" / "Load-balance with…": a Race or Load Balancer block takes the server's place in front of it, the
+   * server moves one column on, and a second (blank) server joins it. Explicit, and one step of the undo. */
+  const convertCard = useCallback(
+    (flow: Flow, to: "race" | "balancer") => {
+      if (flow.kind !== "direct" || !flow.primary) return;
+      const primaryId = nodeId.step(flow.key, flow.primary.key);
+      const at = nodes.find((n) => n.id === primaryId)?.position ?? laid.nodes.find((n) => n.id === primaryId)?.position ?? { x: 0, y: 0 };
+      const size = { w: NODE_W, h: NODE_H };
+      const taken = [...takenBoxes(primaryId), { x: at.x, y: at.y, ...size }];
+      const serverAt = freeSpot({ x: at.x + COLUMN_X[1], y: at.y }, size, taken);
+      const blankAt = freeSpot({ x: serverAt.x, y: serverAt.y + RACE_STEP_H }, size, [...taken, { ...serverAt, ...size }]);
+      const server = { ...flow.primary, timeoutSeconds: undefined };
+      const blank = newStep();
+      const next: Flow =
+        to === "race"
+          ? { ...flow, kind: "race", primary: null, race: [server, blank], raceStrategy: flow.raceStrategy ?? "complete" }
+          : { ...flow, kind: "balancer", primary: null, fallback: null, race: [server, blank], loose: [...flow.loose, ...(flow.fallback ? [flow.fallback] : [])], balancer: {} };
+      const blockId = to === "race" ? nodeId.race(flow.key) : nodeId.balancer(flow.key);
+      pinEverything();
+      storePositions((p) => ({ ...p, [blockId]: at, [primaryId]: serverAt, [nodeId.step(flow.key, blank.key)]: blankAt }));
+      onChange(next);
+      onActivate(flow.key);
+      const notes = [
+        to === "race" ? "Race block added: pick the second server to race." : "Load Balancer added: pick the second backend.",
+        to === "balancer" && flow.fallback ? "A load balancer has no backup port: the backup server is now unconnected." : "",
+        flow.timeout ? "A Timeout block works with Route to Server blocks only: remove it, or the new block." : "",
+      ].filter(Boolean);
+      setNotice({ text: notes.join(" "), tone: notes.length > 1 ? "warning" : "info" });
+    },
+    [nodes, laid, takenBoxes, pinEverything, storePositions, onChange, onActivate],
+  );
+
+  convertRef.current = convertCard;
+
+  /** Ctrl/Cmd+Z, the toolbar's Undo: back to before the last canvas action. */
+  const undo = useCallback(() => {
+    const step = undoStack.current.pop();
+    setUndoDepth(undoStack.current.length);
+    if (!step) return;
+    replaying.current = true;
+    try {
+      for (const [key, before] of step.flows) {
+        const now = allFlowsRef.current.find((f) => f.key === key);
+        if (before) rawOnChange(before);
+        else if (now) rawOnDiscard(now);
+      }
+      if (step.positions) {
+        setPositions(step.positions);
+        savePositions(step.positions);
+      }
+      if (step.tests) setTests(step.tests);
+    } finally {
+      replaying.current = false;
+    }
+    setNotice({ text: "Undone.", tone: "info" });
+  }, [rawOnChange, rawOnDiscard]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "z") return;
+      const focused = document.activeElement as HTMLElement | null;
+      // a text field keeps its own undo; a dialog or another part of the page is not the canvas
+      if (focused && (focused.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(focused.tagName))) return;
+      if (focused && focused !== document.body && !rootRef.current?.contains(focused)) return;
+      if (!undoStack.current.length) return;
+      e.preventDefault();
+      undo();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [undo]);
 
   /** "Auto-Arrange": tidy every rule of this view into its own band (only when the user asks for it). */
   const arrange = useCallback(() => {
@@ -2049,6 +2274,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     async (cards: Flow[]) => {
       const saved = await onSaveCards?.(cards);
       if (!saved) return;
+      clearUndo();
       storePositions((p) => {
         const trigger = p[nodeId.trigger(cards[0].key)] ?? cards[0].triggerPos;
         let next = p;
@@ -2060,7 +2286,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         return trigger && host ? { ...next, [nodeId.trigger(`route-${host.id}`)]: trigger } : next;
       });
     },
-    [onSaveCards, storePositions],
+    [onSaveCards, storePositions, clearUndo],
   );
 
   /** Saving gives a draft new keys (route-N): its blocks keep the spots the user gave them. */
@@ -2068,10 +2294,11 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     async (flow: Flow) => {
       const saved = await onSave(flow);
       if (!saved) return;
+      clearUndo();
       const stored = flowFromRoute(saved, timeoutStyleOf(flow) ?? undefined);
       storePositions((p) => migratePositions(p, flow, stored));
     },
-    [onSave, storePositions],
+    [onSave, storePositions, clearUndo],
   );
 
   const onDrop = useCallback(
@@ -2099,7 +2326,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   const tabClass = (on: boolean) => cn("inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors", on ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground");
 
   return (
-    <div className={cn("grid", fullscreen ? "h-full grid-rows-[auto_1fr]" : "")}>
+    <div ref={rootRef} className={cn("grid", fullscreen ? "h-full grid-rows-[auto_1fr]" : "")}>
       {/* workspace tabs */}
       <div className="flex flex-wrap items-center gap-1 border-b border-border bg-card px-3 py-2" role="tablist" aria-label="Flow workspaces">
         <span className="mr-1 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground" title="Workspaces & Flows">
@@ -2219,6 +2446,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
             onNodeDragStop={(_, node, dragged) => {
               const all = dragged.length ? dragged : [node];
               const moved = all.filter((n) => !isTestNode(n.id));
+              if (all.some((n) => isTestNode(n.id))) trackTests();
               for (const t of all.filter((n) => isTestNode(n.id))) patchBlock(t.id.slice("test:".length), (b) => ({ ...b, x: t.position.x, y: t.position.y }));
               if (!moved.length) return;
               // Free 2D placement, per node id: the dragged blocks stay exactly where they were let go, and every
@@ -2250,6 +2478,9 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
           </ReactFlow>
           {/* toolbar */}
           <div className="absolute right-3 top-3 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-md backdrop-blur">
+            <Button variant="ghost" size="icon-sm" aria-label="Undo" title="Undo the last canvas action (Ctrl+Z)" onClick={undo} disabled={undoDepth === 0} data-testid="canvas-undo">
+              <Undo2 className="h-4 w-4" />
+            </Button>
             <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2 text-xs" aria-label="Auto-Arrange" title="Tidy every rule of this view into its own row (blocks you placed by hand are moved)" onClick={arrange}>
               <LayoutDashboard className="h-4 w-4" /> Auto-Arrange
             </Button>
@@ -2264,6 +2495,15 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
           <div className="absolute inset-x-3 bottom-3 grid gap-2">
             {/* live readout */}
             <div className="rounded-lg border border-border bg-background/95 p-3 shadow-lg backdrop-blur" data-testid="flow-readout">
+              {notice && (
+                <p role="status" data-testid="canvas-notice" className={cn("mb-2 flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-xs", notice.tone === "warning" ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300" : "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300")}>
+                  {notice.tone === "warning" ? <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden /> : null}
+                  <span className="min-w-0 flex-1">{notice.text}</span>
+                  <button type="button" aria-label="Dismiss" className="shrink-0 rounded p-0.5 hover:bg-background/60" onClick={() => setNotice(null)}>
+                    <X className="h-3 w-3" />
+                  </button>
+                </p>
+              )}
               {active && sentence ? (
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="min-w-0 flex-1">
