@@ -15,6 +15,7 @@
         "chat",
         "completions",
         "embeddings",
+        "stt",
         "tts"
       ],
       "default": [
@@ -29,11 +30,10 @@
       ],
       "reasons": {
         "classify": "llama.cpp's server has no classification endpoint (/reranking and /v1/systemone are something else)",
-        "stt": "llama.cpp's server transcribes only over its realtime WebSocket, which RMT does not speak",
         "image": "llama.cpp's server has no image endpoint",
         "video": "llama.cpp's server has no video endpoint"
       },
-      "source": "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md",
+      "source": "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server.cpp (route registrations) and tools/server/README.md",
       "checked": "2026-12-15"
     },
     "vllm": {
@@ -85,7 +85,7 @@
         "image": "Ollama's OpenAI-compatible API documents no image endpoint",
         "video": "Ollama has no video endpoint"
       },
-      "source": "https://docs.ollama.com/api/openai-compatibility",
+      "source": "https://docs.ollama.com/api/openai-compatibility and https://github.com/ollama/ollama/blob/main/server/routes.go",
       "checked": "2026-12-15"
     },
     "strata": {
@@ -109,7 +109,7 @@
         "tts": "Strata has no text to speech endpoint",
         "video": "Strata has no video endpoint"
       },
-      "source": "https://github.com/Niko1221/Strata (docs/AI_REFERENCE.md, terminal/serve/server.py)",
+      "source": "https://github.com/Niko1221/Strata (terminal/serve/server.py Handler._post, serve/images.py, docs/AI_REFERENCE.md)",
       "checked": "2026-12-15"
     },
     "openai_compat": {

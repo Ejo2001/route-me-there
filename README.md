@@ -470,7 +470,7 @@ on the same rules, keys, quotas, queue and topology, the **media** and **classif
 <!-- capability-matrix:start -->
 | Provider | Chat | Completions | Embeddings | Classify | STT | TTS | Image | Video |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
-| llama.cpp | ✅ | ✅ | ✅ | — | — | ➕ | — | — |
+| llama.cpp | ✅ | ✅ | ✅ | — | ➕ | ➕ | — | — |
 | vLLM | ✅ | ✅ | ✅ | ➕ | ➕ | — | — | — |
 | Ollama | ✅ | ✅ | ✅ | — | ➕ | ➕ | — | — |
 | Strata | ✅ | — | — | — | — | — | ➕ | — |

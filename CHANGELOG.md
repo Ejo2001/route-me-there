@@ -73,8 +73,10 @@ the database, environment variables, ports or established UI features
 ### Changed
 
 - New backends are checked against the capability matrix (the old rules let llama.cpp, vLLM and Ollama be given
-  anything). Highlights: llama.cpp keeps text to speech, vLLM speech to text (and classification), Ollama speech to
-  text and text to speech, but none of them images or video; Strata offers chat and images; OpenAI no longer offers
+  anything). Highlights: llama.cpp keeps speech to text and text to speech (llama-server's own
+  `/v1/audio/transcriptions` and `/v1/audio/speech`), vLLM speech to text (and classification), Ollama speech to text
+  and text to speech, but none of them images or video; Strata offers chat and images (with an "images" section in
+  its config); OpenAI no longer offers
   completions (its last completion models shut down on 2026-09-28) or video (its Videos API shut down on
   2026-09-24); Anthropic offers chat and completions.
   Existing servers are not affected: a server without stored capabilities is sent exactly what it was before, and a

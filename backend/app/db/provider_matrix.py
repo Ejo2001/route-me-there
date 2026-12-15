@@ -49,15 +49,16 @@ def _no(name: str, *capabilities: str, what: str = "endpoint") -> dict[str, str]
 
 
 PROVIDER_MATRIX: dict[str, ProviderSupport] = {
-    # llama-server README (tools/server/README.md, master): /v1/chat/completions, /v1/completions, /v1/embeddings and,
-    # for models that can generate audio, an OpenAI-shaped /v1/audio/speech. Speech to text only over its realtime
-    # WebSocket; no image, video or classification endpoint (/v1/systemone is a decision API, not classification).
+    # llama-server (tools/server/server.cpp, master, server_register_routes): POST /v1/chat/completions,
+    # /v1/completions, /v1/embeddings, and for models that can generate or hear audio POST /v1/audio/speech (README
+    # "POST /v1/audio/speech: OpenAI-compatible Speech API", also /tts) and POST /v1/audio/transcriptions (registered
+    # next to it; the README mentions it with the transcription prompt), plus a realtime WebSocket. No image, video or
+    # classification endpoint (/reranking and /v1/systemone are something else).
     "llamacpp": ProviderSupport(
-        allowed=(*TEXT, "tts"), default=TEXT, implicit=TEXT,
-        source="https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md", checked="2026-12-15",
+        allowed=(*TEXT, "stt", "tts"), default=TEXT, implicit=TEXT,
+        source="https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server.cpp (route registrations) and tools/server/README.md", checked="2026-12-15",
         reasons={
             "classify": "llama.cpp's server has no classification endpoint (/reranking and /v1/systemone are something else)",
-            "stt": "llama.cpp's server transcribes only over its realtime WebSocket, which RMT does not speak",
             **_no("llama.cpp's server", "image", "video"),
         },
     ),
@@ -73,11 +74,13 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
             **_no("vLLM", "video"),
         },
     ),
-    # Ollama OpenAI compatibility docs: /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/models,
-    # /v1/responses, /v1/audio/speech, /v1/audio/transcriptions and /v1/audio/translations. No images or video.
+    # Ollama OpenAI compatibility docs ("Endpoints"): /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/models,
+    # /v1/responses, /v1/audio/speech, /v1/audio/transcriptions and /v1/audio/translations; server/routes.go registers
+    # r.POST("/v1/audio/transcriptions"), r.POST("/v1/audio/translations") and r.POST("/v1/audio/speech") (speech
+    # needs a speech model, e.g. the docs' capabilities/speech page). No images or video.
     "ollama": ProviderSupport(
         allowed=(*TEXT, "stt", "tts"), default=TEXT, implicit=TEXT,
-        source="https://docs.ollama.com/api/openai-compatibility", checked="2026-12-15",
+        source="https://docs.ollama.com/api/openai-compatibility and https://github.com/ollama/ollama/blob/main/server/routes.go", checked="2026-12-15",
         reasons={
             "classify": "Ollama has no classification endpoint",
             "image": "Ollama's OpenAI-compatible API documents no image endpoint",
@@ -85,11 +88,13 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
         },
     ),
     # Strata (github.com/Niko1221/Strata 0.2.31, docs/AI_REFERENCE.md and terminal/serve/server.py): POST
-    # /v1/chat/completions, /v1/responses, /v1/messages, GET /v1/models, /health and, when its config has an "images"
-    # section, an OpenAI-shaped POST /v1/images/generations. No /v1/completions or /v1/embeddings.
+    # /v1/chat/completions, /v1/responses, /v1/messages, GET /v1/models, /health. Images: Handler._post dispatches
+    # `elif path == "/v1/images/generations": self._images(req)`, which answers 404 images_not_set_up unless the config
+    # has an "images" section (svc.images, set up by `setup --images`); serve/images.py takes OpenAI's request shape and
+    # answers OpenAI's (b64_json by default). No /v1/completions or /v1/embeddings.
     "strata": ProviderSupport(
         allowed=("chat", "image"), default=("chat",), implicit=TEXT,
-        source="https://github.com/Niko1221/Strata (docs/AI_REFERENCE.md, terminal/serve/server.py)", checked="2026-12-15",
+        source="https://github.com/Niko1221/Strata (terminal/serve/server.py Handler._post, serve/images.py, docs/AI_REFERENCE.md)", checked="2026-12-15",
         reasons={
             "completions": "Strata serves /v1/chat/completions but no /v1/completions",
             "embeddings": "Strata has no embeddings endpoint",

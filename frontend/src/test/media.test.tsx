@@ -69,10 +69,11 @@ describe("capabilities", () => {
   });
 
   it("mark only what a server was given beyond the matrix, never a server nobody customised", () => {
-    expect(outdatedCapabilities({ provider_type: "llamacpp", capabilities: ["chat", "stt"] }, M)).toEqual(["stt"]);
+    expect(outdatedCapabilities({ provider_type: "llamacpp", capabilities: ["chat", "image"] }, M)).toEqual(["image"]);
+    expect(outdatedCapabilities({ provider_type: "llamacpp", capabilities: ["chat", "stt"] }, M)).toEqual([]); // offered since 2026-12-15
     expect(outdatedCapabilities({ provider_type: "anthropic", capabilities: ["chat", "completions", "embeddings"] }, M)).toEqual([]);
     expect(outdatedCapabilities({ provider_type: "anthropic", capabilities: ["chat", "embeddings"] }, M)).toEqual(["embeddings"]);
-    expect(outdatedCapabilities({ provider_type: "llamacpp", capabilities: ["chat", "stt"] }, null)).toEqual([]);
+    expect(outdatedCapabilities({ provider_type: "llamacpp", capabilities: ["chat", "image"] }, null)).toEqual([]);
   });
 
   it("show as badges only when a server is more than an LLM server", () => {
@@ -173,15 +174,16 @@ describe("the backend modal", () => {
   it("keeps a capability stored before the matrix stopped offering it, with a warning, and saves it back", async () => {
     const fetchMock = saving();
     const onSaved = vi.fn();
-    render(<BackendModal open onOpenChange={() => {}} backend={{ ...llm, provider_type: "llamacpp", capabilities: ["chat", "stt"] }} onSaved={onSaved} />);
+    render(<BackendModal open onOpenChange={() => {}} backend={{ ...llm, provider_type: "llamacpp", capabilities: ["chat", "image"] }} onSaved={onSaved} />);
     showCapabilities();
-    expect(screen.getByLabelText("Speech to text")).toBeChecked();
-    expect(screen.getByLabelText("Speech to text")).not.toBeDisabled();
-    expect(screen.getByTestId("capability-outdated-stt")).toHaveTextContent("Kept from an earlier setup: llama.cpp's server transcribes only over its realtime WebSocket");
-    expect(screen.getByLabelText("Images")).toBeDisabled();
+    expect(screen.getByLabelText("Images")).toBeChecked();
+    expect(screen.getByLabelText("Images")).not.toBeDisabled();
+    expect(screen.getByTestId("capability-outdated-image")).toHaveTextContent("Kept from an earlier setup: llama.cpp's server has no image endpoint");
+    expect(screen.getByLabelText("Video (experimental)")).toBeDisabled();
+    expect(screen.getByLabelText("Speech to text")).not.toBeDisabled(); // llama-server transcribes over HTTP: offered
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ capabilities: ["chat", "stt"] });
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ capabilities: ["chat", "image"] });
   });
 
   it("starts a new server with what its provider serves once the matrix arrives", () => {
@@ -192,7 +194,8 @@ describe("the backend modal", () => {
     act(() => primeProviderMatrix(M));
     rerender(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
     expect(screen.getByLabelText("Chat")).toBeChecked();
-    expect(screen.getByLabelText("Speech to text")).toBeDisabled(); // llama.cpp: no speech to text endpoint
+    expect(screen.getByLabelText("Images")).toBeDisabled(); // llama.cpp: no image endpoint
+    expect(screen.getByLabelText("Speech to text")).not.toBeChecked(); // offered, never ticked by default
   });
 
   it("offers only what a media server can serve and refuses saving without a capability", async () => {

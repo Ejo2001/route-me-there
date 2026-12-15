@@ -44,7 +44,7 @@ def test_every_provider_has_a_consistent_row():
 @pytest.mark.parametrize(
     ("provider", "allowed", "missing"),
     [
-        ("llamacpp", {"chat", "completions", "embeddings", "tts"}, {"stt", "image", "video"}),
+        ("llamacpp", {"chat", "completions", "embeddings", "stt", "tts"}, {"image", "video", "classify"}),
         ("vllm", {"chat", "completions", "embeddings", "stt"}, {"tts", "image", "video"}),
         ("ollama", {"chat", "completions", "embeddings", "stt", "tts"}, {"image", "video"}),
         ("strata", {"chat", "image"}, {"completions", "embeddings", "stt", "tts", "video"}),
@@ -95,7 +95,7 @@ async def test_the_matrix_is_served_read_only_to_every_logged_in_account(client,
 @pytest.mark.parametrize(
     ("provider", "capabilities", "message"),
     [
-        ("llamacpp", ["chat", "stt"], "llamacpp servers cannot serve stt (llama.cpp's server transcribes only over its realtime WebSocket"),
+        ("llamacpp", ["chat", "image"], "llamacpp servers cannot serve image (llama.cpp's server has no image endpoint"),
         ("vllm", ["tts"], "vllm servers cannot serve tts"),
         ("openai", ["chat", "completions"], "openai servers cannot serve completions (OpenAI shut down the last /v1/completions models on 2026-09-28)"),
         ("openai", ["video"], "OpenAI shut down its Videos API (Sora) on 2026-09-24"),
@@ -127,24 +127,24 @@ async def _legacy(app, name: str, provider: str, capabilities: list[str] | None,
 
 
 async def test_stored_capabilities_the_matrix_no_longer_offers_are_kept(app, admin_client):
-    backend_id = await _legacy(app, "old-llama", "llamacpp", ["chat", "stt"], ["whisper-1"])
+    backend_id = await _legacy(app, "old-llama", "llamacpp", ["chat", "image"], ["sd-xl"])
     listed = {b["name"]: b for b in (await admin_client.get("/api/admin/backends")).json()}
-    assert listed["old-llama"]["capabilities"] == ["chat", "stt"]  # read as stored, never dropped
+    assert listed["old-llama"]["capabilities"] == ["chat", "image"]  # read as stored, never dropped
     resp = await admin_client.put(f"/api/admin/backends/{backend_id}", json={"name": "old-llama-2", "max_concurrent_requests": 3})
-    assert resp.status_code == 200 and resp.json()["capabilities"] == ["chat", "stt"]
+    assert resp.status_code == 200 and resp.json()["capabilities"] == ["chat", "image"]
     # the form sends its capabilities on every save: what was stored may stay, only what is added is checked
-    resp = await admin_client.put(f"/api/admin/backends/{backend_id}", json={"capabilities": ["chat", "stt", "embeddings"]})
-    assert resp.status_code == 200 and resp.json()["capabilities"] == ["chat", "embeddings", "stt"]
-    resp = await admin_client.put(f"/api/admin/backends/{backend_id}", json={"capabilities": ["chat", "stt", "image"]})
-    assert resp.status_code == 422 and "cannot serve image" in resp.text and "stt" not in resp.json()["detail"].split("(")[0]
+    resp = await admin_client.put(f"/api/admin/backends/{backend_id}", json={"capabilities": ["chat", "image", "embeddings"]})
+    assert resp.status_code == 200 and resp.json()["capabilities"] == ["chat", "embeddings", "image"]
+    resp = await admin_client.put(f"/api/admin/backends/{backend_id}", json={"capabilities": ["chat", "image", "video"]})
+    assert resp.status_code == 422 and "cannot serve video" in resp.text and "image" not in resp.json()["detail"].split("(")[0]
     # a server whose capabilities were dropped to the minimum can still be given back what it had
     resp = await admin_client.put(f"/api/admin/backends/{backend_id}", json={"capabilities": ["chat"]})
     assert resp.status_code == 200
-    resp = await admin_client.put(f"/api/admin/backends/{backend_id}", json={"capabilities": ["chat", "stt"]})
-    assert resp.status_code == 422 and "cannot serve stt" in resp.text
+    resp = await admin_client.put(f"/api/admin/backends/{backend_id}", json={"capabilities": ["chat", "image"]})
+    assert resp.status_code == 422 and "cannot serve image" in resp.text
     # moving it to another provider is a new configuration: checked against that provider in full
-    resp = await admin_client.put(f"/api/admin/backends/{backend_id}", json={"provider_type": "openai_compat", "capabilities": ["chat", "stt"]})
-    assert resp.status_code == 200 and resp.json()["capabilities"] == ["chat", "stt"]
+    resp = await admin_client.put(f"/api/admin/backends/{backend_id}", json={"provider_type": "openai_compat", "capabilities": ["chat", "image"]})
+    assert resp.status_code == 200 and resp.json()["capabilities"] == ["chat", "image"]
 
 
 async def test_null_capabilities_outside_the_matrix_are_kept_when_the_form_saves_them(app, admin_client):
