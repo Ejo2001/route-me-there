@@ -42,6 +42,9 @@ class ProviderType(str, enum.Enum):
     PIPER = "piper"  # OHF-Voice/piper1-gpl HTTP server: text to speech
     VOICEBOX = "voicebox"  # jamiepine/voicebox: text to speech and speech to text
     WHISPERCPP = "whispercpp"  # whisper.cpp server: speech to text
+    # Embedding / classifier servers.
+    TEI = "tei"  # Hugging Face text-embeddings-inference: embeddings, sequence classification (/predict)
+    INFINITY = "infinity"  # michaelfeil/infinity v3: embeddings, classification (/v1/classify)
 
 
 class BackendStatus(str, enum.Enum):

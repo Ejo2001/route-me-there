@@ -532,6 +532,50 @@ prompts & responses* on: no audio, transcript, image, prompt or video. Every req
 topology marks a media leg with an icon (🎤 🔊 🖼️ 🎬); the kiosk drops a media `endpoint` whenever it hides model
 names, like `⚙ tuned`.
 
+### 1.13 Classification: `POST /v1/classify`
+
+Sequence classifiers (models trained to answer one of their labels: `yes` / `no`, `positive` / `negative`,
+`safe` / `unsafe`, ...) are routed like everything else: keys, ACLs, quotas, rules, fallbacks, groups, load balancers,
+Wake-on-LAN, the gateway queue, the timeout switch and the topology. A server needs the `classify` capability, which is
+never part of what NULL means for any provider type: an existing server is never sent a classification until an admin
+ticks it.
+
+RMT's public contract is vLLM's classification API:
+
+```http
+POST /v1/classify
+{"model": "sentiment", "input": ["Loved the new café.", "This update broke everything."]}
+```
+
+```json
+{"id": "classify-…", "object": "list", "created": 1765700000, "model": "sentiment",
+ "data": [{"index": 0, "label": "positive", "probs": [0.06, 0.94], "num_classes": 2},
+          {"index": 1, "label": "negative", "probs": [0.91, 0.09], "num_classes": 2}],
+ "usage": {"prompt_tokens": 17, "total_tokens": 17, "completion_tokens": 0}}
+```
+
+`input` is one text or a list of 1 to 2048 texts (no token ids, no chat messages: anything else is a `400` before
+routing). `probs` are in the model's class order; `usage` is there when the server reports it. vLLM extensions such as
+`use_activation` and `truncate_prompt_tokens` pass through. The answer is JSON, emulated like chat (`model` is the
+requested name).
+
+| Provider type | Server | Mapping |
+|---|---|---|
+| `vllm` | vLLM's pooling API | `POST /classify` on the server root (a base URL ending in `/v1` loses that suffix), request and answer as they are |
+| `tei` | Hugging Face text-embeddings-inference | `POST /predict` with `inputs` as a batch of single texts (`[["a"], ["b"]]`; two bare strings would be one *pair*), `use_activation: false` → `raw_scores`, `truncate_prompt_tokens` → `truncate`. Its answer (per input every class as `{label, score}`, sorted by score; tokens in `x-compute-tokens`) is mapped to the shape above: `probs` in class-id order from `GET /info` (`model_type.classifier.id2label`, cached 5 minutes), with the class names alongside in `labels` (an RMT addition; without `/info` they keep TEI's order). The model name comes from `/info` too |
+| `infinity` | Infinity v3 | `POST /v1/classify`, request and answer as they are |
+| `openai_compat` | any server speaking vLLM's shape at `/v1/classify` | passed through |
+
+llama.cpp (its `/reranking` and `/v1/systemone` are something else), Ollama, OpenAI, Anthropic and Gemini serve no
+classification endpoint, so the capability matrix does not offer it to them.
+
+Classification goes through the media transport (`media_adapters`, `uses_adapter`), so a race rule balances it like
+media (one JSON answer, nothing to race), and a target's Advanced Settings send their custom headers and extra body
+(never replacing `input` / `inputs`); parameters and thinking do not apply. Unlike media it counts tokens: from the
+server's usage, else estimated from the input (~4 characters per token). The input and the returned labels are user
+content: they are stored only while *Log chat prompts & responses* is on, exactly like chat prompts
+(`request_content` = the input, `response_content` = the labels). The topology marks a classification leg 🏷️.
+
 ---
 
 ## 2. Concurrency & Queuing

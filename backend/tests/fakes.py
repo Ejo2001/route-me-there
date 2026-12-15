@@ -71,6 +71,27 @@ def gemini_speech_answer(audio: str) -> dict[str, Any]:
     }
 
 
+def classifier_probs(labels: list[str], text: str) -> list[float]:
+    """A fake sequence classifier's probabilities, in class-id order: "bad" texts lean to the first label."""
+    lean = 0 if "bad" in text.lower() else len(labels) - 1
+    rest = round(0.1 / max(1, len(labels) - 1), 6)
+    return [0.9 if i == lean else rest for i in range(len(labels))]
+
+
+def vllm_classification(model: Any, inputs: Any, labels: list[str]) -> dict[str, Any]:
+    """vLLM's POST /classify answer (docs.vllm.ai pooling models, Dec 2026)."""
+    texts = [inputs] if isinstance(inputs, str) else list(inputs or [])
+    data = []
+    for index, text in enumerate(texts):
+        probs = classifier_probs(labels, str(text))
+        data.append({"index": index, "label": labels[probs.index(max(probs))], "probs": probs, "num_classes": len(labels)})
+    tokens = sum(len(str(text).split()) + 2 for text in texts)
+    return {
+        "id": "classify-7c87cac407b749a6935d8c7ce2a8fba2", "object": "list", "created": 1745383065, "model": model, "data": data,
+        "usage": {"prompt_tokens": tokens, "total_tokens": tokens, "completion_tokens": 0, "prompt_tokens_details": None},
+    }
+
+
 def gemini_chunks(text_parts: tuple[str, ...] = ("Hel", "lo")) -> list[bytes]:
     """Gemini streamGenerateContent?alt=sse chunks."""
     out = []
@@ -164,6 +185,10 @@ class FakeBackend:
     # kind="gemini": how its speech answer carries the audio: "pcm" (raw L16, older models), "wav" (a WAV file, current
     # models) or "blocked" (no candidates, a prompt-feedback block reason)
     gemini_audio: str = "pcm"
+    # Classifiers (vLLM /classify, Infinity /v1/classify, kind="tei" /predict): the model's labels in class-id order; a
+    # text containing "bad" is the first label, anything else the last. tei_info=False: TEI's /info answers 404.
+    classifier_labels: list[str] = field(default_factory=lambda: ["negative", "positive"])
+    tei_info: bool = True
 
     requests: list[dict[str, Any]] = field(default_factory=list)
     health_probes: int = 0
@@ -243,6 +268,8 @@ class FakeTransport(httpx.AsyncBaseTransport):
         path = request.url.path
         if fb.kind in MEDIA_KINDS:
             return await self._handle_media(fb, request, path)
+        if fb.kind == "tei":
+            return await self._handle_tei(fb, request, path)
         if request.method == "GET":
             if fb.health_delay:
                 await asyncio.sleep(fb.health_delay)
@@ -277,6 +304,8 @@ class FakeTransport(httpx.AsyncBaseTransport):
             return httpx.Response(400, json={"error": {"message": "unknown field: stream_options"}}, request=request)
         if fb.status >= 400:
             return httpx.Response(fb.status, json=fb.error_body or {"error": {"message": "upstream failure"}}, request=request)
+        if path.endswith("/classify"):  # vLLM's /classify, Infinity's and custom servers' /v1/classify
+            return httpx.Response(200, json=fb.json_body or vllm_classification(payload.get("model"), payload.get("input"), fb.classifier_labels), request=request)
         if payload.get("stream") and not path.endswith("/embeddings") and not fb.ignore_stream:
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=FakeStream(fb), request=request)
         if fb.json_body is not None:
@@ -293,6 +322,41 @@ class FakeTransport(httpx.AsyncBaseTransport):
             }
         return httpx.Response(200, json=body, request=request)
 
+
+    async def _handle_tei(self, fb: FakeBackend, request: httpx.Request, path: str) -> httpx.Response:
+        """Hugging Face text-embeddings-inference (openapi.json of TEI 1.10): /health, /info, /predict, /v1/embeddings."""
+        if request.method == "GET":
+            if path == "/health":
+                return httpx.Response(fb.next_health_status(), request=request)
+            fb.requests.append({"path": path, "method": "GET", "headers": dict(request.headers), "auth": request.headers.get("authorization")})
+            if path == "/info" and fb.tei_info:
+                labels = fb.classifier_labels
+                return httpx.Response(200, json={
+                    "model_id": "SamLowe/roberta-base-sentiment", "model_sha": None, "model_dtype": "float16", "served_model_name": "sentiment",
+                    "model_type": {"classifier": {"id2label": {str(i): label for i, label in enumerate(labels)}, "label2id": {label: i for i, label in enumerate(labels)}}},
+                    "max_concurrent_requests": 512, "max_input_length": 512, "max_batch_tokens": 16384, "max_client_batch_size": 32,
+                    "auto_truncate": True, "tokenization_workers": 4, "version": "1.10.1",
+                }, request=request)
+            return httpx.Response(404, json={"error": "Not Found", "error_type": "not_found"}, request=request)
+        payload = json.loads(await request.aread() or b"{}")
+        fb.requests.append({"path": path, "body": payload, "headers": dict(request.headers), "auth": request.headers.get("authorization")})
+        fb.started = True
+        if fb.status >= 400:
+            return httpx.Response(fb.status, json=fb.error_body or {"error": "Inference failed", "error_type": "backend"}, request=request)
+        if path == "/predict":
+            inputs = payload.get("inputs")
+            batch = isinstance(inputs, list) and all(isinstance(i, list) for i in inputs)
+            texts = [i[0] for i in inputs] if batch else [inputs]
+            answers = []
+            for text in texts:
+                probs = classifier_probs(fb.classifier_labels, str(text))
+                ranked = sorted(zip(fb.classifier_labels, probs), key=lambda pair: -pair[1])  # TEI sorts by score
+                answers.append([{"label": label, "score": score} for label, score in ranked])
+            tokens = sum(len(str(text).split()) + 2 for text in texts)
+            return httpx.Response(200, json=answers if batch else answers[0], headers={"x-compute-tokens": str(tokens), "x-compute-type": "gpu+optimized"}, request=request)
+        if path == "/v1/embeddings":
+            return httpx.Response(200, json={"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.3, 0.4]}], "model": "text-embeddings-inference", "usage": {"prompt_tokens": 3, "total_tokens": 3}}, request=request)
+        return httpx.Response(404, json={"error": "Not Found", "error_type": "not_found"}, request=request)
 
     async def _handle_translated(self, fb: FakeBackend, request: httpx.Request, path: str) -> httpx.Response:
         """Anthropic / Gemini / native-Ollama personalities for the translator tests."""

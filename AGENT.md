@@ -217,6 +217,21 @@ audio, `tts`; `input` required, `speed` 0.25–4.0 checked before routing, `inva
 `/v1` path so the inference port and the alias serve them. `services/endpoints.py` is the single table (name, path,
 capability, body kind); `ProxyRequest.endpoint` carries the name (`audio.speech`, ...), stored in the existing
 `RequestLog.endpoint` column (NOT NULL since 0001, old rows hold chat / completions / embeddings).
+**Classification** (`POST /v1/classify`, `v1_proxy.classify`, `check_classify`: `input` a text or 1-2048 texts, else
+400 `invalid_request`): capability `classify`, vLLM's shape (see docs/ARCHITECTURE.md §1.13). Endpoint sets in
+`services/endpoints.py`: `TEXT_ENDPOINTS` (chat / completions / embeddings), `MEDIA_ENDPOINTS`, `ADAPTER_ENDPOINTS` =
+media + classify (sent by `media_transport.start_media_upstream`, `uses_adapter`: `_attempt`, races balance them,
+`target_settings` gives them headers + extra body only), `TOKEN_ENDPOINTS` = text + classify (`_record` estimates prompt
+tokens; no completion estimate for classify). Classify is NOT media: `_build_response` handles its JSON like a non-streamed
+chat answer (model emulation, usage, `extract_response_text` = the labels as JSON), `CONTENT_ENDPOINTS` includes it
+(input / labels stored only with `log_chat_content`, never when `ProxyRequest.store_content` is False). Adapters:
+`MediaAdapter` default → `/v1/classify` (`response="json"`, `MAX_CLASSIFY_RESPONSE_BYTES`; Infinity v3, custom),
+`VllmAdapter` → `/classify` with `UpstreamCall.root` (base URL without its `/v1`), `TeiAdapter` → `/predict` (batch of
+single texts) with `UpstreamCall.map_json(data, headers, ServerLink)` mapping TEI's label/score lists (probs in
+`/info` id2label order, cached `LABELS_TTL_SECONDS`, `labels` alongside, usage from `x-compute-tokens`) and
+discovery from `/info`. Provider types `tei` / `infinity` (health `/health`). The kiosk drops every non-text
+`endpoint` (media and classify) when it hides model names. Tests: `test_classify.py` (fakes: kind `openai` answers
+`/classify` vLLM-style, kind `tei`).
 **Capabilities** (migration 0017, `BackendServer.capabilities`, `JSON(none_as_null=True)`). **The capability matrix**
 `app/db/provider_matrix.py` (`PROVIDER_MATRIX`, one `ProviderSupport` per provider type, each citing its `source` and
 `checked` date; it imports nothing from `models`, which asserts every `ProviderType` has a row) is the only place that

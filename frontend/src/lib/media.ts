@@ -4,7 +4,7 @@
 import type { Backend, Capability, ProviderType } from "@/lib/api";
 import { providerSupport, type ProviderMatrix } from "@/lib/providers";
 
-export const CAPABILITIES: Capability[] = ["chat", "completions", "embeddings", "stt", "tts", "image", "video"];
+export const CAPABILITIES: Capability[] = ["chat", "completions", "embeddings", "classify", "stt", "tts", "image", "video"];
 /** What every server is sent unless told otherwise: an upgraded install keeps exactly these. */
 export const TEXT_CAPABILITIES: Capability[] = ["chat", "completions", "embeddings"];
 
@@ -12,6 +12,7 @@ export const CAPABILITY_META: Record<Capability, { label: string; short: string;
   chat: { label: "Chat", short: "Chat", icon: "💬", endpoints: "/v1/chat/completions" },
   completions: { label: "Completions", short: "Completions", icon: "📝", endpoints: "/v1/completions" },
   embeddings: { label: "Embeddings", short: "Embeddings", icon: "🧮", endpoints: "/v1/embeddings" },
+  classify: { label: "Classification", short: "Classify", icon: "🏷️", endpoints: "/v1/classify" },
   stt: { label: "Speech to text", short: "STT", icon: "🎤", endpoints: "/v1/audio/transcriptions, /v1/audio/translations" },
   tts: { label: "Text to speech", short: "TTS", icon: "🔊", endpoints: "/v1/audio/speech" },
   image: { label: "Images", short: "Image", icon: "🖼️", endpoints: "/v1/images/generations, /v1/images/edits" },
@@ -109,6 +110,7 @@ const ENDPOINT_CAPABILITY: Record<string, Capability> = {
   chat: "chat",
   completions: "completions",
   embeddings: "embeddings",
+  classify: "classify",
   "audio.transcriptions": "stt",
   "audio.translations": "stt",
   "audio.speech": "tts",
@@ -118,6 +120,7 @@ const ENDPOINT_CAPABILITY: Record<string, Capability> = {
 };
 
 const ENDPOINT_LABEL: Record<string, string> = {
+  classify: "Classification",
   "audio.transcriptions": "Transcription",
   "audio.translations": "Translation",
   "audio.speech": "Speech",
@@ -131,7 +134,8 @@ export function endpointCapability(endpoint: string | null | undefined): Capabil
   return endpoint ? (ENDPOINT_CAPABILITY[endpoint] ?? null) : null;
 }
 
-/** The icon a media request carries on the topology and in the request log; null for chat and other text requests. */
+/** The icon a media or classification request carries on the topology and in the request log; null for chat,
+ * completions and embeddings. */
 export function endpointIcon(endpoint: string | null | undefined): string | null {
   const capability = endpointCapability(endpoint);
   return capability && !TEXT_CAPABILITIES.includes(capability) ? CAPABILITY_META[capability].icon : null;

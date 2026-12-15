@@ -456,6 +456,7 @@ on the same rules, keys, quotas, queue and topology, the **media** endpoints:
 | `POST /v1/audio/speech` | text to speech, audio streamed back | 🔊 `tts` |
 | `POST /v1/images/generations`, `/v1/images/edits` | image generation and editing | 🖼️ `image` |
 | `POST /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content` | video jobs (**experimental**) | 🎬 `video` |
+| `POST /v1/classify` | sequence classification (vLLM's shape, below) | 🏷️ `classify` |
 
 - **Servers only get what they serve.** Each server has *capabilities* (Backends → Edit). Existing servers keep chat,
   completions and embeddings, so an upgrade changes nothing: no media request ever reaches them. A rule whose servers
@@ -479,6 +480,13 @@ on the same rules, keys, quotas, queue and topology, the **media** endpoints:
 - **Per-server settings.** Custom headers apply to media requests, and the extra body to JSON ones. Tip: an extra body
   of `{"response_format": "b64_json"}` on an image server returns images inline, so clients never get URLs pointing
   at your internal network. Parameters and thinking stay chat-only.
+- **Classification.** `POST /v1/classify` takes `{"model": ..., "input": "a text" or ["text", ...]}` and answers
+  vLLM's shape: `data[]` with each input's `index`, `label`, `probs` (in the model's class order) and `num_classes`,
+  plus `usage` when the server reports it. vLLM (`/classify`), Hugging Face **Text Embeddings Inference** (`/predict`,
+  mapped to that shape, with the class names in `labels`), **Infinity** and custom OpenAI-compatible servers can be
+  given the 🏷️ `classify` capability; no existing server ever gets it unasked. A race rule balances classification
+  like media. Tokens count from the server's usage (or the input); the input and the labels are stored only while
+  *Log chat prompts & responses* is on.
 - **Video is experimental.** OpenAI shut its own Videos API down in September 2026. RMT follows that job shape without
   assuming a standard: it hands out its own job ids, always polls the server that started a job, and only the key
   that started it (or an admin) can read it. Without *Require API keys*, an anonymous job is guarded by its id alone,

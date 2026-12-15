@@ -51,7 +51,7 @@ from app.db.models import (
     RoutingMode,
 )
 from app.services.backend_load import BackendLoad
-from app.services.endpoints import TEXT_ENDPOINTS, capability_of, is_media, path_of
+from app.services.endpoints import TOKEN_ENDPOINTS, capability_of, is_media, path_of, uses_adapter
 from app.services.event_bus import InMemoryEventBus, make_event
 from app.services.in_flight import InFlightRequests
 from app.services.gateway_state import GatewayRuntime
@@ -73,8 +73,8 @@ CATCH_ALL = "*"
 RECHECK_AFTER_SECONDS = 5.0
 # Upper bound for stored prompt / completion text when chat logging is enabled.
 MAX_CONTENT_CHARS = 200_000
-# The endpoints whose text "Log chat prompts & responses" may store.
-CONTENT_ENDPOINTS = ("chat", "completions")
+# The endpoints whose text "Log chat prompts & responses" may store (classification: its input and the labels).
+CONTENT_ENDPOINTS = ("chat", "completions", "classify")
 # A client that left before its answer was read ("client closed request").
 CLIENT_GONE = 499
 # A requested model name must fit the request log: on PostgreSQL / MySQL a longer one makes the log row fail, and a
@@ -114,6 +114,9 @@ class ProxyRequest:
     route_override: ModelRoute | None = None
     # A media upload (multipart/form-data), spooled by the handler and re-sent from the spool on every attempt.
     upload: Any = None
+    # False: never store this request's content, whatever "Log chat prompts & responses" says (the live test's
+    # media and classification modes).
+    store_content: bool = True
 
     @property
     def tags(self) -> dict[str, Any]:
@@ -304,9 +307,10 @@ class RouterEngine:
         try:
             if route is None:
                 start = await self._route_auto_pool(ctx, candidates)
-            elif route.routing_mode == RoutingMode.RACE_FASTEST and is_media(request.endpoint):
-                # A race would upload the file to every server and render it several times: for media a race rule
-                # balances its members instead (ranked, one attempt at a time, nothing buffered).
+            elif route.routing_mode == RoutingMode.RACE_FASTEST and uses_adapter(request.endpoint):
+                # A race would upload the file to every server and render it several times: for media (and
+                # classification, a single JSON answer with nothing to stream) a race rule balances its members
+                # instead (ranked, one attempt at a time, nothing buffered).
                 start = await self._route_group(ctx, balancer=True, race=True)
             elif route.routing_mode == RoutingMode.RACE_FASTEST:
                 start = await self._route_race(ctx)
@@ -438,7 +442,7 @@ class RouterEngine:
                     fallback_used=ctx.fallback_used, **_models(ctx.model, upstream_model), **(tuned.event_fields if tuned else {}),
                 )
             )
-            if is_media(ctx.request.endpoint):
+            if uses_adapter(ctx.request.endpoint):
                 start = await start_media_upstream(
                     self._http, self._box, backend, ctx.request.endpoint, tuned.payload if tuned else ctx.request.payload,
                     ctx.request.upload, upstream_model, on_connect, tuned.overrides if tuned else None,
@@ -1184,18 +1188,18 @@ class RouterEngine:
         prompt_tokens = _token_count((usage or {}).get("prompt_tokens"))
         completion_tokens = _token_count((usage or {}).get("completion_tokens"))
         estimated = bool((usage or {}).get("approximate"))
-        if start is not None and status_code < 400 and ctx.request.endpoint in TEXT_ENDPOINTS:
+        if start is not None and status_code < 400 and ctx.request.endpoint in TOKEN_ENDPOINTS:
             # Upstreams that report no usage (or only part of it): estimate so quotas still apply.
             if not prompt_tokens:
                 prompt_tokens = estimate_prompt_tokens(ctx.request.endpoint, ctx.request.payload)
                 estimated = True
-            if not completion_tokens and response_text:
+            if not completion_tokens and response_text and ctx.request.endpoint != "classify":
                 completion_tokens = estimate_tokens(response_text)
                 estimated = True
         total_tokens = prompt_tokens + completion_tokens
         request_content = response_content = None
         # Prompts and answers of chat and completions only: never embeddings, audio, transcripts, images or video.
-        if self._gateway.log_chat_content and ctx.request.endpoint in CONTENT_ENDPOINTS:
+        if self._gateway.log_chat_content and ctx.request.endpoint in CONTENT_ENDPOINTS and ctx.request.store_content:
             request_content = request_content_summary(ctx.request.endpoint, ctx.request.payload)[:MAX_CONTENT_CHARS]
             response_content = (response_text or "")[:MAX_CONTENT_CHARS] if response_text is not None else None
         self._metrics.requests_total.labels(

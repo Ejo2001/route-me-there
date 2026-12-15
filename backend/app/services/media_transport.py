@@ -18,7 +18,7 @@ import httpx
 
 from app.core.security import SecretBox
 from app.db.models import BackendServer, MediaJob
-from app.services.media_adapters import MAX_JSON_RESPONSE_BYTES, UpstreamCall, adapter_for
+from app.services.media_adapters import MAX_JSON_RESPONSE_BYTES, ServerLink, UpstreamCall, _get_json, adapter_for
 from app.services.multipart import MultipartUpload
 from app.services.proxy_stream import (
     DEFAULT_CLOUD_BASES,
@@ -37,8 +37,9 @@ from app.services.target_settings import resolve as resolve_settings
 
 log = logging.getLogger("rmt.media")
 
-# What a request is about stays the client's: a target's extra_body never replaces these (`contents`: Gemini's).
-PROTECTED_BODY_KEYS = frozenset({"model", "input", "text", "prompt", "contents"})
+# What a request is about stays the client's: a target's extra_body never replaces these (`contents`: Gemini's,
+# `inputs`: TEI's).
+PROTECTED_BODY_KEYS = frozenset({"model", "input", "text", "prompt", "contents", "inputs"})
 
 
 def media_headers(backend: BackendServer, api_key: str | None, overrides: UpstreamOverrides | None, call: UpstreamCall | None = None) -> dict[str, str]:
@@ -59,8 +60,10 @@ def media_headers(backend: BackendServer, api_key: str | None, overrides: Upstre
     return _with_custom_headers(headers, overrides)
 
 
-def base_url_of(backend: BackendServer) -> str:
-    return backend.base_url or DEFAULT_CLOUD_BASES.get(backend.provider_type, "")
+def base_url_of(backend: BackendServer, root: bool = False) -> str:
+    """The server's base URL; `root`: without a trailing /v1 (for a route that is not under it)."""
+    base = backend.base_url or DEFAULT_CLOUD_BASES.get(backend.provider_type, "")
+    return base.rstrip("/").removesuffix("/v1") if root else base
 
 
 async def start_media_upstream(
@@ -106,7 +109,7 @@ async def _start(
     if call.multipart is not None:
         await call.multipart.verify()  # settles the boundary (and so the Content-Type) before the headers are built
     request = client.build_request(
-        call.method, join_url(base_url_of(backend), call.path), json=body,
+        call.method, join_url(base_url_of(backend, call.root), call.path), json=body,
         content=call.multipart.stream() if call.multipart is not None else None,
         headers=media_headers(backend, api_key, overrides, call),
     )
@@ -123,7 +126,13 @@ async def _start(
     if on_connect is not None:
         on_connect()
     if call.response == "json":
-        data = await read_json_object(backend, response, call.max_json_bytes)
+        if call.map_json is not None:
+            # The server answers in its own shape (TEI's /predict): mapped to RMT's, asking the server more if need be.
+            auth = _auth_headers(backend, api_key)
+            server = ServerLink(backend.name, f"{backend.id}:{base_url_of(backend)}", lambda path: _get_json(client, backend, path, auth))
+            data = await call.map_json(await read_json_value(backend, response, call.max_json_bytes), response.headers, server)
+        else:
+            data = await read_json_object(backend, response, call.max_json_bytes)
         return UpstreamStart(
             backend=backend, upstream_model=upstream_model, status_code=response.status_code, headers=_filter_headers(response.headers),
             started_at=started, first_payload_at=time.perf_counter(), json_body=data,

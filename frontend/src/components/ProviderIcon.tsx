@@ -29,6 +29,14 @@ export const PROVIDER_META: Record<ProviderType, { label: string; short: string;
     label: "Voicebox", short: "VB", color: "text-pink-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:17493", healthPath: "/health", cloud: false,
     hint: "Uses Voicebox's OpenAI-compatible routes (voice = a voice profile name or id), and its native API on older builds.",
   },
+  tei: {
+    label: "Text Embeddings Inference (TEI)", short: "TE", color: "text-yellow-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8080", healthPath: "/health", cloud: false,
+    hint: "Hugging Face text-embeddings-inference: one model per server, an embedding model or a sequence classifier (its /predict answers /v1/classify). The model is discovered from /info.",
+  },
+  infinity: {
+    label: "Infinity", short: "∞", color: "text-indigo-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:7997", healthPath: "/health", cloud: false,
+    hint: "michaelfeil/infinity v3: embeddings and classifiers at /v1/embeddings and /v1/classify; models are discovered from /v1/models.",
+  },
   whispercpp: {
     label: "whisper.cpp (speech to text)", short: "W", color: "text-cyan-400", defaultBaseUrl: "", placeholderUrl: "e.g. http://localhost:8080", healthPath: "/health", cloud: false,
     hint: "whisper.cpp has no model list: put the names clients ask for (e.g. whisper-1) under Manual models.",
@@ -40,6 +48,7 @@ export const PROVIDER_GROUPS: Array<{ label: string; providers: ProviderType[] }
   { label: "Language models (self-hosted)", providers: ["llamacpp", "vllm", "ollama", "strata"] },
   { label: "Cloud APIs", providers: ["openai", "anthropic", "gemini"] },
   { label: "Speech", providers: ["piper", "whispercpp", "voicebox"] },
+  { label: "Embeddings & classification", providers: ["tei", "infinity"] },
   { label: "Generic", providers: ["openai_compat"] },
 ];
 

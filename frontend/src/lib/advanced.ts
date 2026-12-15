@@ -260,6 +260,8 @@ const THINKING_NOTES: Record<ProviderType, string> = {
   piper: MEDIA_NOTE,
   voicebox: MEDIA_NOTE,
   whispercpp: MEDIA_NOTE,
+  tei: "Embedding / classifier server: only custom headers and the extra body apply; parameters and thinking are for chat.",
+  infinity: "Embedding / classifier server: only custom headers and the extra body apply; parameters and thinking are for chat.",
 };
 /** Parameters the provider cannot take: RMT does not send them. */
 const UNSUPPORTED: Partial<Record<ProviderType, ParamName[]>> = {

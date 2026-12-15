@@ -12,9 +12,11 @@ export type ProviderType =
   | "gemini"
   | "piper"
   | "voicebox"
-  | "whispercpp";
+  | "whispercpp"
+  | "tei"
+  | "infinity";
 /** What a backend server may be sent (see lib/media.ts). */
-export type Capability = "chat" | "completions" | "embeddings" | "stt" | "tts" | "image" | "video";
+export type Capability = "chat" | "completions" | "embeddings" | "classify" | "stt" | "tts" | "image" | "video";
 export type BackendStatus = "ONLINE" | "OFFLINE" | "WAKING" | "DEGRADED";
 export type RoutingMode = "PRIMARY_FALLBACK" | "RACE_FASTEST" | "LOAD_BALANCE" | "BALANCER";
 export type OfflinePolicy = "FAIL_IMMEDIATELY" | "WAKE_ON_DEMAND" | "FALLBACK_MODEL";

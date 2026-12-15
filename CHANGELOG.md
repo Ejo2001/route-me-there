@@ -22,7 +22,19 @@ the database, environment variables, ports or established UI features
   Image edits are not served there: a rule's next server answers them. The key is sent the way each endpoint wants it
   and never appears in a URL or an error.
 - The provider picker of the backend form is grouped by what the servers do (self-hosted language models, cloud
-  APIs, speech, generic), with the icons of what each provider can serve under its name.
+  APIs, speech, embeddings & classification, generic), with the icons of what each provider can serve under its
+  name.
+- Classification: `POST /v1/classify` routes sequence classifiers (models that answer with one of their labels,
+  such as yes / no or safe / unsafe) with vLLM's request and answer shape: `model` plus `input` (a text or a list of
+  texts) → `data[]` with `index`, `label`, `probs` and `num_classes`, and `usage`. Servers need the new 🏷️
+  *Classification* capability, which no existing server has: they are never sent a classification unless an admin
+  ticks it. vLLM (its `/classify`), Hugging Face Text Embeddings Inference (its `/predict`, mapped to that shape) and
+  Infinity are supported, as are custom OpenAI-compatible servers. Keys, ACLs, quotas, rules, fallbacks, groups,
+  load balancers, Wake-on-LAN and the queue work as for every endpoint; a race rule balances classification. Tokens
+  count from the server's usage or are estimated from the input; the input and the labels are stored only while
+  *Log chat prompts & responses* is on.
+- Provider types *Text Embeddings Inference (TEI)* and *Infinity* (embeddings and classification). Like every
+  provider type they are stored in the existing column: no migration.
 
 ### Changed
 

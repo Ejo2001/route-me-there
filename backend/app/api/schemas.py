@@ -349,6 +349,8 @@ DEFAULT_HEALTH_PATHS: dict[ProviderType, str] = {
     ProviderType.PIPER: "/health",
     ProviderType.VOICEBOX: "/health",
     ProviderType.WHISPERCPP: "/health",
+    ProviderType.TEI: "/health",
+    ProviderType.INFINITY: "/health",
 }
 
 

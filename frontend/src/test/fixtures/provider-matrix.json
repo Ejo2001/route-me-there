@@ -3,6 +3,7 @@
     "chat",
     "completions",
     "embeddings",
+    "classify",
     "stt",
     "tts",
     "image",
@@ -27,6 +28,7 @@
         "embeddings"
       ],
       "reasons": {
+        "classify": "llama.cpp's server has no classification endpoint (/reranking and /v1/systemone are something else)",
         "stt": "llama.cpp's server transcribes only over its realtime WebSocket, which RMT does not speak",
         "image": "llama.cpp's server has no image endpoint",
         "video": "llama.cpp's server has no video endpoint"
@@ -39,6 +41,7 @@
         "chat",
         "completions",
         "embeddings",
+        "classify",
         "stt"
       ],
       "default": [
@@ -56,7 +59,7 @@
         "image": "vLLM has no image endpoint (vLLM-Omni is a separate project)",
         "video": "vLLM has no video endpoint"
       },
-      "source": "https://docs.vllm.ai/en/latest/serving/online_serving/",
+      "source": "https://docs.vllm.ai/en/latest/serving/online_serving/ and /models/pooling_models/classify/",
       "checked": "2026-12-15"
     },
     "ollama": {
@@ -78,6 +81,7 @@
         "embeddings"
       ],
       "reasons": {
+        "classify": "Ollama has no classification endpoint",
         "image": "Ollama's OpenAI-compatible API documents no image endpoint",
         "video": "Ollama has no video endpoint"
       },
@@ -100,6 +104,7 @@
       "reasons": {
         "completions": "Strata serves /v1/chat/completions but no /v1/completions",
         "embeddings": "Strata has no embeddings endpoint",
+        "classify": "Strata has no classification endpoint",
         "stt": "Strata has no speech to text endpoint",
         "tts": "Strata has no text to speech endpoint",
         "video": "Strata has no video endpoint"
@@ -112,6 +117,7 @@
         "chat",
         "completions",
         "embeddings",
+        "classify",
         "stt",
         "tts",
         "image",
@@ -153,6 +159,7 @@
       ],
       "reasons": {
         "completions": "OpenAI shut down the last /v1/completions models on 2026-09-28",
+        "classify": "OpenAI's API has no classification endpoint (moderation is a different API)",
         "video": "OpenAI shut down its Videos API (Sora) on 2026-09-24"
       },
       "source": "https://developers.openai.com/api/docs/deprecations",
@@ -174,6 +181,7 @@
       ],
       "reasons": {
         "embeddings": "Anthropic's API has no embeddings endpoint",
+        "classify": "Anthropic's API has no classification endpoint",
         "stt": "Anthropic's API has no speech to text endpoint",
         "tts": "Anthropic's API has no text to speech endpoint",
         "image": "Anthropic's API has no image endpoint",
@@ -203,6 +211,7 @@
         "embeddings"
       ],
       "reasons": {
+        "classify": "Gemini has no classification endpoint",
         "stt": "Gemini has no speech to text endpoint (transcription is a chat prompt there)",
         "video": "Gemini's video generation is not served on an endpoint RMT speaks"
       },
@@ -223,6 +232,7 @@
         "chat": "Piper only speaks text (text to speech)",
         "completions": "Piper only speaks text (text to speech)",
         "embeddings": "Piper only speaks text (text to speech)",
+        "classify": "Piper only speaks text (text to speech)",
         "stt": "Piper only speaks text (text to speech)",
         "image": "Piper only speaks text (text to speech)",
         "video": "Piper only speaks text (text to speech)"
@@ -247,11 +257,60 @@
         "chat": "Voicebox serves speech only (speech to text, text to speech)",
         "completions": "Voicebox serves speech only (speech to text, text to speech)",
         "embeddings": "Voicebox serves speech only (speech to text, text to speech)",
+        "classify": "Voicebox serves speech only (speech to text, text to speech)",
         "image": "Voicebox serves speech only (speech to text, text to speech)",
         "video": "Voicebox serves speech only (speech to text, text to speech)"
       },
       "source": "https://github.com/jamiepine/voicebox (server routes; checked for 1.2.0)",
       "checked": "2026-12-10"
+    },
+    "tei": {
+      "allowed": [
+        "embeddings",
+        "classify"
+      ],
+      "default": [
+        "embeddings",
+        "classify"
+      ],
+      "implicit": [
+        "embeddings",
+        "classify"
+      ],
+      "reasons": {
+        "chat": "Text Embeddings Inference serves embeddings and classifiers only",
+        "completions": "Text Embeddings Inference serves embeddings and classifiers only",
+        "stt": "Text Embeddings Inference serves embeddings and classifiers only",
+        "tts": "Text Embeddings Inference serves embeddings and classifiers only",
+        "image": "Text Embeddings Inference serves embeddings and classifiers only",
+        "video": "Text Embeddings Inference serves embeddings and classifiers only"
+      },
+      "source": "https://huggingface.github.io/text-embeddings-inference/openapi.json",
+      "checked": "2026-12-15"
+    },
+    "infinity": {
+      "allowed": [
+        "embeddings",
+        "classify"
+      ],
+      "default": [
+        "embeddings",
+        "classify"
+      ],
+      "implicit": [
+        "embeddings",
+        "classify"
+      ],
+      "reasons": {
+        "chat": "Infinity serves embeddings and classifiers only",
+        "completions": "Infinity serves embeddings and classifiers only",
+        "stt": "Infinity serves embeddings and classifiers only",
+        "tts": "Infinity serves embeddings and classifiers only",
+        "image": "Infinity serves embeddings and classifiers only",
+        "video": "Infinity serves embeddings and classifiers only"
+      },
+      "source": "https://michaelfeil.eu/infinity/main/v3/api/ (openapi.json)",
+      "checked": "2026-12-15"
     },
     "whispercpp": {
       "allowed": [
@@ -267,6 +326,7 @@
         "chat": "whisper.cpp's server only transcribes (speech to text)",
         "completions": "whisper.cpp's server only transcribes (speech to text)",
         "embeddings": "whisper.cpp's server only transcribes (speech to text)",
+        "classify": "whisper.cpp's server only transcribes (speech to text)",
         "tts": "whisper.cpp's server only transcribes (speech to text)",
         "image": "whisper.cpp's server only transcribes (speech to text)",
         "video": "whisper.cpp's server only transcribes (speech to text)"

@@ -85,6 +85,8 @@ describe("capabilities", () => {
     expect(endpointIcon("videos")).toBe("🎬");
     for (const text of ["chat", "completions", "embeddings", undefined, null, "unknown"]) expect(endpointIcon(text)).toBeNull();
     expect(endpointLabel("audio.translations")).toBe("Translation");
+    expect(endpointIcon("classify")).toBe("🏷️"); // classification is drawn like media: it is not chat
+    expect(endpointLabel("classify")).toBe("Classification");
   });
 });
 
@@ -141,6 +143,20 @@ describe("the backend modal", () => {
     expect(screen.getByTestId("capability-option-image")).toHaveAttribute("title", "Anthropic's API has no image endpoint");
     expect(screen.getByLabelText("Chat")).not.toBeDisabled();
     expect(screen.getByLabelText("Chat")).toHaveAccessibleDescription("/v1/chat/completions");
+    expect(screen.getByLabelText("Classification")).toBeDisabled();
+    expect(screen.getByLabelText("Classification")).toHaveAccessibleDescription("Anthropic's API has no classification endpoint");
+  });
+
+  it("offers a classifier server embeddings and classification, and nothing is ever classified by default elsewhere", () => {
+    render(<BackendModal open onOpenChange={() => {}} backend={{ ...llm, provider_type: "tei", capabilities: ["embeddings", "classify"] }} onSaved={() => {}} />);
+    expect(screen.getByLabelText("Classification")).toBeChecked();
+    expect(screen.getByLabelText("Classification")).toHaveAccessibleDescription("/v1/classify");
+    expect(screen.getByLabelText("Chat")).toBeDisabled();
+    for (const provider of ["llamacpp", "vllm", "ollama", "openai", "anthropic", "gemini", "openai_compat"] as const) {
+      expect(implicitCapabilities(provider, M)).not.toContain("classify");
+      expect(defaultCapabilities(provider, M)).not.toContain("classify");
+    }
+    expect(providerCapabilities("vllm", M)).toContain("classify");
   });
 
   it("keeps a capability stored before the matrix stopped offering it, with a warning, and saves it back", async () => {

@@ -23,11 +23,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 # Every capability, in the order the API and the UI list them.
-CAPABILITIES = ("chat", "completions", "embeddings", "stt", "tts", "image", "video")
+CAPABILITIES = ("chat", "completions", "embeddings", "classify", "stt", "tts", "image", "video")
 TEXT = ("chat", "completions", "embeddings")
 CAPABILITY_LABELS = {
-    "chat": "chat", "completions": "completions", "embeddings": "embeddings", "stt": "speech to text",
-    "tts": "text to speech", "image": "image", "video": "video",
+    "chat": "chat", "completions": "completions", "embeddings": "embeddings", "classify": "classification",
+    "stt": "speech to text", "tts": "text to speech", "image": "image", "video": "video",
 }
 
 
@@ -56,15 +56,17 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
         allowed=(*TEXT, "tts"), default=TEXT, implicit=TEXT,
         source="https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md", checked="2026-12-15",
         reasons={
+            "classify": "llama.cpp's server has no classification endpoint (/reranking and /v1/systemone are something else)",
             "stt": "llama.cpp's server transcribes only over its realtime WebSocket, which RMT does not speak",
             **_no("llama.cpp's server", "image", "video"),
         },
     ),
     # vLLM online serving docs (latest, 2026-12-04): chat, completions, embeddings, /v1/audio/transcriptions and
-    # /translations (ASR models). No /v1/audio/speech or /v1/images (that is the separate vLLM-Omni project).
+    # /translations (ASR models), and the pooling API's POST /classify (sequence classifiers; no /v1 prefix; RMT's
+    # /v1/classify takes its request and answer shape). No /v1/audio/speech or /v1/images (the separate vLLM-Omni).
     "vllm": ProviderSupport(
-        allowed=(*TEXT, "stt"), default=TEXT, implicit=TEXT,
-        source="https://docs.vllm.ai/en/latest/serving/online_serving/", checked="2026-12-15",
+        allowed=(*TEXT, "classify", "stt"), default=TEXT, implicit=TEXT,
+        source="https://docs.vllm.ai/en/latest/serving/online_serving/ and /models/pooling_models/classify/", checked="2026-12-15",
         reasons={
             "tts": "vLLM has no text to speech endpoint (vLLM-Omni is a separate project)",
             "image": "vLLM has no image endpoint (vLLM-Omni is a separate project)",
@@ -76,7 +78,11 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
     "ollama": ProviderSupport(
         allowed=(*TEXT, "stt", "tts"), default=TEXT, implicit=TEXT,
         source="https://docs.ollama.com/api/openai-compatibility", checked="2026-12-15",
-        reasons={"image": "Ollama's OpenAI-compatible API documents no image endpoint", **_no("Ollama", "video")},
+        reasons={
+            "classify": "Ollama has no classification endpoint",
+            "image": "Ollama's OpenAI-compatible API documents no image endpoint",
+            **_no("Ollama", "video"),
+        },
     ),
     # Strata (github.com/Niko1221/Strata 0.2.31, docs/AI_REFERENCE.md and terminal/serve/server.py): POST
     # /v1/chat/completions, /v1/responses, /v1/messages, GET /v1/models, /health and, when its config has an "images"
@@ -87,7 +93,7 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
         reasons={
             "completions": "Strata serves /v1/chat/completions but no /v1/completions",
             "embeddings": "Strata has no embeddings endpoint",
-            **_no("Strata", "stt", "tts", "video"),
+            **_no("Strata", "classify", "stt", "tts", "video"),
         },
     ),
     # Custom OpenAI-compatible servers: the admin knows what theirs serves, so everything may be ticked.
@@ -99,6 +105,7 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
         source="https://developers.openai.com/api/docs/deprecations", checked="2026-12-15",
         reasons={
             "completions": "OpenAI shut down the last /v1/completions models on 2026-09-28",
+            "classify": "OpenAI's API has no classification endpoint (moderation is a different API)",
             "video": "OpenAI shut down its Videos API (Sora) on 2026-09-24",
         },
     ),
@@ -107,7 +114,7 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
     "anthropic": ProviderSupport(
         allowed=("chat", "completions"), default=("chat", "completions"), implicit=TEXT,
         source="https://docs.anthropic.com/en/api/messages (RMT translator: app/services/translators.py)", checked="2026-12-15",
-        reasons=_no("Anthropic's API", "embeddings", "stt", "tts", "image", "video"),
+        reasons=_no("Anthropic's API", "embeddings", "classify", "stt", "tts", "image", "video"),
     ),
     # Gemini API (ai.google.dev, now aistudio.google.com/docs): chat, completions and embeddings through RMT's translator
     # (generateContent, batchEmbedContents); text to speech through the native generateContent with AUDIO output and
@@ -118,6 +125,7 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
         allowed=(*TEXT, "tts", "image"), default=(*TEXT, "tts", "image"), implicit=TEXT,
         source="https://aistudio.google.com/docs/openai, /docs/speech-generation, /docs/image-generation, /docs/audio", checked="2026-12-15",
         reasons={
+            "classify": "Gemini has no classification endpoint",
             "stt": "Gemini has no speech to text endpoint (transcription is a chat prompt there)",
             "video": "Gemini's video generation is not served on an endpoint RMT speaks",
         },
@@ -133,6 +141,21 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
         allowed=("stt", "tts"), default=("stt", "tts"), implicit=("stt", "tts"),
         source="https://github.com/jamiepine/voicebox (server routes; checked for 1.2.0)", checked="2026-12-10",
         reasons={c: "Voicebox serves speech only (speech to text, text to speech)" for c in CAPABILITIES if c not in ("stt", "tts")},
+    ),
+    # Hugging Face text-embeddings-inference (TEI 1.10, openapi.json + router source): one model per server: embeddings
+    # (OpenAI-compatible POST /v1/embeddings) or a sequence classifier (POST /predict, answered as label / score lists;
+    # mapped to RMT's /v1/classify shape), plus /rerank. GET /info names the model and its labels, GET /health.
+    "tei": ProviderSupport(
+        allowed=("embeddings", "classify"), default=("embeddings", "classify"), implicit=("embeddings", "classify"),
+        source="https://huggingface.github.io/text-embeddings-inference/openapi.json", checked="2026-12-15",
+        reasons={c: "Text Embeddings Inference serves embeddings and classifiers only" for c in CAPABILITIES if c not in ("embeddings", "classify")},
+    ),
+    # Infinity v3 (michaelfeil/infinity, openapi.json): POST /v1/embeddings (OpenAI-compatible) and POST /v1/classify,
+    # whose request and answer are vLLM's classification shape; GET /v1/models, GET /health.
+    "infinity": ProviderSupport(
+        allowed=("embeddings", "classify"), default=("embeddings", "classify"), implicit=("embeddings", "classify"),
+        source="https://michaelfeil.eu/infinity/main/v3/api/ (openapi.json)", checked="2026-12-15",
+        reasons={c: "Infinity serves embeddings and classifiers only" for c in CAPABILITIES if c not in ("embeddings", "classify")},
     ),
     # whisper.cpp server: POST /inference (transcribe or translate), GET /health.
     "whispercpp": ProviderSupport(
