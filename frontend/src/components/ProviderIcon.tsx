@@ -32,6 +32,14 @@ export const PROVIDER_META: Record<ProviderType, { label: string; short: string;
   },
 };
 
+/** The provider picker of the backend form, grouped by what the servers do (labels are section headings). */
+export const PROVIDER_GROUPS: Array<{ label: string; providers: ProviderType[] }> = [
+  { label: "Language models (self-hosted)", providers: ["llamacpp", "vllm", "ollama", "strata"] },
+  { label: "Cloud APIs", providers: ["openai", "anthropic", "gemini"] },
+  { label: "Speech", providers: ["piper", "whispercpp", "voicebox"] },
+  { label: "Generic", providers: ["openai_compat"] },
+];
+
 export function providerLabel(provider: ProviderType): string {
   return PROVIDER_META[provider]?.label ?? provider;
 }

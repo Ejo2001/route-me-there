@@ -1,19 +1,19 @@
 import { CheckCircle2, ChevronDown, Eye, EyeOff, Lightbulb, Loader2, Lock, Radar, Unlock, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AvatarUpload } from "@/components/Avatar";
-import { CUSTOM_PROVIDER, PROVIDER_META, ProviderIcon } from "@/components/ProviderIcon";
+import { CapabilityIcons } from "@/components/CapabilityIcons";
+import { CUSTOM_PROVIDER, PROVIDER_GROUPS, PROVIDER_META, ProviderIcon } from "@/components/ProviderIcon";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api, ApiError, type Backend, type BackendInput, type BackendTestConfigResult, type Capability, type ProviderType } from "@/lib/api";
 import { CAPABILITIES, CAPABILITY_META, capabilitiesForSave, capabilitiesOf, capabilityProblems, capabilityReason, defaultCapabilities, parseModelList, providerCapabilities, TEXT_CAPABILITIES } from "@/lib/media";
 import { useProviderMatrix, type ProviderMatrix } from "@/lib/providers";
 import { cn } from "@/lib/utils";
 
-const PROVIDERS: ProviderType[] = ["llamacpp", "vllm", "ollama", "strata", "openai_compat", "openai", "anthropic", "gemini", "piper", "voicebox", "whispercpp"];
 
 interface FormState {
   name: string;
@@ -347,11 +347,26 @@ export function BackendModal({
                 <SelectTrigger aria-label="Provider">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
-                  {PROVIDERS.map((p) => (
-                    <SelectItem key={p} value={p}>
-                      {PROVIDER_META[p].label}
-                    </SelectItem>
+                <SelectContent className="max-h-[min(28rem,var(--radix-select-content-available-height))]">
+                  {/* Grouped by what the servers do; under each name the capabilities it may be given (the matrix). */}
+                  {PROVIDER_GROUPS.map((group) => (
+                    <SelectGroup key={group.label}>
+                      <SelectLabel>{group.label}</SelectLabel>
+                      {group.providers.map((p) => {
+                        const caps = matrix ? providerCapabilities(p, matrix) : [];
+                        return (
+                          <SelectItem
+                            key={p}
+                            value={p}
+                            data-testid={`provider-option-${p}`}
+                            aria-describedby={caps.length ? `provider-caps-${p}` : undefined}
+                            description={caps.length ? <CapabilityIcons id={`provider-caps-${p}`} capabilities={caps} srLabel="Can serve: " className="text-muted-foreground" /> : undefined}
+                          >
+                            {PROVIDER_META[p].label}
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectGroup>
                   ))}
                 </SelectContent>
               </Select>

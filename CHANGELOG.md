@@ -15,6 +15,8 @@ the database, environment variables, ports or established UI features
   really serves and RMT can talk to. `GET /api/admin/backends/providers` serves it read-only, and the backend form
   reads it from there: what a provider cannot serve is disabled with the reason next to it ("Anthropic's API has no
   image endpoint"), and a new server starts with what its provider usually serves.
+- The provider picker of the backend form is grouped by what the servers do (self-hosted language models, cloud
+  APIs, speech, generic), with the icons of what each provider can serve under its name.
 
 ### Changed
 

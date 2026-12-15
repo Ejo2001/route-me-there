@@ -290,7 +290,10 @@ disabled server 503, an upstream 3xx 502 (never followed or forwarded). `MediaJo
 **Events:** `RouterEngine._event` adds `endpoint` to every request event; `KioskPrivacy` drops a media `endpoint`
 when models are hidden. **UI:** `lib/media.ts` (capabilities, `capabilitiesForSave` = null while equal to the
 provider default, `endpointIcon`), `BackendModal` (the provider fills in the address placeholder, the health path
-(lock label "Provider default"), its default capabilities and a hint (`PROVIDER_META.hint`); Capabilities fieldset,
+(lock label "Provider default"), its default capabilities and a hint (`PROVIDER_META.hint`); the provider picker is
+a Radix Select grouped by `ProviderIcon.PROVIDER_GROUPS` (`SelectGroup` / `SelectLabel`, every type exactly once,
+tested) with `CapabilityIcons` of the matrix's `allowed` under each name (`SelectItem` `description`, outside
+`ItemText`, so the trigger shows the name alone; `aria-describedby` reads them out); Capabilities fieldset,
 Manual models field), Backends cards (`capabilityBadges`: none for plain LLM servers), `InFlightStream.endpoint` → icon
 on the topology's legs and backend lines (gated by `showModels`), request log badge. Tests: `test_capabilities.py`,
 `test_multipart.py`, `test_media_audio.py`, `test_media_adapters.py`, `test_media_images.py`, `test_media_video.py`,
