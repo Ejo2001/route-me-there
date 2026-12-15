@@ -93,6 +93,11 @@ the database, environment variables, ports or established UI features
 
 ### Fixed
 
+- Existing MySQL 8 databases can now be upgraded through the migrations. MySQL refuses a literal default on a JSON
+  column, which the upgrade steps add (`server_default='[]'` from Alembic 0003 on), so an upgrade stopped there; RMT
+  now writes those defaults as expressions (`DEFAULT ('[]')`) for MySQL and MariaDB, which needs MySQL **8.0.13** or
+  newer (MariaDB is tested with 11.4). SQLite and PostgreSQL are not affected. CI now upgrades a 1.1.0 database to
+  the current schema and back on PostgreSQL 17, MySQL 8.4 and MariaDB 11.4.
 - Topology (dashboard and kiosk): client cards never overlap. "Incoming Requests" and "Anonymous clients" crowded
   each other on a fresh install and "Anonymous clie…" was cut mid-word. Names now wrap onto two lines (with the full
   name as a tooltip), the column is stacked from the cards' measured heights with at least 40px between them, also

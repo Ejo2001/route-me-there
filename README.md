@@ -164,7 +164,7 @@ RMT never checks for updates on its own. To hear about new versions, watch the
 
 1. **Run the setup wizard.** On the first visit, enter the **setup code** RMT prints in its log while no admin account
    exists (`docker logs rmt`, `kubectl logs deploy/rmt -n rmt`), pick a database (SQLite is the default and needs
-   nothing; PostgreSQL and MySQL / MariaDB are tested before you continue), create your admin account, and name your
+   nothing; PostgreSQL, MySQL 8.0.13+ and MariaDB are tested before you continue), create your admin account, and name your
    gateway. The code proves you run the server; still, finish this step before the admin port is reachable by others.
 2. **Add a server.** Go to **Backends → Add backend**, choose its provider (Ollama, llama.cpp, vLLM, OpenAI-compatible,
    Anthropic, Gemini …), enter its URL and click **Test Connection**. Its models appear automatically.

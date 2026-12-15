@@ -844,11 +844,18 @@ relational database, accessed only through SQLAlchemy 2.0's async engine. Everyt
 
 ### 3.1 Supported engines
 
-| Engine | Driver (pinned in `pyproject.toml`) | Chosen by | Typical deployment |
-|---|---|---|---|
-| **SQLite** (default) | `aiosqlite` | nothing to configure: `$RMT_DATA_DIR/rmt.db` | single host, Docker Compose, homelab |
-| **PostgreSQL** | `asyncpg` | `DATABASE_URL=postgresql+asyncpg://…` or the setup wizard | Kubernetes, several replicas |
-| **MySQL / MariaDB** | `aiomysql` | `DATABASE_URL=mysql+aiomysql://…` or the setup wizard | existing MySQL estates |
+| Engine | Driver (pinned in `pyproject.toml`) | Versions | Chosen by | Typical deployment |
+|---|---|---|---|---|
+| **SQLite** (default) | `aiosqlite` | the one Python ships (3.35+) | nothing to configure: `$RMT_DATA_DIR/rmt.db` | single host, Docker Compose, homelab |
+| **PostgreSQL** | `asyncpg` | tested: 17 | `DATABASE_URL=postgresql+asyncpg://…` or the setup wizard | Kubernetes, several replicas |
+| **MySQL** | `aiomysql` | **8.0.13+** (JSON column defaults are written as expressions); tested: 8.4 | `DATABASE_URL=mysql+aiomysql://…` or the setup wizard | existing MySQL estates |
+| **MariaDB** | `aiomysql` | tested: 11.4 | `DATABASE_URL=mysql+aiomysql://…` (or `mariadb://…`) or the setup wizard | existing MariaDB estates |
+
+CI upgrades a 1.1.0 database to the current schema and back on PostgreSQL 17, MySQL 8.4 and MariaDB 11.4 (service
+containers, `ci-tests.yml` jobs "Migrations"), runs the startup upgrade twice and routes the no-regression script
+through it (`tests/test_upgrade_no_regression.py` with `RMT_TEST_DATABASE_URL`). MySQL refuses a literal default on a
+JSON column, so `db/mysql_ddl.py` makes SQLAlchemy write those defaults as expressions (`DEFAULT ('[]')`, MySQL
+8.0.13+) for MySQL and MariaDB; SQLite and PostgreSQL DDL is unchanged.
 
 `db/urls.normalize_database_url` accepts the usual synchronous or alias schemes (`postgres://`,
 `postgresql+psycopg2://`, `mysql://`, `mariadb://`, `sqlite://` …) and rewrites them to the async driver RMT ships.
