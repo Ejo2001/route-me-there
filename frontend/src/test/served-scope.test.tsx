@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuleBuilderModal } from "@/components/RuleBuilderModal";
 import { api, type Backend, type Route } from "@/lib/api";
-import { compileFlow, flowFromRoute, newFlow, NOT_SERVED } from "@/lib/flow";
+import { compileFlow, flowFromRoute, isDirty, newFlow, NOT_SERVED, removeStale } from "@/lib/flow";
 
 // A rule's applies_to only ever names what its servers serve: the form offers nothing else, a server picked later
 // takes out what it does not serve (and says so), and compileFlow leaves out a type stored before its server changed.
@@ -129,5 +129,32 @@ describe("the rule form saves a rule that never had a list exactly as before", (
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     expect(update.mock.calls[1][1]).not.toHaveProperty("applies_to");
     expect(JSON.stringify(update.mock.calls[1][1])).toBe(JSON.stringify(update.mock.calls[0][1]));
+  });
+});
+
+describe("follow-ups of the two fixes above", () => {
+  it("a stored type taken off with Remove is a change the canvas can save", () => {
+    const saved = flowFromRoute(route({ applies_to: ["tts", "image"] }));
+    expect(isDirty(saved, saved, byId)).toBe(false);
+    const [removed] = removeStale([saved], byId);
+    expect(removed.appliesTo).toEqual(["tts"]);
+    expect(isDirty(removed, saved, byId)).toBe(true);
+    expect(compileFlow(removed, byId).input?.applies_to).toEqual(["tts"]);
+  });
+
+  it("ticking every type on a rule that had a list clears it, even where its fallback serves more", async () => {
+    const update = vi.spyOn(api.routes, "update").mockImplementation(async (_id, input) => ({ ...route(), ...input }) as Route);
+    const scoped = flowFromRoute(route({ applies_to: ["tts"], fallback_backend_id: 3, fallback_upstream_model: "llama3", offline_policy: "FALLBACK_MODEL" }));
+    render(
+      <MemoryRouter>
+        <RuleBuilderModal open onOpenChange={() => {}} initial={scoped} backends={backends} allModels={[]} onSaved={() => {}} />
+      </MemoryRouter>,
+    );
+    const group = within(screen.getByRole("group", { name: "Request types this rule handles" }));
+    for (const name of [/Chat/, /Completions/, /Embeddings/]) fireEvent.click(group.getByRole("button", { name }));
+    expect(screen.getByTestId("handles-mode")).toHaveTextContent("every request type");
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }));
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update.mock.calls[0][1].applies_to).toBeNull();
   });
 });

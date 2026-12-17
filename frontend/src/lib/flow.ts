@@ -1975,7 +1975,10 @@ export function isDirty(flow: Flow, original: Flow | undefined, backendsById: Ma
   if (!original) return true;
   const a = compileFlow(flow, backendsById);
   const b = compileFlow(original, backendsById);
-  if (a.input && b.input) return JSON.stringify(a.input) !== JSON.stringify(b.input);
+  // compiled, a stored type its servers do not serve is left out on both sides: taking it off the list (Remove) is
+  // still a change to save
+  const scope = (f: Flow) => (f.appliesTo == null ? null : canonicalCapabilities(f.appliesTo).join());
+  if (a.input && b.input) return JSON.stringify(a.input) !== JSON.stringify(b.input) || scope(flow) !== scope(original);
   return JSON.stringify({ ...flow, key: "", loose: flow.loose.map((s) => ({ ...s, key: "" })) }) !== JSON.stringify({ ...original, key: "", loose: original.loose.map((s) => ({ ...s, key: "" })) });
 }
 

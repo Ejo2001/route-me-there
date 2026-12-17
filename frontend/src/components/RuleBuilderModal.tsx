@@ -367,8 +367,9 @@ export function RuleBuilderModal({ open, onOpenChange, initial, backends, allMod
                 ))}
               </select>
             </label>
-            {/* every type ticked again on a rule that never had a list: no list, so it saves exactly as before */}
-            <HandlesField flow={flow} serves={serves} onChange={(appliesTo) => setFlow((f) => restoreUnscoped({ ...f, appliesTo }, initial ?? undefined, byId))} />
+            {/* every type ticked again on a rule that never had a list: no list, so it saves exactly as before (a rule
+                that had one sends null, which clears it) */}
+            <HandlesField flow={flow} serves={serves} onChange={(appliesTo) => setFlow((f) => (initial?.appliesTo?.length ? { ...f, appliesTo } : restoreUnscoped({ ...f, appliesTo }, initial ?? undefined, byId)))} />
             {pruned && (
               <p role="note" data-testid="handles-pruned" className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
                 <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" /> {pruned}
