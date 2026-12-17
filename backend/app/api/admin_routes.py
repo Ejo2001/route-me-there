@@ -324,6 +324,14 @@ async def save_route_group(body: RouteGroupSave, request: Request, session: Asyn
             missing = [i for i in ids if i not in stored]
             if missing:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Route not found: {', '.join(f'#{i}' for i in missing)}")
+            # A group save deletes rules of its own name only (a rule it updates may be renamed into it: its body says so).
+            foreign = [i for i in body.delete if stored[i].public_model_name != body.public_model_name]
+            if foreign:
+                raise HTTPException(
+                    status_code=422,
+                    detail="; ".join(f"Rule #{i} is a rule for '{stored[i].public_model_name}', not '{body.public_model_name}'" for i in foreign)
+                    + ": a group save only deletes rules of its own name",
+                )
         box = request.app.state.secret_box
         encoded = []
         for rule in body.rules:
@@ -346,6 +354,15 @@ async def save_route_group(body: RouteGroupSave, request: Request, session: Asyn
                 if rule.id is None:
                     session.add(route)
                 saved.append(route)
+            # Checked before the new scopes are written: a rule of the name this save leaves alone may hold one of them,
+            # and the database's unique index would only say "already exists".
+            with session.no_autoflush:
+                untouched = (
+                    await session.execute(select(ModelRoute).where(ModelRoute.public_model_name == body.public_model_name, ModelRoute.id.not_in(list(stored) or [-1])))
+                ).scalars().unique().all()
+            problem = _scope_problem(body.public_model_name, [*untouched, *saved])
+            if problem:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=problem)
             await session.flush()
             final = (await session.execute(select(ModelRoute).where(ModelRoute.public_model_name == body.public_model_name))).scalars().unique().all()
             problem = _scope_problem(body.public_model_name, list(final))

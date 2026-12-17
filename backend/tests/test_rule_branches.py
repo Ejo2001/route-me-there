@@ -210,3 +210,28 @@ async def test_concurrent_saves_of_one_name_never_leave_overlapping_rules(admin_
     results = await asyncio.gather(*(admin_client.post("/api/admin/routes", json=_rule("narrator", s["llm2"], "qwen3", scope)) for scope in scopes))
     assert sorted(r.status_code for r in results) == [201, 409, 409], [r.text for r in results]
     assert len([r for r in (await admin_client.get("/api/admin/routes")).json() if r["public_model_name"] == "narrator"]) == 1
+
+
+async def test_a_group_save_never_deletes_a_rule_of_another_name(admin_client, make_backend, make_route, fake_transport):
+    s, _ = await _servers(make_backend, fake_transport)
+    mine = await make_route(**_rule("assistant", s["llm"], "qwen3"))
+    other = await make_route(**_rule("narrator", s["voice"], "kokoro", ["tts"]))
+    before = (await admin_client.get("/api/admin/routes")).json()
+    resp = await admin_client.put(GROUP, json={"public_model_name": "assistant", "rules": [{**_rule("assistant", s["llm"], "qwen3"), "id": mine["id"]}], "delete": [other["id"]]})
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == f"Rule #{other['id']} is a rule for 'narrator', not 'assistant': a group save only deletes rules of its own name"
+    assert (await admin_client.get("/api/admin/routes")).json() == before
+
+
+async def test_a_group_save_names_the_rule_it_left_alone_that_holds_a_request_type(admin_client, make_backend, make_route, fake_transport):
+    """A rule of the name the save does not mention keeps its scope: taking the same scope is refused with the rule's
+    number and the request type, never the database's bare "already exists"."""
+    s, _ = await _servers(make_backend, fake_transport)
+    base = await make_route(**_rule("assistant", s["llm"], "qwen3"))
+    speech = await make_route(**_rule("assistant", s["voice"], "kokoro", ["tts"]))
+    before = (await admin_client.get("/api/admin/routes")).json()
+    payload = {"public_model_name": "assistant", "rules": [{**_rule("assistant", s["llm"], "qwen3"), "id": base["id"]}, _rule("assistant", s["voice2"], "kokoro", ["tts"])]}
+    resp = await admin_client.put(GROUP, json=payload)
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == f"Rule #{speech['id']} for 'assistant' already handles text to speech requests: each request type of a name goes to one rule"
+    assert (await admin_client.get("/api/admin/routes")).json() == before
