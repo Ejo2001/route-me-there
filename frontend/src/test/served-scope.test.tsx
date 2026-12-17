@@ -102,3 +102,32 @@ describe("the rule form's Handles", () => {
   });
 });
 
+
+describe("the rule form saves a rule that never had a list exactly as before", () => {
+  it("sends a byte-identical payload after a request type is switched off and on again", async () => {
+    const update = vi.spyOn(api.routes, "update").mockImplementation(async (_id, input) => ({ ...route(), ...input }) as Route);
+    const plain = flowFromRoute(route({ public_model_name: "assistant", primary_backend_id: 3, primary_upstream_model: "llama3" }));
+    const save = async () => {
+      const view = render(
+        <MemoryRouter>
+          <RuleBuilderModal open onOpenChange={() => {}} initial={plain} backends={backends} allModels={["assistant"]} onSaved={() => {}} />
+        </MemoryRouter>,
+      );
+      return view;
+    };
+    const untouched = await save();
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    untouched.unmount();
+    await save();
+    const chat = within(screen.getByRole("group", { name: "Request types this rule handles" })).getByRole("button", { name: /Chat/ });
+    fireEvent.click(chat);
+    expect(screen.getByTestId("handles-mode")).toHaveTextContent("2 request types");
+    fireEvent.click(chat);
+    expect(screen.getByTestId("handles-mode")).toHaveTextContent("every request type");
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(update.mock.calls[1][1]).not.toHaveProperty("applies_to");
+    expect(JSON.stringify(update.mock.calls[1][1])).toBe(JSON.stringify(update.mock.calls[0][1]));
+  });
+});

@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api, ApiError, modelNamesOf, RACE_STRATEGIES, type Backend, type Capability, type RaceStrategy, type Route } from "@/lib/api";
-import { compileFlow, describeFlow, listWorkspaces, modelMissingOnServer, newFlow, newStep, ruleCapabilities, scopeWarnings, servedScope, workspaceOf, type Flow, type FlowStep } from "@/lib/flow";
+import { compileFlow, describeFlow, listWorkspaces, modelMissingOnServer, newFlow, newStep, restoreUnscoped, ruleCapabilities, scopeWarnings, servedScope, workspaceOf, type Flow, type FlowStep } from "@/lib/flow";
 import { CAPABILITY_META, requestTypesLabel } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
@@ -367,7 +367,8 @@ export function RuleBuilderModal({ open, onOpenChange, initial, backends, allMod
                 ))}
               </select>
             </label>
-            <HandlesField flow={flow} serves={serves} onChange={(appliesTo) => setFlow((f) => ({ ...f, appliesTo }))} />
+            {/* every type ticked again on a rule that never had a list: no list, so it saves exactly as before */}
+            <HandlesField flow={flow} serves={serves} onChange={(appliesTo) => setFlow((f) => restoreUnscoped({ ...f, appliesTo }, initial ?? undefined, byId))} />
             {pruned && (
               <p role="note" data-testid="handles-pruned" className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
                 <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" /> {pruned}
