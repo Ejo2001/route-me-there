@@ -121,7 +121,7 @@ export function ProviderPicker({ id, value, onChange, matrix, "aria-label": aria
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls={listId}
+        aria-controls={open ? listId : undefined}
         className="flex h-10 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2 text-left text-sm ring-offset-background focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onClick={() => (open ? close() : show())}
         onKeyDown={(e) => {

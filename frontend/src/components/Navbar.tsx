@@ -170,7 +170,7 @@ function NavMenu({ links }: { links: NavItemSpec[] }) {
   }, [open]);
   return (
     <>
-      <Button ref={button} variant="ghost" size="icon" className="mx-1 shrink-0" aria-label="Navigation menu" aria-expanded={open} aria-controls="nav-menu" onClick={() => setOpen((o) => !o)}>
+      <Button ref={button} variant="ghost" size="icon" className="mx-1 shrink-0" aria-label="Navigation menu" aria-expanded={open} aria-controls={open ? "nav-menu" : undefined} onClick={() => setOpen((o) => !o)}>
         {open ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
       </Button>
       {/* positioned against the sticky header, right after its button so Tab walks into it */}

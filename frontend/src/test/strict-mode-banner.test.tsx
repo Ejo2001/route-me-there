@@ -5,6 +5,7 @@ import { AuthProvider } from "@/auth";
 import { ToastProvider } from "@/components/ui/toast";
 import { unroutedModels, type Backend, type Route } from "@/lib/api";
 import RoutesPage, { STRICT_BANNER_KEY, STRICT_ROUTING_BANNER, STRICT_ROUTING_SUMMARY } from "@/pages/RoutesPage";
+import { danglingAriaControls } from "@/test/aria";
 import { SLOW_WAIT } from "@/test/timeouts";
 
 const backend = (id: number, models: string[], over: Partial<Backend> = {}): Backend => ({
@@ -76,8 +77,11 @@ describe("strict-mode banner", () => {
     expect(banner).not.toHaveTextContent(STRICT_ROUTING_BANNER);
     const details = within(banner).getByRole("button", { name: /Details/ });
     expect(details).toHaveAttribute("aria-expanded", "false");
+    expect(danglingAriaControls()).toEqual([]); // the details are not there while folded
     fireEvent.click(details);
     expect(details).toHaveAttribute("aria-expanded", "true");
+    expect(details).toHaveAttribute("aria-controls", "strict-routing-details");
+    expect(danglingAriaControls()).toEqual([]);
     expect(within(banner).getByTestId("strict-routing-details")).toHaveTextContent(STRICT_ROUTING_BANNER);
     expect(within(banner).getByTestId("strict-routing-details")).toHaveTextContent("Unreachable: b, c, d");
     expect(within(banner).getByRole("button", { name: /Restore Default Auto-Routing Rule/ })).toBeInTheDocument();

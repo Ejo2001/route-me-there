@@ -612,7 +612,7 @@ export function BackendModal({
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       {form.wol_enabled && (
-                        <Button type="button" variant="ghost" size="sm" onClick={() => setAdvanced((a) => !a)} aria-expanded={advanced} aria-controls="wol-advanced">
+                        <Button type="button" variant="ghost" size="sm" onClick={() => setAdvanced((a) => !a)} aria-expanded={advanced} aria-controls={advanced ? "wol-advanced" : undefined}>
                           Advanced <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", advanced && "rotate-180")} />
                         </Button>
                       )}
@@ -800,7 +800,7 @@ function BackendTabs({ tab, invalid, onSelect }: { tab: BackendTab; invalid: boo
           type="button"
           role="tab"
           aria-selected={tab === i}
-          aria-controls={`backend-tab-panel-${i}`}
+          aria-controls={tab === i ? `backend-tab-panel-${i}` : undefined}
           tabIndex={tab === i ? 0 : -1}
           onClick={() => onSelect(i as BackendTab)}
           onKeyDown={(e) => {

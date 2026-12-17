@@ -5,6 +5,7 @@ import { fitNavMode, Navbar } from "@/components/Navbar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { User } from "@/lib/api";
 import { APP_VERSION } from "@/lib/version";
+import { danglingAriaControls } from "@/test/aria";
 
 const auth = vi.hoisted(() => ({ user: null as Partial<User> | null }));
 vi.mock("@/auth", () => ({ useAuth: () => ({ user: auth.user, logout: async () => undefined }) }));
@@ -135,9 +136,13 @@ describe("Navbar fits its links to the width it has", () => {
     alwaysThere();
     const button = screen.getByRole("button", { name: "Navigation menu" });
     expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).not.toHaveAttribute("aria-controls"); // its panel is not there while it is closed
+    expect(danglingAriaControls()).toEqual([]);
 
     fireEvent.click(button);
     expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(button).toHaveAttribute("aria-controls", "nav-menu");
+    expect(danglingAriaControls()).toEqual([]);
     const menu = screen.getByTestId("nav-menu");
     expect(within(menu).getAllByRole("link").map((l) => l.textContent)).toEqual(["Topology", "Backends", "Model Routes", "API Keys & Logs", "Users & Access", "Settings"]);
     fireEvent.click(within(menu).getByRole("link", { name: "Backends" }));

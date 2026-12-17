@@ -176,7 +176,7 @@ function CustomModels({ rows, onChange, startOpen, kind }: { rows: string[]; onC
 
   return (
     <div className="grid gap-2 border-t border-border pt-3">
-      <button id="b-custom-models-toggle" type="button" className="flex items-center justify-between gap-2 text-left text-sm font-medium" aria-expanded={open} aria-controls="b-custom-models" onClick={() => setOpen((o) => !o)}>
+      <button id="b-custom-models-toggle" type="button" className="flex items-center justify-between gap-2 text-left text-sm font-medium" aria-expanded={open} aria-controls={open ? "b-custom-models" : undefined} onClick={() => setOpen((o) => !o)}>
         <span>
           Custom models <span className="font-mono text-xs text-muted-foreground">({count})</span>
         </span>

@@ -109,7 +109,7 @@ export function ModelCombobox({ id, value, onChange, options, placeholder, empty
         id={inputId}
         role="combobox"
         aria-expanded={open}
-        aria-controls={listId}
+        aria-controls={open && items.length > 0 ? listId : undefined}
         aria-autocomplete="list"
         autoComplete="off"
         className="pr-8 font-mono"

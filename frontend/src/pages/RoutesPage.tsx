@@ -632,7 +632,7 @@ export default function RoutesPage() {
             </span>
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="ghost" size="sm" aria-expanded={strictDetails} aria-controls="strict-routing-details" onClick={() => setStrictDetails((d) => !d)}>
+            <Button variant="ghost" size="sm" aria-expanded={strictDetails} aria-controls={strictDetails ? "strict-routing-details" : undefined} onClick={() => setStrictDetails((d) => !d)}>
               Details <ChevronDown className={`h-3.5 w-3.5 transition-transform ${strictDetails ? "rotate-180" : ""}`} />
             </Button>
             {admin ? (
