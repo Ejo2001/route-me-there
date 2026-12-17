@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import math
 import struct
 import time
 import uuid
@@ -127,6 +128,22 @@ def wav_only(adapter: str, payload: Mapping[str, Any]) -> None:
         raise UpstreamError(f"{adapter} servers cannot stream speech as events: leave stream_format out", 400, None, retriable=False)
 
 
+# OpenAI's range for /v1/audio/speech `speed`. The endpoint checks it before routing (v1_media); every adapter that
+# reads it checks again with `speech_speed`, so no other caller can hand one a value it would choke on.
+MIN_SPEED, MAX_SPEED = 0.25, 4.0
+
+
+def speech_speed(adapter: str, payload: Mapping[str, Any]) -> float | None:
+    """A speech request's `speed` as a number in OpenAI's range, None when it is left out. Anything else (text, a
+    boolean, 0, a negative number, NaN, infinity, out of range) is a 400 before anything is sent: Piper divides by it."""
+    speed = payload.get("speed")
+    if speed is None:
+        return None
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(speed) or not MIN_SPEED <= speed <= MAX_SPEED:
+        raise UpstreamError(f"{adapter} servers take speed as a number from {MIN_SPEED:g} to {MAX_SPEED:g}, or leave it out", 400, None, retriable=False)
+    return float(speed)
+
+
 async def _get_json(client: httpx.AsyncClient, backend: BackendServer, path: str, headers: dict[str, str]) -> Any:
     try:
         response = await client.get(join_url(backend.base_url, path), headers=headers, timeout=15.0)
@@ -157,9 +174,9 @@ class PiperAdapter(MediaAdapter):
             raise self.unsupported(endpoint)
         wav_only(self.name, payload)
         body: dict[str, Any] = {"text": payload.get("input", ""), "voice": upstream_model}
-        speed = payload.get("speed")
+        speed = speech_speed(self.name, payload)
         if speed is not None:
-            body["length_scale"] = round(1.0 / float(speed), 4)  # Piper's speaking pace: larger is slower
+            body["length_scale"] = round(1.0 / speed, 4)  # Piper's speaking pace: larger is slower
         return UpstreamCall("/synthesize", json=body)
 
     async def discover(self, client, backend, headers):
@@ -436,8 +453,8 @@ class GeminiMediaAdapter(MediaAdapter):
             raise UpstreamError(f"{self.name} servers return WAV or PCM speech only: send response_format=wav or pcm, or leave it out", 400, None, retriable=False)
         if payload.get("stream_format") not in (None, "audio"):
             raise UpstreamError(f"{self.name} servers cannot stream speech as events: leave stream_format out", 400, None, retriable=False)
-        speed = payload.get("speed")
-        if speed is not None and float(speed) != 1.0:
+        speed = speech_speed(self.name, payload)
+        if speed is not None and speed != 1.0:
             raise UpstreamError(f"{self.name} speech has no speed setting: leave speed out or send 1", 400, None, retriable=False)
         body = {
             "contents": [{"role": "user", "parts": [{"text": str(payload.get("input", ""))}]}],
