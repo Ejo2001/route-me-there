@@ -443,7 +443,7 @@ AUDIO_FORMATS = {
     "ogg": ("audio/ogg", {"audio/ogg", "audio/opus", "audio/vorbis", "application/ogg"}),
     "flac": ("audio/flac", {"audio/flac", "audio/x-flac"}),
     "webm": ("audio/webm", {"audio/webm"}),
-    "mp4": ("audio/mp4", {"audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac"}),
+    "mp4": ("audio/mp4", {"audio/mp4", "audio/m4a", "audio/x-m4a"}),  # not audio/aac: that names a raw ADTS stream
 }
 AUDIO_NAMES = "WAV, MP3, Ogg, FLAC, WebM or MP4 / M4A"
 

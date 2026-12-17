@@ -56,6 +56,8 @@ def test_allowed_audio_is_handed_on_as_the_format_its_bytes_show(claimed, data, 
         ("audio/wav", b"RIFF\x00\x00\x00\x00AVI LIST", "says audio/wav but is not"),
         ("audio/mpeg", WAV, "the server's answer says audio/mpeg but its bytes are WAV audio"),
         ("audio/wav", MP3_ID3, "the server's answer says audio/wav but its bytes are MP3 audio"),
+        ("audio/aac", ADTS_AAC, "the server answered audio/aac, which the test does not play"),  # raw AAC frames
+        ("audio/aac", M4A, "the server answered audio/aac, which the test does not play"),
     ],
 )
 def test_anything_else_is_a_502_that_says_what_was_wrong(claimed, data, why):
