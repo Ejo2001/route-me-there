@@ -383,6 +383,7 @@ keeps every server:
 | Real-time | `hooks/useRealtimeEvents.ts` owns the WebSocket; `lib/events.ts` is a pure reducer over the event stream |
 | Canvas | React Flow 12 for the live topology (`components/TopologyGraph.tsx`) and the visual routing builder (`components/FlowCanvas.tsx`, model in `lib/flow.ts`) |
 | Styling | Tailwind CSS 3 with locally installed font stacks and bundled `lucide-react` icons; dark and light themes (`lib/theme.ts`) |
+| Responsive shell | The navigation measures what fits (full labels → short labels → icons with tooltips → a menu button) instead of fixed breakpoints, since label widths follow the system font and the zoom; the builder's palette stays beside the canvas as a rail of icons on narrower windows, and the canvas refits its view when its width changes |
 | Development | `npm run dev` on port 5173 proxies `/api` (WebSockets included), `/v1`, `/metrics`, `/healthz` and `/readyz` to `RMT_DEV_BACKEND` (default `http://127.0.0.1:8080`) |
 
 ### 1.10 Observability endpoints and metrics

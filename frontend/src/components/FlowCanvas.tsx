@@ -27,7 +27,7 @@ import {
 } from "@xyflow/react";
 import { AdvancedSettingsDrawer } from "@/components/AdvancedSettingsDrawer";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { AlertTriangle, Boxes, Brain, Check, ChevronRight, FlaskConical, GitBranch, GripVertical, LayoutDashboard, Loader2, Maximize2, Minimize2, MousePointerClick, Play, Plus, Scale, Scan, Server, Settings2, Sparkles, Timer, Trash2, Trophy, Undo2, X, Zap } from "lucide-react";
+import { AlertTriangle, Boxes, Brain, Check, ChevronRight, FlaskConical, GitBranch, GripVertical, LayoutDashboard, Loader2, Maximize2, Minimize2, MousePointerClick, PanelLeftClose, PanelLeftOpen, Play, Plus, Scale, Scan, Server, Settings2, Sparkles, Timer, Trash2, Trophy, Undo2, X, Zap } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { CapabilityIcons } from "@/components/CapabilityIcons";
 import { ModelMissingHint } from "@/components/FormHints";
@@ -131,6 +131,8 @@ import {
 } from "@/lib/flow";
 import { mergeNodes } from "@/lib/graph";
 import { useAppTheme } from "@/hooks/useAppTheme";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useWidthChange } from "@/hooks/useWidthChange";
 import { cn, formatMs, formatTokens } from "@/lib/utils";
 
 // ------------------------------------------------------------------ palette
@@ -144,6 +146,33 @@ export const PALETTE: Array<{ type: BlockType; step: number; title: string; kind
   { type: "group", step: 6, title: "Group (Backup Servers)", kind: "Action", hint: "A lightweight, collapsible container of the servers that can serve one model: add as many as you like inside the block; if one is busy or fails the next takes over. Wire a trigger's Route to ➔ into it.", icon: Boxes, accent: "text-purple-600 dark:text-purple-400 border-purple-500/40 bg-purple-500/10" },
   { type: "balancer", step: 7, title: "Load Balancer", kind: "Action", hint: "Sits between an Incoming Model Request and your servers: wire the trigger's Route to ➔ into it, then wire as many Route to Server blocks as you like into its BACKENDS ➔ port. Each request goes to the backend with the fewest requests in flight, the fastest recent first token and the lowest ping; the others take over if it fails.", icon: Scale, accent: "text-teal-600 dark:text-teal-400 border-teal-500/40 bg-teal-500/10" },
 ];
+/** The palette beside the canvas: expanded (names and hints) or a rail of icons; a choice made is kept per browser. */
+export const PALETTE_KEY = "rmt-flow-palette";
+/** Without a remembered choice the palette starts as a rail below this width, so the canvas keeps the room. */
+export const PALETTE_RAIL_QUERY = "(max-width: 1279px)";
+
+/** Whether the palette is expanded, and the toggle that remembers the choice. */
+function usePaletteOpen(): [boolean, () => void] {
+  const narrow = useMediaQuery(PALETTE_RAIL_QUERY);
+  const [chosen, setChosen] = useState<boolean | null>(() => {
+    try {
+      const stored = window.localStorage.getItem(PALETTE_KEY);
+      return stored === "open" ? true : stored === "rail" ? false : null;
+    } catch {
+      return null;
+    }
+  });
+  const open = chosen ?? !narrow;
+  const toggle = useCallback(() => {
+    try {
+      window.localStorage.setItem(PALETTE_KEY, open ? "rail" : "open");
+    } catch {
+      /* ignore */
+    }
+    setChosen(!open);
+  }, [open]);
+  return [open, toggle];
+}
 export const DEFAULT_TEST_PROMPT = "Reply with a short greeting.";
 /** Every Test Request block is its own node (`test:<id>`) with its own wire (`test-wire:<id>`) and run. */
 export const testNodeId = (id: string) => `test:${id}`;
@@ -1622,7 +1651,7 @@ function EmptyCanvasCard({ workspace, strict }: { workspace: string | null; stri
       <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 pb-28">
         <div className="max-w-lg rounded-2xl border border-amber-500/40 bg-background/90 p-5 shadow-xl backdrop-blur" data-testid="empty-canvas">
           <div className="text-sm font-semibold text-foreground">Strict routing: no rules yet</div>
-          <p className="mt-2 text-sm text-muted-foreground">Smart Auto-Routing is deleted, so only models with an explicit rule are routed and every other model gets a 404. Drag a block from the left palette to create a rule, or restore the default rule from the banner above.</p>
+          <p className="mt-2 text-sm text-muted-foreground">Smart Auto-Routing is deleted, so only models with an explicit rule are routed and every other model gets a 404. Drag a block from the palette on the left to create a rule, or restore the default rule from the strict-mode banner above (or its badge next to the heading).</p>
         </div>
       </div>
     );
@@ -1679,6 +1708,9 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   const { screenToFlowPosition, fitView } = useReactFlow();
   const theme = useAppTheme();
   const canvasRef = useRef<HTMLDivElement>(null);
+  const [paletteOpen, togglePalette] = usePaletteOpen();
+  // The view follows the canvas's width (window, zoom, palette, fullscreen); only the camera moves, never a block.
+  useWidthChange(canvasRef, () => void fitView({ padding: 0.2, maxZoom: 1, duration: 200 }));
   const cascade = useRef(0);
   const byId = useMemo(() => new Map(backends.map((b) => [b.id, b])), [backends]);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -2003,7 +2035,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
   useEffect(() => {
     const timer = setTimeout(() => void fitView({ padding: 0.2, maxZoom: 1, duration: 200 }), 60);
     return () => clearTimeout(timer);
-  }, [fullscreen, workspace, fitView]);
+  }, [workspace, fitView]);
 
   // A trigger goes with every card hanging off it: drafts are discarded, saved rules deleted after a confirmation.
   const removeFlow = useCallback(
@@ -2506,6 +2538,10 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     [onSave, storePositions, clearUndo],
   );
 
+  const startDrag = (e: DragEvent<HTMLButtonElement>, type: BlockType) => {
+    e.dataTransfer.setData(DND_TYPE, type);
+    e.dataTransfer.effectAllowed = "move";
+  };
   const onDrop = useCallback(
     (e: DragEvent) => {
       e.preventDefault();
@@ -2593,40 +2629,74 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
         <span className="ml-auto text-[11px] text-muted-foreground">{workspace === null ? `showing every workspace · new blocks are filed under “${DEFAULT_WORKSPACE}”` : `new blocks and saved rules are filed under “${workspace}”`}</span>
       </div>
 
-      <div className={cn("grid", fullscreen ? "min-h-0 grid-rows-[auto_1fr] lg:grid-cols-[280px_1fr] lg:grid-rows-1" : "lg:grid-cols-[280px_1fr]")}>
-        {/* palette */}
-        <aside className={cn("grid content-start gap-2 border-b border-border bg-card p-3 pr-2 lg:border-b-0 lg:border-r", fullscreen ? "min-h-0 overflow-y-auto" : "max-h-[calc(100vh-16rem)] overflow-y-auto lg:h-[calc(100vh-16rem)] lg:min-h-[520px]")} data-testid="block-palette">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            <GripVertical className="h-3.5 w-3.5" /> Building blocks
-          </div>
-          {PALETTE.map((block) => (
-            <button
-              key={block.type}
-              type="button"
-              draggable
-              onDragStart={(e) => {
-                e.dataTransfer.setData(DND_TYPE, block.type);
-                e.dataTransfer.effectAllowed = "move";
-              }}
-              onClick={() => addBlock(block.type)}
-              className={cn("flex cursor-grab items-start gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-accent/60 active:cursor-grabbing", block.accent)}
-              aria-label={`Add ${block.title}`}
-            >
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-current font-mono text-xs font-bold">{block.step}</span>
-              <span className="min-w-0">
-                <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                  <block.icon className="h-3.5 w-3.5 shrink-0" /> {block.title}
-                </span>
-                <span className="mt-0.5 block text-[11px] text-muted-foreground">{block.hint}</span>
-              </span>
-            </button>
-          ))}
-          <p className="mt-1 text-[11px] text-muted-foreground">
-            <MousePointerClick className="mr-1 inline h-3 w-3" /> Click or drag a block onto the canvas: each one lands on its own and can be moved freely. Wire a trigger's <span className="text-cyan-600 dark:text-cyan-500">Route to ➔</span> into a server or race block, and <span className="text-amber-600 dark:text-amber-500">If Offline / Fails ➔</span> into a backup server.
-          </p>
-          <Button variant="secondary" size="sm" onClick={() => onOpenBuilder(targetWorkspace)}>
-            <Sparkles className="h-3.5 w-3.5" /> Prefer a form? New Routing Rule
-          </Button>
+      {/* the palette always sits beside the canvas: expanded, or a rail of icons where room is short */}
+      <div className={cn("grid grid-cols-[auto_minmax(0,1fr)]", fullscreen && "min-h-0")}>
+        <aside
+          id="block-palette"
+          aria-label="Building blocks"
+          className={cn("grid content-start border-r border-border bg-card", paletteOpen ? "w-[280px] gap-2 p-3 pr-2" : "w-12 justify-items-center gap-1.5 px-1.5 py-2", fullscreen ? "min-h-0 overflow-y-auto" : "h-[calc(100vh-16rem)] min-h-[520px] overflow-y-auto")}
+          data-testid="block-palette"
+          data-state={paletteOpen ? "open" : "rail"}
+        >
+          {paletteOpen ? (
+            <>
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <GripVertical className="h-3.5 w-3.5" /> Building blocks
+                <Button variant="ghost" size="icon-sm" className="ml-auto h-7 w-7" aria-label="Collapse building blocks" aria-expanded aria-controls="block-palette" title="Fold the palette into a rail of icons" onClick={togglePalette}>
+                  <PanelLeftClose className="h-4 w-4" />
+                </Button>
+              </div>
+              {PALETTE.map((block) => (
+                <button
+                  key={block.type}
+                  type="button"
+                  draggable
+                  onDragStart={(e) => startDrag(e, block.type)}
+                  onClick={() => addBlock(block.type)}
+                  className={cn("flex cursor-grab items-start gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-accent/60 active:cursor-grabbing", block.accent)}
+                  aria-label={`Add ${block.title}`}
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-current font-mono text-xs font-bold">{block.step}</span>
+                  <span className="min-w-0">
+                    <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                      <block.icon className="h-3.5 w-3.5 shrink-0" /> {block.title}
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-muted-foreground">{block.hint}</span>
+                  </span>
+                </button>
+              ))}
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                <MousePointerClick className="mr-1 inline h-3 w-3" /> Click or drag a block onto the canvas: each one lands on its own and can be moved freely. Wire a trigger's <span className="text-cyan-600 dark:text-cyan-500">Route to ➔</span> into a server or race block, and <span className="text-amber-600 dark:text-amber-500">If Offline / Fails ➔</span> into a backup server.
+              </p>
+              <Button variant="secondary" size="sm" onClick={() => onOpenBuilder(targetWorkspace)}>
+                <Sparkles className="h-3.5 w-3.5" /> Prefer a form? New Routing Rule
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="ghost" size="icon-sm" aria-label="Expand building blocks" aria-expanded={false} aria-controls="block-palette" title="Show the building blocks with their names and hints" onClick={togglePalette}>
+                <PanelLeftOpen className="h-4 w-4" />
+              </Button>
+              {/* the same buttons, names and drag as expanded; the hint moves to the tooltip */}
+              {PALETTE.map((block) => (
+                <button
+                  key={block.type}
+                  type="button"
+                  draggable
+                  onDragStart={(e) => startDrag(e, block.type)}
+                  onClick={() => addBlock(block.type)}
+                  className={cn("flex h-9 w-9 cursor-grab items-center justify-center rounded-lg border transition-colors hover:bg-accent/60 active:cursor-grabbing", block.accent)}
+                  aria-label={`Add ${block.title}`}
+                  title={`${block.step}. ${block.title}: ${block.hint}`}
+                >
+                  <block.icon className="h-4 w-4" />
+                </button>
+              ))}
+              <Button variant="secondary" size="icon-sm" className="mt-1" aria-label="Prefer a form? New Routing Rule" title="Prefer a form? New Routing Rule" onClick={() => onOpenBuilder(targetWorkspace)}>
+                <Sparkles className="h-3.5 w-3.5" />
+              </Button>
+            </>
+          )}
         </aside>
 
         {/* canvas: dotted background, blocks and wires only */}
@@ -2713,7 +2783,7 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
               )}
               {active && sentence ? (
                 <div className="flex flex-wrap items-center gap-3">
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-[1_1_18rem]">
                     {cables.length > 0 && (
                       <ul className="mb-1 grid gap-0.5 text-xs font-medium text-foreground" data-testid="readout-cables">
                         {cables.map((line) => (
@@ -2727,7 +2797,8 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
                     {several && <p className="mt-0.5 text-[11px] text-muted-foreground" data-testid="readout-cards">One of {activeCards.length} cards of this trigger: they are saved together.</p>}
                     {compiled && compiled.problems.length > 0 && <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">{compiled.problems[0]}</p>}
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  {/* wraps under the sentence (and within itself) on a narrow canvas: never clipped */}
+                  <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
                     <WorkspaceSelect flow={active} workspaces={workspaces} onChange={onChange} />
                     {activeDirty ? (
                       <>

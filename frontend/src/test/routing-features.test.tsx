@@ -8,7 +8,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import type { Backend, Route } from "@/lib/api";
 import { COLUMN_X, compileFlow, connectAcross, connectBlocks, describeFlow, disconnectEdge, flowFromRoute, layoutFlow, newFlow, newStep, nodeId, simulateFlow, standaloneBlock, type Flow } from "@/lib/flow";
 import { applyTheme } from "@/lib/theme";
-import RoutesPage, { STRICT_ROUTING_BANNER } from "@/pages/RoutesPage";
+import RoutesPage, { STRICT_ROUTING_BANNER, STRICT_ROUTING_SUMMARY } from "@/pages/RoutesPage";
 import Settings from "@/pages/Settings";
 
 const backend = (id: number, name: string): Backend => ({
@@ -160,7 +160,9 @@ describe("Smart Auto-Routing as a deletable default rule", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Delete Smart Auto-Routing rule" }));
     fireEvent.click(await screen.findByRole("button", { name: "Delete rule" }));
     const banner = await screen.findByTestId("strict-routing-banner");
-    expect(banner).toHaveTextContent(STRICT_ROUTING_BANNER);
+    expect(banner).toHaveTextContent(STRICT_ROUTING_SUMMARY);
+    fireEvent.click(within(banner).getByRole("button", { name: /Details/ }));
+    expect(within(banner).getByTestId("strict-routing-details")).toHaveTextContent(STRICT_ROUTING_BANNER);
     expect(screen.queryByTestId("auto-rule-card")).toBeNull();
     fireEvent.click(within(banner).getByRole("button", { name: /Restore Default Auto-Routing Rule/ }));
     expect(await screen.findByTestId("auto-rule-card")).toBeInTheDocument();

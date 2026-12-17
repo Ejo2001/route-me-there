@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { Boxes, Check, GitBranch, LayoutGrid, List, Loader2, Pencil, Plus, Scale, ShieldAlert, Sparkles, Timer, Trash2, Trophy, Waypoints, Zap } from "lucide-react";
+import { Boxes, Check, ChevronDown, GitBranch, LayoutGrid, List, Loader2, Pencil, Plus, Scale, ShieldAlert, Sparkles, Timer, Trash2, Trophy, Waypoints, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -16,7 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
 import { useAuth } from "@/auth";
 import { LockedBadge, LockedOverlay } from "@/components/LockedOverlay";
-import { allKnownModels, api, ApiError, canManageRoutes, isAdmin, RACE_STRATEGIES, routeToInput, type Backend, type Route } from "@/lib/api";
+import { allKnownModels, api, ApiError, canManageRoutes, isAdmin, RACE_STRATEGIES, routeToInput, unroutedModels, type Backend, type Route } from "@/lib/api";
 import { allSteps, applyLinks, cardsOf, CATCH_ALL, compileCards, compileFlow, groupCards, DEFAULT_WORKSPACE, describeFlow, flowFromRoute, flowsInWorkspace, isDirty, listWorkspaces, loadLinks, loadTimeoutStyles, newFlow, newStep, relink, rememberLinks, rememberTimeoutStyle, restoreUnscoped, scopeWarnings, scrubFlowSecrets, timeoutStyleOf, workspaceOf, type Flow } from "@/lib/flow";
 import { canonicalCapabilities, capabilitiesOf, sameCapabilities, scopeLabel, TEXT_CAPABILITIES } from "@/lib/media";
 import { useRealtime } from "@/realtime";
@@ -25,6 +25,35 @@ export const AUTO_ROUTING_BANNER =
   "Smart Auto-Routing is active: all discovered models across your servers are automatically reachable at /v1. Use the building blocks below to create custom routing rules, fallbacks, wake-on-demand rules, or server races.";
 export const STRICT_ROUTING_BANNER =
   "Smart Auto-Routing is deleted: RMT routes only the models that have an explicit rule below. Any other model gets a 404 (“not routed”).";
+/** The strict-mode banner's one line; the full explanation is under Details. */
+export const STRICT_ROUTING_SUMMARY = "Strict mode: only models with a rule are routed; any other model gets a 404.";
+/** How many unreachable models the Details list names before "and N more". */
+const UNROUTED_SHOWN = 20;
+
+/** "Keep strict mode": the banner folds into a badge next to the heading, per browser, with the unreachable count it
+ * was folded at (lowered as it drops, so any later rise counts). */
+export const STRICT_BANNER_KEY = "rmt-strict-banner";
+interface StrictFold {
+  unreachable: number;
+}
+function readStrictFold(): StrictFold | null {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(STRICT_BANNER_KEY) ?? "null");
+    const unreachable = parsed && typeof parsed === "object" ? (parsed as Partial<StrictFold>).unreachable : undefined;
+    return typeof unreachable === "number" && unreachable >= 0 ? { unreachable } : null;
+  } catch {
+    return null;
+  }
+}
+function writeStrictFold(fold: StrictFold | null) {
+  try {
+    if (fold) window.localStorage.setItem(STRICT_BANNER_KEY, JSON.stringify({ collapsed: true, ...fold }));
+    else window.localStorage.removeItem(STRICT_BANNER_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** Unsaved canvas work (new rules and edited ones) survives reloads, navigation and view switches. */
 export const DRAFTS_KEY = "rmt-flow-drafts";
@@ -105,6 +134,13 @@ export default function RoutesPage() {
   /** The default Smart Auto-Routing rule (GatewaySettings.smart_auto_routing_enabled); null until loaded. */
   const [autoRouting, setAutoRouting] = useState<boolean | null>(null);
   const [deletingAuto, setDeletingAuto] = useState(false);
+  /** Strict mode folded into the heading's badge (null = the banner shows), and its Details. */
+  const [strictFold, setStrictFoldState] = useState<StrictFold | null>(readStrictFold);
+  const setStrictFold = useCallback((fold: StrictFold | null) => {
+    writeStrictFold(fold);
+    setStrictFoldState(fold);
+  }, []);
+  const [strictDetails, setStrictDetails] = useState(false);
   /** Open workspace tab of the visual builder (null = All Flows) and every tab that exists there. */
   const [canvasWorkspace, setCanvasWorkspace] = useState<{ open: string | null; all: string[] }>({ open: null, all: [] });
   const trackWorkspace = useCallback((open: string | null, all: string[]) => setCanvasWorkspace({ open, all }), []);
@@ -363,6 +399,8 @@ export default function RoutesPage() {
       try {
         const saved = await api.gateway.update({ smart_auto_routing_enabled: enabled });
         setAutoRouting(saved.smart_auto_routing_enabled);
+        // deleting it again later shows the whole banner, not a badge folded the last time
+        setStrictFold(null);
         toast(
           enabled
             ? { title: "Smart Auto-Routing restored", description: "Every discovered model is reachable at /v1 again.", variant: "success" }
@@ -372,10 +410,19 @@ export default function RoutesPage() {
         toast({ title: enabled ? "Could not restore Smart Auto-Routing" : "Could not delete Smart Auto-Routing", description: err instanceof ApiError ? err.message : undefined, variant: "error" });
       }
     },
-    [toast],
+    [toast, setStrictFold],
   );
   const autoOn = autoRouting !== false;
   const enabledServers = liveBackends.filter((b) => b.is_enabled !== false).length;
+  const strict = autoRouting === false;
+  const unrouted = useMemo(() => unroutedModels(liveBackends, routes), [liveBackends, routes]);
+  const enabledRules = routes.filter((r) => r.is_enabled).length;
+  // Folded, and then more models become unreachable: the banner comes back, once (folding it again takes the new count).
+  useEffect(() => {
+    if (loading || !strict || !strictFold) return;
+    if (unrouted.length > strictFold.unreachable) setStrictFold(null);
+    else if (unrouted.length < strictFold.unreachable) setStrictFold({ unreachable: unrouted.length });
+  }, [loading, strict, strictFold, unrouted.length, setStrictFold]);
 
   // A workspace whose last rule was deleted or moved falls back to All Flows instead of an empty list.
   const shownWorkspace = cardWorkspace !== null && routes.some((r) => workspaceOf(r) === cardWorkspace) ? cardWorkspace : null;
@@ -526,12 +573,25 @@ export default function RoutesPage() {
       });
 
   return (
-    <div className="grid gap-6">
+    <div className="grid grid-cols-1 gap-6">
       <EndpointBanner exampleModel={allModels[0]} compact />
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Model Routes</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-semibold tracking-tight">Model Routes</h1>
+            {strict && strictFold && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-500/50 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+                title="Show the strict-mode banner again"
+                onClick={() => setStrictFold(null)}
+                data-testid="strict-mode-badge"
+              >
+                <ShieldAlert className="h-3 w-3" aria-hidden /> Strict mode · {plural(unrouted.length, "model")} unreachable
+              </button>
+            )}
+          </div>
           <p className="text-sm text-muted-foreground">Custom rules for specific model names: fallbacks, wake-on-demand and server races. Everything else is routed automatically.</p>
         </div>
         {canManage ? (
@@ -562,21 +622,42 @@ export default function RoutesPage() {
             </p>
           </div>
         </div>
-      ) : (
-        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border-2 border-amber-500/60 bg-amber-500/10 p-4" data-testid="strict-routing-banner">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/20 text-amber-600 dark:text-amber-400">
-            <ShieldAlert className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 flex-1 text-sm">
-            <p className="font-medium">{STRICT_ROUTING_BANNER}</p>
-            <p className="mt-1 text-xs text-muted-foreground">{routes.filter((r) => r.is_enabled).length} enabled rule{routes.filter((r) => r.is_enabled).length === 1 ? "" : "s"} · {discoveredCount} discovered model{discoveredCount === 1 ? "" : "s"} without a rule are not reachable</p>
-          </div>
-          {admin ? (
-            <Button onClick={() => void setSmartAutoRouting(true)} className="bg-amber-500 text-white hover:bg-amber-400">
-              <Plus className="h-4 w-4" /> Restore Default Auto-Routing Rule
+      ) : strictFold ? null : (
+        <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-2" data-testid="strict-routing-banner">
+          <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
+          <p className="min-w-0 flex-1 text-sm">
+            <span className="font-medium">{STRICT_ROUTING_SUMMARY}</span>{" "}
+            <span className="whitespace-nowrap text-xs text-muted-foreground" data-testid="strict-routing-counts">
+              {plural(enabledRules, "enabled rule")} · {plural(unrouted.length, "model")} unreachable
+            </span>
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="ghost" size="sm" aria-expanded={strictDetails} aria-controls="strict-routing-details" onClick={() => setStrictDetails((d) => !d)}>
+              Details <ChevronDown className={`h-3.5 w-3.5 transition-transform ${strictDetails ? "rotate-180" : ""}`} />
             </Button>
-          ) : (
-            <span className="text-xs text-muted-foreground">Ask an admin to restore it.</span>
+            {admin ? (
+              <Button size="sm" onClick={() => void setSmartAutoRouting(true)} className="bg-amber-500 text-white hover:bg-amber-400">
+                <Plus className="h-4 w-4" /> Restore Default Auto-Routing Rule
+              </Button>
+            ) : (
+              <span className="text-xs text-muted-foreground">Ask an admin to restore it.</span>
+            )}
+            <Button variant="outline" size="sm" title="Fold this banner into a badge next to the heading" onClick={() => setStrictFold({ unreachable: unrouted.length })}>
+              {admin ? "Keep strict mode" : "Collapse"}
+            </Button>
+          </div>
+          {strictDetails && (
+            <div id="strict-routing-details" className="grid basis-full gap-1 border-t border-amber-500/30 pt-2 text-xs" data-testid="strict-routing-details">
+              <p className="text-sm">{STRICT_ROUTING_BANNER}</p>
+              {unrouted.length ? (
+                <p className="text-muted-foreground">
+                  Unreachable: <span className="break-words font-mono text-foreground">{unrouted.slice(0, UNROUTED_SHOWN).join(", ")}</span>
+                  {unrouted.length > UNROUTED_SHOWN && ` and ${unrouted.length - UNROUTED_SHOWN} more`}
+                </p>
+              ) : (
+                <p className="text-muted-foreground">Every model your servers serve has a rule (or a * rule catches them).</p>
+              )}
+            </div>
           )}
         </div>
       )}

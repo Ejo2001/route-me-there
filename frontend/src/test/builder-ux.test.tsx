@@ -83,7 +83,7 @@ describe("visual builder palette", () => {
     const palette = screen.getByTestId("block-palette");
     expect(palette.className).toContain("overflow-y-auto");
     expect(palette.className).toContain("pr-2");
-    expect(palette.className).toContain("lg:h-[calc(100vh-16rem)]");
+    expect(palette.className).toContain("h-[calc(100vh-16rem)]");
     // the canvas is exactly as tall as the palette column: no empty gray box below it
     expect(screen.getByTestId("flow-canvas").className).toContain("h-[calc(100vh-16rem)]");
   });

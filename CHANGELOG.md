@@ -88,6 +88,18 @@ the database, environment variables, ports or established UI features
 
 ### Changed
 
+- The navigation bar fits any window and zoom: its labels never wrap, and where full names do not fit it shows short
+  ones (Routes, Keys & Logs, Users), then icons with the name in a tooltip, then a menu button. The logo, the Live
+  indicator, the theme switch and your account stay in the bar at every width.
+- Model Routes: the building blocks palette stays beside the canvas on narrower windows, folded to a rail of icons
+  (expand it for names and hints; the browser remembers your choice), so the builder is no longer pushed below a
+  full-width palette. The canvas refits its view when its width changes, without moving any block, and the bar
+  under it wraps its buttons instead of cutting them off.
+- The strict-mode banner (Smart Auto-Routing deleted) is one compact amber line with the counts, the full explanation
+  and the unreachable models' names under *Details*. *Keep strict mode* folds it into a small badge next to the
+  heading ("Strict mode · 15 models unreachable"; click it to open the banner again), remembered per browser; it
+  opens again by itself once more models become unreachable. Its count is now the models no enabled rule routes
+  (it showed every discovered model).
 - New backends are checked against the capability matrix (the old rules let llama.cpp, vLLM and Ollama be given
   anything). Highlights: llama.cpp keeps speech to text and text to speech (llama-server's own
   `/v1/audio/transcriptions` and `/v1/audio/speech`), vLLM speech to text (and classification), Ollama speech to text
@@ -137,6 +149,8 @@ the database, environment variables, ports or established UI features
 
 ### Fixed
 
+- Wide tables (API keys, request logs, users) could scroll the whole page sideways on narrower windows; they now scroll
+  inside their cards.
 - Visual builder: a wire is never refused silently. Every connection that is not made says why in the readout (for
   example "A Load Balancer has no backup port"), and so does one that changed something else ("The previous backup is
   now unconnected"). While a wire is dragged, letting go anywhere on a block connects to it.

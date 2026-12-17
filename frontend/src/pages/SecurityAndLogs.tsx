@@ -523,7 +523,7 @@ export default function SecurityAndLogs() {
   };
 
   return (
-    <div className="grid gap-6">
+    <div className="grid grid-cols-1 gap-6">
       <EndpointBanner exampleModel={models[0]} />
 
       <div>

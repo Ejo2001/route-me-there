@@ -315,6 +315,10 @@ npm run build                             # type-check + production bundle in fr
 - React Flow does not lay nodes out in jsdom (unmeasured nodes are `visibility: hidden`), so query nodes with
   `getByLabelText` / `getByTestId` rather than by accessible name, and test palettes, toolbars and readouts rather
   than node internals.
+- jsdom has no layout: every width is 0 and `ResizeObserver` is a no-op stub (`setup.ts`). Test width-dependent UI
+  by stubbing `HTMLElement.prototype.getBoundingClientRect`, a `ResizeObserver` that keeps its callbacks so the test
+  can run them, and `window.matchMedia` for media queries (`src/test/Navbar.test.tsx`,
+  `src/test/responsive-builder.test.tsx`); what needs real layout goes to the QA checklist.
 - `src/test/offline-assets.test.ts` fails if `index.html`, `src/index.css` or `tailwind.config.js` reference a remote
   host: keep fonts, icons and styles in the bundle.
 

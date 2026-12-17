@@ -651,8 +651,14 @@ Timeout ➔ server 2); a primary with a wired fallback also has an inline `Timeo
 `timeout_seconds`; how it was drawn is remembered per rule (`rememberTimeoutStyle`, `flowFromRoute(route, style)`).
 The race block (and the form) has a **Win Condition** select (`Flow.raceStrategy` ➔ `race_strategy`). The
 **Smart Auto-Routing** default rule is a card on the Default / All Flows canvas (`AUTO_NODE_ID`) and in Rule cards;
-deleting it switches `smart_auto_routing_enabled` off and the page banner offers "+ Restore Default Auto-Routing
-Rule" (admins only); it is listed (cards) and placed (canvas) below every rule, badged "lowest priority · runs
+deleting it switches `smart_auto_routing_enabled` off and the page shows the compact amber **strict-mode banner**:
+one line (`STRICT_ROUTING_SUMMARY`) with the counts (enabled rules, `lib/api.unroutedModels` = models the enabled
+servers serve that no enabled rule names, none while an enabled `*` rule exists), **Details** (the full
+`STRICT_ROUTING_BANNER` and the first 20 names), "+ Restore Default Auto-Routing Rule" (admins only) and **Keep strict
+mode** (standard accounts: Collapse), which folds it into a badge next to the heading ("Strict mode · N models
+unreachable", click = open again). The fold is per browser (`rmt-strict-banner` = `{collapsed, unreachable}`, every
+access in try/catch): once loaded, a count above the stored one opens the banner again (once; folding again stores
+the new count) and a lower count lowers the stored one; deleting or restoring the rule clears it. The default rule is listed (cards) and placed (canvas) below every rule, badged "lowest priority · runs
 last", and cards list exact rules before a custom `*` rule. Rule cards also list unsaved canvas drafts of every
 workspace (`draft-card`, with Save), and the page offers **Save all (N)** for every complete unsaved rule. The 6th
 palette block, **Group (Backup Servers)** (`Flow.group`, `kind: "group"` once the trigger is wired into
@@ -728,8 +734,24 @@ each rule still stores its own backend. Links of saved rules persist in localSto
 same server).
 
 **Kiosk lock screen**: one centered `max-w-md` card, stacked title ➔ 10 passcode dots (their own row; the real
-input is `sr-only` so typing and paste still work) ➔ 3x4 keypad (`1-9`, `⌫`, `0`, `OK`); no admin shortcut. The building blocks palette and the canvas share one height
-(`calc(100vh-16rem)`, min 520px) and the palette scrolls inside its column.
+input is `sr-only` so typing and paste still work) ➔ 3x4 keypad (`1-9`, `⌫`, `0`, `OK`); no admin shortcut.
+
+**Responsive shell.** The Navbar never wraps a label: `useNavMode` picks `full` → `short` (Routes, Keys & Logs,
+Users) → `icons` (full name as `aria-label` and in a tooltip) → `menu` (a disclosure button, its panel absolute under
+the sticky header; closes on a link, a route change, Escape, a pointer-down outside) with `fitNavMode(available,
+needs)`: the nav slot's width (`flex-1`, so independent of the mode) against the natural widths of hidden rows
+(`data-nav-measure`, built with the links' own classes, labels as CSS `content: attr(data-label)` so no text is in
+the DOM twice), measured in a layout effect and again by one `ResizeObserver` (window, zoom, fonts: no webfont is
+shipped, so widths differ per OS). Logo (shrinks a little at phone width, never away), Live, theme toggle and the
+user block keep their size in every mode. jsdom measures 0, so tests see `full` unless they stub
+`getBoundingClientRect` (`src/test/Navbar.test.tsx`). **Builder:** the palette is always beside the canvas
+(`grid-cols-[auto_minmax(0,1fr)]`): expanded (280 px) or a rail of icons (same `Add …` buttons, hint in the title);
+a rail below 1280 px (`PALETTE_RAIL_QUERY`, `hooks/useMediaQuery.ts`) unless the browser remembers a choice
+(`rmt-flow-palette`). Palette and canvas share one height (`calc(100vh-16rem)`, min 520px) and the palette scrolls
+inside its column. `hooks/useWidthChange.ts` fits the view (`fitView`, camera only, positions are never stored)
+whenever the canvas's whole-pixel width changes; the readout's buttons wrap instead of clipping. Page roots are
+`grid grid-cols-1` (an implicit `auto` column grows to the widest table and scrolls the page sideways) and dialogs
+cap their height and scroll (`components/ui/dialog.tsx`); `src/test/layout-guards.test.ts` checks both in the sources.
 
 ### Avatars
 Users and backend servers have an optional picture (`User.avatar_path` / `BackendServer.avatar_path`, migration 0013):

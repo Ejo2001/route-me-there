@@ -353,7 +353,7 @@ export default function Settings() {
 
   const dedicated = Boolean(settings.api_enabled && settings.api_port);
   return (
-    <div className="mx-auto grid w-full max-w-5xl gap-8">
+    <div className="mx-auto grid w-full max-w-5xl grid-cols-1 gap-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Server settings</h1>

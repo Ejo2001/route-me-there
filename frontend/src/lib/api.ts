@@ -960,6 +960,17 @@ export function allKnownModels(backends: Backend[], routes: Route[] = []): strin
   return [...names].sort((a, b) => a.localeCompare(b));
 }
 
+/**
+ * Strict mode (Smart Auto-Routing deleted): the models the servers serve that no enabled rule names, i.e. the ones a
+ * client gets a 404 for. None while an enabled `*` rule catches every model.
+ */
+export function unroutedModels(backends: Backend[], routes: Route[]): string[] {
+  const enabled = routes.filter((r) => r.is_enabled);
+  if (enabled.some((r) => r.public_model_name === ACL_ALL)) return [];
+  const named = new Set(enabled.map((r) => r.public_model_name));
+  return allKnownModels(backends).filter((m) => !named.has(m));
+}
+
 /** Base URL of the OpenAI-compatible API on the port the UI is served from (admin port). */
 export function gatewayBaseUrl(path = "/v1", origin: string = window.location.origin): string {
   return `${origin.replace(/\/$/, "")}${path}`;
