@@ -170,6 +170,29 @@ PROVIDER_MATRIX: dict[str, ProviderSupport] = {
     ),
 }
 
+# What the 1.2.0 API accepted on a backend save, per provider type: it knew these seven capabilities and refused only
+# media for Anthropic / Gemini and anything a media server does not do. Within 1.x a save may still name any of them
+# (no breaking API changes): what the matrix does not allow is saved with a warning (`capability_warnings`), never
+# refused. RMT 2.0 refuses it (CHANGELOG, Deprecated). Provider types and capabilities added since (tei, infinity,
+# classify) follow the matrix only.
+CAPABILITIES_1_2_0 = ("chat", "completions", "embeddings", "stt", "tts", "image", "video")
+ACCEPTED_IN_1_2_0: dict[str, tuple[str, ...]] = {
+    **{name: CAPABILITIES_1_2_0 for name in ("llamacpp", "vllm", "ollama", "strata", "openai_compat", "openai")},
+    "anthropic": TEXT,
+    "gemini": TEXT,
+    "piper": ("tts",),
+    "voicebox": ("stt", "tts"),
+    "whispercpp": ("stt",),
+}
+
+
+def accepted_capabilities(provider: str) -> tuple[str, ...]:
+    """What a 1.x save of a `provider` server may name: the matrix's `allowed`, plus whatever 1.2.0 accepted."""
+    support = PROVIDER_MATRIX[provider]
+    legacy = ACCEPTED_IN_1_2_0.get(provider, ())
+    return tuple(c for c in CAPABILITIES if c in support.allowed or c in legacy)
+
+
 def scope_key(capabilities: list[str] | tuple[str, ...] | None) -> str:
     """A rule's "Applies to" as one canonical string (capabilities in CAPABILITIES order, comma-joined); "" = NULL,
     every request type no other rule of the same name handles. Rules of one name are unique per scope key."""

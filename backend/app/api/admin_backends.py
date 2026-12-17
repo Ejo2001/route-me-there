@@ -1,6 +1,8 @@
 """Backend server administration: CRUD, connection test, manual WoL, model discovery."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +21,7 @@ from app.api.schemas import (
     DiscoverResult,
     WakeResult,
     capabilities_problem,
+    capability_warnings,
 )
 from app.core.security import SecretBox
 from app.services.event_bus import make_event
@@ -28,10 +31,22 @@ from app.services.avatars import clear_avatar, remove_avatar, replace_avatar
 from app.services.model_sync import sync_discovered_models
 from app.services import wol_service
 
+log = logging.getLogger("rmt.backends")
+
 WOL_DETECT_FAILED = (
     "Wake-on-LAN is on but the server's MAC address could not be detected automatically "
     "(it must be online on the same LAN as RMT). Open Advanced and enter the MAC address or a webhook URL."
 )
+
+
+def _with_warnings(backend: BackendServer, warnings: list[str]) -> BackendOut:
+    """The saved server, with the capability warnings of this save (also logged): what the capability matrix does not
+    offer for its provider, accepted because 1.2.0 accepted it (deprecated, refused in 2.0)."""
+    out = BackendOut.from_model(backend)
+    for warning in warnings:
+        log.warning("backend %r: %s", backend.name, warning)
+    out.capability_warnings = warnings or None
+    return out
 
 
 async def _ensure_wake_method(backend: BackendServer) -> None:
@@ -177,7 +192,7 @@ async def create_backend(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A backend with this name already exists")
     await session.refresh(backend)
     await _try_sync_models(request, backend, session)
-    return BackendOut.from_model(backend)
+    return _with_warnings(backend, capability_warnings(body.provider_type, body.capabilities))
 
 
 @router.get("/{backend_id}", response_model=BackendOut)
@@ -218,7 +233,9 @@ async def update_backend(
         if field == "health_check_path_custom":
             value = True if value else None  # only True is stored: NULL is the provider's own check, as before 0020
         setattr(backend, field, value)
-    problem = capabilities_problem(backend.provider_type, backend.capabilities, kept if backend.provider_type == previous_provider else ())
+    still_sent = kept if backend.provider_type == previous_provider else ()
+    problem = capabilities_problem(backend.provider_type, backend.capabilities, still_sent)
+    warnings = capability_warnings(backend.provider_type, backend.capabilities, still_sent) if "capabilities" in changes or "provider_type" in changes else []
     if problem:
         await session.rollback()
         raise HTTPException(status_code=422, detail=f"{problem}: change the capabilities together with the provider")
@@ -242,7 +259,7 @@ async def update_backend(
         engine.load.set_limit(backend.id, backend.max_concurrent_requests)  # a raised limit lets queued requests go
     if {"base_url", "provider_type", "api_key"} & set(changes) or api_key is not ...:
         await _try_sync_models(request, backend, session)  # the model list may have changed with the address/key
-    return BackendOut.from_model(backend)
+    return _with_warnings(backend, warnings)
 
 
 @router.delete("/{backend_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[manage])

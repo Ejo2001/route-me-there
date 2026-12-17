@@ -9,7 +9,7 @@ from typing import Any, Literal
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator, model_serializer, model_validator
 
 from app.db.models import CAPABILITIES, DEFAULT_WORKSPACE, BackendStatus, OfflinePolicy, ProviderType, RoutingMode, UserRole, provider_capabilities
-from app.db.provider_matrix import PROVIDER_MATRIX
+from app.db.provider_matrix import PROVIDER_MATRIX, accepted_capabilities
 from app.services import avatars, target_settings
 from app.services.target_settings import MASK
 
@@ -373,17 +373,32 @@ def clean_capabilities(value: Any) -> list[str] | None:
 
 
 def capabilities_problem(provider: ProviderType, capabilities: list[str] | None, kept: Iterable[str] = ()) -> str | None:
-    """Why a `provider` server cannot be given `capabilities`, None when it can. Only new saves are checked against the
-    capability matrix: `kept` (what the server was already sent, for an update that keeps its provider) always stays,
-    even when the matrix no longer offers it, so an existing server never stops working."""
+    """Why a `provider` server cannot be given `capabilities` (a 422), None when it can. Within 1.x only what neither
+    the capability matrix nor 1.2.0 accepted is refused (`accepted_capabilities`): anything else the matrix does not
+    offer is saved with a warning (`capability_warnings`). `kept` (what the server was already sent, for an update that
+    keeps its provider) always stays, so an existing server never stops working."""
     if capabilities is None:
         return None
-    unsupported = [c for c in capabilities if c not in provider_capabilities(provider) and c not in set(kept)]
+    unsupported = [c for c in capabilities if c not in accepted_capabilities(provider.value) and c not in set(kept)]
     if unsupported:
         support = PROVIDER_MATRIX[provider.value]
         why = "; ".join(support.reason(c, provider.value) for c in unsupported)
         return f"{provider.value} servers cannot serve {', '.join(unsupported)} ({why})"
     return None
+
+
+def capability_warnings(provider: ProviderType, capabilities: list[str] | None, kept: Iterable[str] = ()) -> list[str]:
+    """One message per capability a save gives a `provider` server that the capability matrix does not offer (accepted
+    because 1.2.0 accepted it; deprecated, refused in 2.0). What the server is already sent (`kept`) is not repeated."""
+    if capabilities is None:
+        return []
+    support = PROVIDER_MATRIX[provider.value]
+    return [
+        f"{provider.value} servers do not serve {c} per the capability matrix ({support.reason(c, provider.value)}); saved "
+        "because RMT 1.x accepts it, RMT 2.0 will refuse it"
+        for c in capabilities
+        if c not in provider_capabilities(provider) and c not in set(kept)
+    ]
 
 
 def clean_manual_models(value: Any) -> list[str] | None:
@@ -587,6 +602,9 @@ class BackendOut(BaseModel):
     manual_models: list[str] | None = None
     # Only present (true) when the health check path was set by hand; left out otherwise, as before it existed.
     health_check_path_custom: bool | None = None
+    # Only present on a create / update that gave the server capabilities the capability matrix does not offer for its
+    # provider (accepted within 1.x: `capability_warnings`); left out otherwise.
+    capability_warnings: list[str] | None = None
     has_api_key: bool = False
     has_webhook_token: bool = False
     created_at: datetime
@@ -601,8 +619,10 @@ class BackendOut(BaseModel):
     @model_serializer(mode="wrap")
     def _without_default_health_check(self, handler):
         data = handler(self)
-        if isinstance(data, dict) and not data.get("health_check_path_custom"):
-            data.pop("health_check_path_custom", None)
+        if isinstance(data, dict):
+            for optional in ("health_check_path_custom", "capability_warnings"):
+                if not data.get(optional):
+                    data.pop(optional, None)
         return data
 
     @classmethod

@@ -489,8 +489,12 @@ never changes for an existing provider type. What a provider may be given at all
 (`app/db/provider_matrix.py`, served read-only at `GET /api/admin/backends/providers`): per provider type the
 capabilities its software really serves and RMT can transport (`allowed`), what a new server starts with (`default`),
 what NULL means (`implicit`) and why the rest is not offered. Only new saves are checked against it: a new server, a
-capability an update adds, or a provider change. A capability stored earlier that the matrix no longer offers stays
-and is routed as before; the UI marks it. `BackendServer.manual_models`
+capability an update adds, or a provider change. Within 1.x the API refuses (422) only what neither the matrix nor
+1.2.0 accepted (`ACCEPTED_IN_1_2_0`: media for Anthropic / Gemini, anything a media server does not do; classification
+and the `tei` / `infinity` types follow the matrix only); anything else the matrix does not offer is saved with a
+`capability_warnings` entry in the response and a log warning (deprecated: RMT 2.0 refuses it). The form only offers
+what the matrix allows. A capability stored earlier that the matrix no longer offers stays and is routed as before;
+the UI marks it. `BackendServer.manual_models`
 lists model or voice names by hand, for servers without a model list (whisper.cpp) or names a list misses. They are
 routed and listed on `/v1/models` like discovered ones.
 

@@ -105,7 +105,8 @@ the database, environment variables, ports or established UI features
   opens again by itself once more models become unreachable. Its count is now the models no enabled rule routes
   (it showed every discovered model).
 - New backends are checked against the capability matrix (the old rules let llama.cpp, vLLM and Ollama be given
-  anything). Highlights: llama.cpp keeps speech to text and text to speech (llama-server's own
+  anything): the form offers only what it allows, and the API saves anything else 1.2.0 accepted with a warning
+  (`capability_warnings` in the response, and the log) instead of refusing it (see Deprecated). Highlights: llama.cpp keeps speech to text and text to speech (llama-server's own
   `/v1/audio/transcriptions` and `/v1/audio/speech`), vLLM speech to text (and classification), Ollama speech to text
   and text to speech, but none of them images or video; Strata offers chat and images (with an "images" section in
   its config); OpenAI no longer offers
@@ -150,6 +151,13 @@ the database, environment variables, ports or established UI features
   (`chat_template_kwargs`, `reasoning_effort`, Claude's `thinking`, Gemini's `thinkingConfig`), `{"response_format":
   "b64_json"}` for images; it stays a placeholder, never a value. Parameter rows take one line each (switch, name with
   its range, value, *Override* / *Default*).
+
+### Deprecated
+
+- Backend capabilities the capability matrix does not offer for the provider (for example images on a llama.cpp
+  server, completions on OpenAI, embeddings on Anthropic): RMT 1.x still saves them through the API as 1.2.0 did,
+  with a `capability_warnings` entry in the response and a warning in the log; RMT 2.0 will refuse them with `422`.
+  A `GET` → `POST` round trip of any backend keeps working within 1.x.
 
 ### Fixed
 
