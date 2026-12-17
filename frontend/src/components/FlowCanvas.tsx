@@ -14,6 +14,7 @@ import {
   useNodesState,
   useReactFlow,
   type Connection,
+  type FinalConnectionState,
   type Edge,
   type EdgeChange,
   type EdgeProps,
@@ -290,6 +291,10 @@ interface UndoStep {
   tests?: TestBlock[];
   at: number;
 }
+
+/** Which port a wire may end on: a Test Request's wire on a trigger's Test Input, every other wire on a block's input.
+ * React Flow draws any other as invalid while it is dragged and never connects it (onConnectEnd says why). */
+export const wireFits = (c: { source: string; targetHandle?: string | null }): boolean => isTestNode(c.source) === (c.targetHandle === "test");
 
 /** A port that takes the wire being dragged: bigger, with a glow, above everything of its block. */
 const targetGlow = (style: React.CSSProperties, color: string): React.CSSProperties => ({ ...style, width: 22, height: 22, opacity: 1, zIndex: 7, boxShadow: `0 0 0 4px ${color}55, 0 0 14px 4px ${color}` });
@@ -2356,6 +2361,15 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
     [flowsByKey, allFlows, byId, laid, nodes, change, onChange, onDiscard, onActivate, connectTest],
   );
 
+  // A wire React Flow refused itself (`wireFits`) never reaches onConnect: let go on a port, it is told why there too.
+  const onConnectEnd = useCallback(
+    (_event: MouseEvent | TouchEvent, state: FinalConnectionState) => {
+      if (state.isValid !== false || !state.fromNode || !state.toNode) return;
+      onConnect({ source: state.fromNode.id, sourceHandle: state.fromHandle?.id ?? null, target: state.toNode.id, targetHandle: state.toHandle?.id ?? null });
+    },
+    [onConnect],
+  );
+
   const onEdgesDelete: OnEdgesDelete = useCallback((deleted) => deleted.forEach((edge) => deleteEdge(edge.id)), [deleteEdge]);
 
   const onNodesDelete: OnNodesDelete = useCallback(
@@ -2709,7 +2723,8 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
             onConnect={onConnect}
-            isValidConnection={(c) => isTestNode(c.source) === (c.targetHandle === "test")}
+            onConnectEnd={onConnectEnd}
+            isValidConnection={wireFits}
             onEdgesDelete={onEdgesDelete}
             onNodesDelete={onNodesDelete}
             onNodeClick={(_, node) => {
