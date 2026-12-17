@@ -6,6 +6,7 @@ import type { Backend } from "@/lib/api";
 import type { ProviderMatrix } from "@/lib/providers";
 import { fillConnection, showCapabilities, showConnection } from "@/test/backend-modal-helpers";
 import providerMatrix from "@/test/fixtures/provider-matrix.json";
+import { SLOW_TEST } from "@/test/timeouts";
 
 const existing: Backend = {
   id: 7, name: "ollama-box", provider_type: "ollama", base_url: "http://10.0.0.5:11434", health_check_path: "/api/tags", status: "ONLINE", last_latency_ms: 3,
@@ -45,6 +46,7 @@ async function pressEnter(user: ReturnType<typeof userEvent.setup>, field: HTMLE
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Add backend: the tabs of Edit backend", () => {
+  // slow: the backend dialog's first render in this file, both tabs (see timeouts.ts)
   it("shows both tabs, each reachable at once, with Add backend and Cancel and no Next or Back", async () => {
     stubFetch();
     renderNew();
@@ -77,8 +79,9 @@ describe("Add backend: the tabs of Edit backend", () => {
     expect(connection).toHaveAttribute("aria-selected", "true");
     expect(screen.getByLabelText("Name")).toHaveValue("gpu");
     expect(screen.getByLabelText("Base URL")).toHaveValue("http://gpu.lan:8080");
-  });
+  }, SLOW_TEST);
 
+  // slow: the whole backend dialog, every way of switching tabs (see timeouts.ts)
   it("never creates the server when a tab is clicked or switched with the arrow keys, valid or not", async () => {
     const fetchMock = stubFetch();
     const onSaved = renderNew();
@@ -97,7 +100,7 @@ describe("Add backend: the tabs of Edit backend", () => {
     expect(saves(fetchMock)).toHaveLength(0);
     expect(onSaved).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull(); // nor checked: switching tabs is no save
-  });
+  }, SLOW_TEST);
 
   it("has one submit button, the primary one, the same element on both tabs", () => {
     // A button React re-renders from type="button" to type="submit" during its own click (the old Next turning into
@@ -121,6 +124,7 @@ describe("Add backend: the tabs of Edit backend", () => {
     expect(submitButtons()).toEqual([primary]);
   });
 
+  // slow: the whole backend dialog, Enter in every field (see timeouts.ts)
   it("never creates it with Enter in any field while the form is invalid, and always checks it", async () => {
     const fetchMock = stubFetch();
     const onSaved = renderNew();
@@ -157,7 +161,7 @@ describe("Add backend: the tabs of Edit backend", () => {
 
     expect(saves(fetchMock)).toHaveLength(0);
     expect(onSaved).not.toHaveBeenCalled();
-  });
+  }, SLOW_TEST);
 
   it("creates it with Enter only once both tabs are valid, going to the tab with the problem first", async () => {
     const fetchMock = stubFetch();

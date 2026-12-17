@@ -7,6 +7,7 @@ import { RuleBuilderModal } from "@/components/RuleBuilderModal";
 import { api, routeToInput, type Backend, type Route } from "@/lib/api";
 import { compileFlow, describeFlow, flowFromRoute, newFlow, newStep, scopeWarnings, type Flow } from "@/lib/flow";
 import { modelKind, scopeFit, scopeFitReason, scopeLabel, serverSuggestions } from "@/lib/media";
+import { SLOW_TEST } from "@/test/timeouts";
 
 const server = (id: number, name: string, over: Partial<Backend> = {}): Backend => ({
   id, name, provider_type: "openai_compat", base_url: `http://${name}:8000`, health_check_path: "/v1/models", status: "ONLINE", last_latency_ms: 10,
@@ -90,6 +91,7 @@ describe("what a rule applies to", () => {
 });
 
 describe("the visual builder for media and classification", () => {
+  // slow: the canvas through several servers and request types (see timeouts.ts)
   it("offers on the trigger only what its card's server serves, all on; its only card shows what it handles, no chips", () => {
     const flow = flowFromRoute(route({ primary_backend_id: 4, primary_upstream_model: "omni" }));
     const onChange = renderCanvas([flow]);
@@ -106,7 +108,7 @@ describe("the visual builder for media and classification", () => {
     fireEvent.click(screen.getByTestId("request-type-tts"));
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ appliesTo: ["chat"] }));
     expect(screen.queryByText(/Switch off/)).toBeNull();
-  });
+  }, SLOW_TEST);
 
   it("shows a stored type its server cannot serve apart, and warns on the block, without rewriting the rule", () => {
     const flow = { ...flowFromRoute(route({ applies_to: ["tts"], primary_backend_id: 1 })) };

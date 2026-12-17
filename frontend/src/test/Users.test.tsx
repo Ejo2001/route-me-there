@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/auth";
 import { ToastProvider } from "@/components/ui/toast";
 import UsersPage from "@/pages/Users";
+import { SLOW_TEST, SLOW_WAIT } from "@/test/timeouts";
 
 const admin = { id: 1, username: "admin", role: "admin", is_active: true, can_create_keys: true, can_manage_routes: true, can_manage_backends: true, allowed_backends: ["*"], allowed_models: ["*"], rate_limit_rpm: null, rate_limit_rph: null, rate_limit_rpd: null, token_limit_hour: null, token_limit_day: null, token_limit_week: null, token_limit_month: null, created_at: "2026-01-01T00:00:00Z", updated_at: null, last_login_at: null };
 const usage = { requests_last_minute: 0, requests_last_hour: 0, requests_last_day: 3, tokens_last_hour: 0, tokens_last_day: 250, tokens_last_week: 900, tokens_last_month: 900, requests_total: 3, prompt_tokens_total: 600, completion_tokens_total: 300, tokens_total: 900, api_keys: 1 };
@@ -12,6 +13,7 @@ const backend = { id: 5, name: "gpu-box", provider_type: "llamacpp", base_url: "
 afterEach(() => vi.unstubAllGlobals());
 
 describe("<UsersPage />", () => {
+  // slow: the whole Users page, then its create-user dialog step by step (see timeouts.ts)
   it("lists users with quota bars and creates a restricted user with ACLs and quotas", async () => {
     const created: unknown[] = [];
     vi.stubGlobal(
@@ -37,7 +39,7 @@ describe("<UsersPage />", () => {
         </ToastProvider>
       </AuthProvider>,
     );
-    const rows = await screen.findAllByTestId("user-row");
+    const rows = await screen.findAllByTestId("user-row", undefined, SLOW_WAIT); // the page's first render in this file
     expect(rows).toHaveLength(2);
     const bobRow = rows[1];
     expect(within(bobRow).getByText("bob")).toBeInTheDocument();
@@ -85,5 +87,5 @@ describe("<UsersPage />", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create user" }));
     await waitFor(() => expect(created).toHaveLength(1));
     expect(created[0]).toMatchObject({ username: "carol", password: "carols-password", role: "user", can_manage_routes: true, can_manage_backends: false, allowed_backends: ["5"], allowed_models: ["my-alias"], token_limit_day: 5000, rate_limit_rpm: 30, rate_limit_rpd: null });
-  });
+  }, SLOW_TEST);
 });

@@ -61,7 +61,9 @@ describe("layout guards", () => {
     const problems: string[] = [];
     const files = (readdirSync(SRC, { recursive: true }) as string[]).filter((f) => f.endsWith(".tsx") && !f.startsWith("test/"));
     for (const file of files) {
-      const source = ts.createSourceFile(file, readFileSync(path.join(SRC, file), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const text = readFileSync(path.join(SRC, file), "utf8");
+      if (!text.includes("<DialogContent")) continue; // parsing every file took seconds with all test files in parallel
+      const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
       const visit = (n: ts.Node) => {
         if ((ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) && (ts.isJsxElement(n) ? n.openingElement : n).tagName.getText() === "DialogContent") {
           const bad = classTokens(classNameOf(n) ?? "").filter((t) => /^(overflow-(hidden|visible|clip)|overflow-y-(hidden|visible|clip)|max-h-none)$/.test(t));

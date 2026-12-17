@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendModal, concurrencyLimit, droppedSecrets, EMPTY, hasCustomWol, healthPathLocked, validateBackend } from "@/components/BackendModal";
 import type { Backend } from "@/lib/api";
+import { SLOW_TEST } from "@/test/timeouts";
 
 const existing: Backend = {
   id: 7, name: "ollama-box", provider_type: "ollama", base_url: "http://10.0.0.5:11434", health_check_path: "/api/tags", status: "OFFLINE", last_latency_ms: null,
@@ -17,6 +18,7 @@ describe("health path locking", () => {
     expect(healthPathLocked("vllm", true)).toBe(false);
   });
 
+  // slow: the whole backend dialog through several providers (see timeouts.ts)
   it("locks the health path input to the provider default and shows the WoL tip", () => {
     render(<BackendModal open onOpenChange={() => {}} backend={existing} onSaved={() => {}} />);
     const input = screen.getByLabelText("Health check path") as HTMLInputElement;
@@ -38,7 +40,7 @@ describe("health path locking", () => {
     expect(screen.getByText(/Custom path: probed instead of the Ollama default/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Reset to provider default" }));
     expect(screen.getByLabelText("Health check path")).toBeDisabled();
-  });
+  }, SLOW_TEST);
 
   it("starts with llama.cpp's defaults and an editable path only for Custom", () => {
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);

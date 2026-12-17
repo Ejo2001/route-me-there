@@ -1,11 +1,19 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
+import { SLOW_TEST, SLOW_WAIT } from "@/test/timeouts";
 
 // Whether the page runs inside another page's frame (jsdom's window.top cannot be replaced).
 const frame = vi.hoisted(() => ({ framed: false }));
 vi.mock("@/lib/utils", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/utils")>()), isFramed: () => frame.framed }));
+// The header tests land on "/" for the navigation bar only: the real Topology dashboard there cost them seconds with
+// every file running in parallel, so it is a stand-in unless a test is about the dashboard itself.
+const page = vi.hoisted(() => ({ realDashboard: false }));
+vi.mock("@/pages/Dashboard", async (importOriginal) => {
+  const { default: Dashboard } = await importOriginal<typeof import("@/pages/Dashboard")>();
+  return { default: () => (page.realDashboard ? <Dashboard /> : <h1>Topology</h1>) };
+});
 
 class FakeSocket {
   static instances: FakeSocket[] = [];
@@ -60,6 +68,12 @@ function stubServer(user: { id: number; username: string; role: "admin" | "user"
   return { state, calls };
 }
 
+/** Taps the digits on the lock screen's keypad (looked up in the keypad, not the whole page: ten lookups per code). */
+function typePasscode(code: string) {
+  const keypad = within(screen.getByRole("group", { name: "Keypad" }));
+  for (const digit of code) fireEvent.click(keypad.getByRole("button", { name: digit }));
+}
+
 const renderAt = (path: string) =>
   render(
     <MemoryRouter initialEntries={[path]}>
@@ -71,6 +85,7 @@ beforeEach(() => vi.useRealTimers());
 afterEach(() => {
   vi.unstubAllGlobals();
   frame.framed = false;
+  page.realDashboard = false;
 });
 
 describe("/kioskTopology", () => {
@@ -81,17 +96,17 @@ describe("/kioskTopology", () => {
     expect(screen.queryByTestId("kiosk-topology")).toBeNull();
     unmount();
     renderAt("/");
-    expect(await screen.findByRole("button", { name: "Log out" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Log out" }, SLOW_WAIT)).toBeInTheDocument(); // the app shell around a stand-in dashboard
     expect(screen.queryByRole("link", { name: "Kiosk mode" })).toBeNull();
   });
 
   it("is linked from the header with a TV icon once an admin enabled it", async () => {
     stubServer({ id: 1, username: "admin", role: "admin" }, { enabled: true });
     renderAt("/");
-    // The whole dashboard renders first: with every test file running in parallel that can outlast the 1 s default.
-    expect(await screen.findByRole("link", { name: "Kiosk mode" }, { timeout: 5000 })).toHaveAttribute("href", "/kioskTopology");
+    expect(await screen.findByRole("link", { name: "Kiosk mode" }, SLOW_WAIT)).toHaveAttribute("href", "/kioskTopology"); // the app shell around a stand-in dashboard
   });
 
+  // slow: three whole screens: the lock, the kiosk topology and the sign-in page (see timeouts.ts)
   it("unlocks with the 10-digit passcode into a read-only kiosk whose controls hide 5 s after the mouse stops", async () => {
     const { calls } = stubServer(null, { enabled: true });
     renderAt("/kioskTopology");
@@ -99,10 +114,10 @@ describe("/kioskTopology", () => {
     fireEvent.change(screen.getByLabelText("Kiosk passcode"), { target: { value: "1111111111" } });
     fireEvent.click(screen.getByRole("button", { name: "Unlock kiosk" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Wrong kiosk passcode.");
-    for (const digit of PASSCODE) fireEvent.click(screen.getByRole("button", { name: digit }));
+    typePasscode(PASSCODE);
     fireEvent.click(screen.getByRole("button", { name: "Unlock kiosk" }));
 
-    expect(await screen.findByTestId("kiosk-topology")).toBeInTheDocument();
+    expect(await screen.findByTestId("kiosk-topology", undefined, SLOW_WAIT)).toBeInTheDocument(); // the kiosk topology's first render
     expect(screen.queryByRole("button", { name: "Log out" })).toBeNull(); // no navigation shell
     expect(screen.getByRole("status", { name: "Live stats" })).toHaveTextContent("Total requests");
     await waitFor(() => expect(calls.some((u) => u.endsWith("/api/kiosk/topology"))).toBe(true));
@@ -130,9 +145,9 @@ describe("/kioskTopology", () => {
     // leaving the kiosk locks it and lands on the sign-in page, never in the admin UI
     fireEvent.mouseMove(window);
     fireEvent.click(screen.getByRole("button", { name: "Lock / Exit Kiosk" }));
-    expect(await screen.findByText("Sign in to RMT")).toBeInTheDocument();
+    expect(await screen.findByText("Sign in to RMT", undefined, SLOW_WAIT)).toBeInTheDocument(); // from the kiosk to the sign-in page
     expect(calls.some((u) => u.endsWith("/api/auth/kiosk-logout"))).toBe(true);
-  });
+  }, SLOW_TEST);
 
   it("shows the passcode lock screen to a signed-in admin too: there is no way around the passcode", async () => {
     const { state, calls } = stubServer({ id: 1, username: "admin", role: "admin" }, { enabled: true });
@@ -141,9 +156,9 @@ describe("/kioskTopology", () => {
     expect(screen.queryByRole("button", { name: "Enter Kiosk Lock" })).toBeNull();
     expect(screen.queryByTestId("kiosk-topology")).toBeNull();
     expect(calls.some((u) => u.endsWith("/api/kiosk/topology"))).toBe(false); // no data before the passcode
-    for (const digit of PASSCODE) fireEvent.click(screen.getByRole("button", { name: digit }));
+    typePasscode(PASSCODE);
     fireEvent.click(screen.getByRole("button", { name: "Unlock kiosk" }));
-    expect(await screen.findByTestId("kiosk-topology")).toBeInTheDocument();
+    expect(await screen.findByTestId("kiosk-topology", undefined, SLOW_WAIT)).toBeInTheDocument(); // the kiosk topology's first render
     expect(state.session).toBeNull(); // unlocking ended the admin session in this browser
   });
 
@@ -160,7 +175,7 @@ describe("/kioskTopology", () => {
       ),
     );
     renderAt("/kioskTopology");
-    expect(await screen.findByTestId("backend-node-1")).toHaveTextContent("gpu-node-2");
+    expect(await screen.findByTestId("backend-node-1", undefined, SLOW_WAIT)).toHaveTextContent("gpu-node-2"); // the kiosk topology's first render
     expect(screen.getByText("reconnecting…")).toBeInTheDocument(); // no socket frame has arrived
   });
 
@@ -176,7 +191,7 @@ describe("/kioskTopology", () => {
       ),
     );
     renderAt("/kioskTopology");
-    const widget = await screen.findByTestId("kiosk-hardware");
+    const widget = await screen.findByTestId("kiosk-hardware", undefined, SLOW_WAIT); // the kiosk topology's first render
     expect(widget).toHaveTextContent("CPU —"); // no reading yet
     expect(screen.getByTestId("gateway-hardware")).toBeInTheDocument();
     const socket = FakeSocket.instances[FakeSocket.instances.length - 1];
@@ -236,17 +251,20 @@ describe("/kioskTopology inside a dashboard frame (Home Assistant)", () => {
   it("leaves a page that is not framed alone", async () => {
     stubServer({ id: 1, username: "admin", role: "admin" }, { enabled: true });
     renderAt("/");
-    expect(await screen.findByRole("button", { name: "Log out" }, { timeout: 5000 })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Log out" })).toBeInTheDocument();
   });
 });
 
 describe("Show Hardware Metrics (dashboard toolbar)", () => {
-  beforeEach(() => window.localStorage.removeItem("rmt-topology-hardware"));
+  beforeEach(() => {
+    window.localStorage.removeItem("rmt-topology-hardware");
+    page.realDashboard = true;
+  });
 
   it("is on by default, shows the live reading on the gateway card and remembers when it is switched off", async () => {
     stubServer({ id: 1, username: "admin", role: "admin" });
     renderAt("/");
-    const toggle = await screen.findByRole("switch", { name: "Show Hardware Metrics" });
+    const toggle = await screen.findByRole("switch", { name: "Show Hardware Metrics" }, SLOW_WAIT); // the real dashboard's first render
     expect(toggle).toHaveAttribute("aria-checked", "true");
     const socket = FakeSocket.instances[FakeSocket.instances.length - 1];
     act(() => {

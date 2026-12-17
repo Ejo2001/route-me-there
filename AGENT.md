@@ -833,6 +833,10 @@ the Dockerfile copies must still get through).
   email parser, independent of RMT's own).
   Frontend logic that can be pure (`lib/flow.ts`, `lib/events.ts`, `lib/api.ts` helpers) is pure and unit-tested;
   React Flow does not lay nodes out in jsdom, so test palettes/toolbars/readouts, not node internals.
+  `npm test` runs one worker per CPU thread, where a test runs up to ~6x slower than alone: a heavy screen that is only
+  on the way (the dashboard behind a redirect) is a `vi.mock` stand-in (`src/test/redirect.test.tsx`); a test whose
+  subject is a heavy screen and outgrows vitest's 5 s / Testing Library's 1 s takes `SLOW_TEST` / `SLOW_WAIT` from
+  `src/test/timeouts.ts` with a comment naming what is slow. Everything else keeps the defaults.
 - **Schema changes**: edit `app/db/models.py`, add an idempotent `apply_NNNN(conn)` step to `app/db/schema_sync.py`
   (run at startup after `create_all`, so existing databases gain the columns without Alembic) and an Alembic revision
   in `backend/alembic/versions/` that calls it, extend `app/api/schemas.py` and the TypeScript types in

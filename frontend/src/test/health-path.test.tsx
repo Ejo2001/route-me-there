@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendModal, healthPathWasSet } from "@/components/BackendModal";
 import type { Backend } from "@/lib/api";
+import { SLOW_TEST } from "@/test/timeouts";
 
 const ollama: Backend = {
   id: 7, name: "ollama-box", provider_type: "ollama", base_url: "http://10.0.0.5:11434", health_check_path: "/api/tags", status: "ONLINE", last_latency_ms: 3,
@@ -28,6 +29,7 @@ const field = () => screen.getByLabelText("Health check path") as HTMLInputEleme
 afterEach(() => vi.unstubAllGlobals());
 
 describe("health check path: the lock", () => {
+  // slow: the whole backend dialog's first render in this file, through a save (see timeouts.ts)
   it("unlocks for a path of your own, which is saved with the custom flag", async () => {
     const { saves, probes } = stub();
     const onSaved = vi.fn();
@@ -44,7 +46,7 @@ describe("health check path: the lock", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(saves()[0].body).toMatchObject({ health_check_path: "/api/version", health_check_path_custom: true });
-  });
+  }, SLOW_TEST);
 
   it("resets to the provider default and locks again, clearing the flag", async () => {
     const { saves } = stub();

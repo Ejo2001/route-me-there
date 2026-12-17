@@ -33,6 +33,7 @@ import {
   wireCard,
 } from "@/lib/flow";
 import RoutesPage from "@/pages/RoutesPage";
+import { SLOW_WAIT } from "@/test/timeouts";
 
 const backend = (id: number, name: string): Backend => ({
   id, name, provider_type: "llamacpp", base_url: `http://${name}:8080`, health_check_path: "/health", status: "ONLINE", last_latency_ms: 10,
@@ -314,7 +315,7 @@ describe("Rule cards", () => {
         </AuthProvider>
       </MemoryRouter>,
     );
-    const autoCard = await screen.findByTestId("auto-rule-card");
+    const autoCard = await screen.findByTestId("auto-rule-card", undefined, SLOW_WAIT); // the Model Routes page's first render in this file
     expect(autoCard).toHaveTextContent("lowest priority · runs last");
     const cards = screen.getAllByTestId(/^(rule-card|draft-card|auto-rule-card)$/);
     expect(cards.map((c) => c.getAttribute("data-testid"))).toEqual(["draft-card", "rule-card", "rule-card", "auto-rule-card"]);

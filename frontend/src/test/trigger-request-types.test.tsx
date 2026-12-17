@@ -28,6 +28,7 @@ import {
   type Flow,
 } from "@/lib/flow";
 import { modelSuggestions, requestTypeParts, requestTypeState, requestTypesLabel, serverSuggestions } from "@/lib/media";
+import { SLOW_TEST } from "@/test/timeouts";
 
 const server = (id: number, name: string, over: Partial<Backend> = {}): Backend => ({
   id, name, provider_type: "ollama", base_url: `http://${name}:11434`, health_check_path: "/api/tags", status: "ONLINE", last_latency_ms: 10,
@@ -201,6 +202,7 @@ describe("switching request types off and on", () => {
     ]);
   });
 
+  // slow: the canvas through confirmations and several draft saves (see timeouts.ts)
   it("asks first only when a saved card's own list would be left with nothing, and undoes in one step", async () => {
     const cards = narrow();
     const { onChange } = renderCanvas(cards);
@@ -224,7 +226,7 @@ describe("switching request types off and on", () => {
     await waitFor(() => expect(screen.getByTestId("canvas-undo")).toBeEnabled());
     fireEvent.click(screen.getByTestId("canvas-undo"));
     expect(onChange).toHaveBeenLastCalledWith(cards[1]);
-  });
+  }, SLOW_TEST);
 
   it("switches on at once, and off at once where nothing saved named the type", () => {
     const { onChange } = renderCanvas(narrow());

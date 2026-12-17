@@ -26,6 +26,7 @@ import {
   withServers,
   type Flow,
 } from "@/lib/flow";
+import { SLOW_TEST } from "@/test/timeouts";
 
 const server = (id: number, name: string, over: Partial<Backend> = {}): Backend => ({
   id, name, provider_type: "ollama", base_url: `http://${name}:11434`, health_check_path: "/api/tags", status: "ONLINE", last_latency_ms: 10,
@@ -175,6 +176,7 @@ describe("the canvas draws the cards of one trigger", () => {
     expect(b - a).toBeGreaterThanOrEqual(NODE_H + CARD_EXTRA_H + 24);
   });
 
+  // slow: the canvas with several cards of one trigger (see timeouts.ts)
   it("shows Handles on each card, a conflict on both, and blocks saving them", () => {
     const [host, card] = saved();
     const clash = { ...host, appliesTo: ["chat", "tts"] } as Flow;
@@ -191,7 +193,7 @@ describe("the canvas draws the cards of one trigger", () => {
     const readout = within(screen.getByTestId("flow-readout"));
     expect(readout.getByTestId("readout-cards")).toHaveTextContent("One of 2 cards");
     expect(readout.getByRole("button", { name: /Save cards/ })).toBeDisabled();
-  });
+  }, SLOW_TEST);
 
   it("saves every card of the trigger together", () => {
     const [host, card] = saved();

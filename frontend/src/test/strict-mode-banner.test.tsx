@@ -5,6 +5,7 @@ import { AuthProvider } from "@/auth";
 import { ToastProvider } from "@/components/ui/toast";
 import { unroutedModels, type Backend, type Route } from "@/lib/api";
 import RoutesPage, { STRICT_BANNER_KEY, STRICT_ROUTING_BANNER, STRICT_ROUTING_SUMMARY } from "@/pages/RoutesPage";
+import { SLOW_WAIT } from "@/test/timeouts";
 
 const backend = (id: number, models: string[], over: Partial<Backend> = {}): Backend => ({
   id, name: `Server ${id}`, provider_type: "llamacpp", base_url: `http://s${id}:8080`, health_check_path: "/health", status: "ONLINE", last_latency_ms: 10,
@@ -69,7 +70,7 @@ describe("strict-mode banner", () => {
 
   it("is one line with the counts, the details behind an expander, and folds into a badge on Keep strict mode", async () => {
     renderPage();
-    const banner = await screen.findByTestId("strict-routing-banner");
+    const banner = await screen.findByTestId("strict-routing-banner", undefined, SLOW_WAIT); // the page's first render in this file
     expect(banner).toHaveTextContent(STRICT_ROUTING_SUMMARY);
     expect(within(banner).getByTestId("strict-routing-counts")).toHaveTextContent("1 enabled rule · 3 models unreachable");
     expect(banner).not.toHaveTextContent(STRICT_ROUTING_BANNER);
@@ -92,7 +93,7 @@ describe("strict-mode banner", () => {
   it("stays folded on the next visit; the badge opens it again", async () => {
     window.localStorage.setItem(STRICT_BANNER_KEY, JSON.stringify({ collapsed: true, unreachable: 3 }));
     renderPage();
-    const badge = await screen.findByTestId("strict-mode-badge");
+    const badge = await screen.findByTestId("strict-mode-badge", undefined, SLOW_WAIT);
     expect(screen.queryByTestId("strict-routing-banner")).toBeNull();
     fireEvent.click(badge);
     expect(screen.getByTestId("strict-routing-banner")).toBeInTheDocument();
@@ -103,37 +104,40 @@ describe("strict-mode banner", () => {
   it("opens again, once, when more models became unreachable than when it was folded", async () => {
     window.localStorage.setItem(STRICT_BANNER_KEY, JSON.stringify({ collapsed: true, unreachable: 2 }));
     const first = renderPage();
-    const banner = await screen.findByTestId("strict-routing-banner");
+    const banner = await screen.findByTestId("strict-routing-banner", undefined, SLOW_WAIT);
     expect(stored()).toBeNull();
     fireEvent.click(within(banner).getByRole("button", { name: "Keep strict mode" }));
     expect(stored()).toEqual({ collapsed: true, unreachable: 3 });
     first.unmount();
     renderPage(); // same count: stays folded
-    expect(await screen.findByTestId("strict-mode-badge")).toHaveTextContent("3 models unreachable");
+    expect(await screen.findByTestId("strict-mode-badge", undefined, SLOW_WAIT)).toHaveTextContent("3 models unreachable");
     expect(screen.queryByTestId("strict-routing-banner")).toBeNull();
   });
 
   it("follows a falling count while folded, so a later rise opens it", async () => {
     window.localStorage.setItem(STRICT_BANNER_KEY, JSON.stringify({ collapsed: true, unreachable: 5 }));
     const first = renderPage();
-    expect(await screen.findByTestId("strict-mode-badge")).toHaveTextContent("3 models unreachable");
+    expect(await screen.findByTestId("strict-mode-badge", undefined, SLOW_WAIT)).toHaveTextContent("3 models unreachable");
     expect(stored()).toEqual({ collapsed: true, unreachable: 3 });
     first.unmount();
     servers = [...servers, backend(3, ["e"])]; // a new server: one more model without a rule
     renderPage();
-    expect(await screen.findByTestId("strict-routing-banner")).toHaveTextContent("4 models unreachable");
+    expect(await screen.findByTestId("strict-routing-banner", undefined, SLOW_WAIT)).toHaveTextContent("4 models unreachable");
   });
 
   it("works without the browser's storage, folding for this visit only", async () => {
+    // only the banner's key is blocked: the rest (the cards view) still loads, so the canvas is never drawn here
+    const { getItem, setItem } = Storage.prototype;
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key: string) {
       if (key === STRICT_BANNER_KEY) throw new Error("blocked");
-      return null;
+      return getItem.call(this, key);
     });
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation((key: string) => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
       if (key === STRICT_BANNER_KEY) throw new Error("blocked");
+      setItem.call(this, key, value);
     });
     renderPage();
-    const banner = await screen.findByTestId("strict-routing-banner");
+    const banner = await screen.findByTestId("strict-routing-banner", undefined, SLOW_WAIT);
     fireEvent.click(within(banner).getByRole("button", { name: "Keep strict mode" }));
     expect(screen.getByTestId("strict-mode-badge")).toHaveTextContent("Strict mode · 3 models unreachable");
   });

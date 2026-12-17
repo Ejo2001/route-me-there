@@ -4,6 +4,7 @@ import { BackendModal } from "@/components/BackendModal";
 import { cleanModelRows, customModelProblems, duplicateRows } from "@/components/BackendModels";
 import type { Backend, BackendTestConfigResult } from "@/lib/api";
 import { fillConnection, showCapabilities, showConnection } from "@/test/backend-modal-helpers";
+import { SLOW_TEST } from "@/test/timeouts";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const online = (models: string[], extra: Partial<BackendTestConfigResult> = {}): BackendTestConfigResult => ({ ok: true, status: "ONLINE", latency_ms: 4, detail: "Connected", discovered_models: models, ...extra });
@@ -35,6 +36,7 @@ const listed = () => within(screen.getByRole("list", { name: "Discovered models"
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the Capabilities & models tab: the models the server reports", () => {
+  // slow: the backend dialog's first render in this file, through a model probe (see timeouts.ts)
   it("asks an unsaved server with the Connection tab's settings when the tab opens, and labels what each name is", async () => {
     let answer!: (r: Response) => void;
     const { calls } = stub(() => new Promise<Response>((resolve) => (answer = resolve)));
@@ -49,7 +51,7 @@ describe("the Capabilities & models tab: the models the server reports", () => {
     answer(json(online(["en_US-lessac-medium", "de_DE-thorsten-high"])));
     await waitFor(() => expect(listed()).toEqual(["en_US-lessac-mediumvoice", "de_DE-thorsten-highvoice"]));
     expect(screen.getAllByTestId("model-kind").map((t) => t.textContent)).toEqual(["voice", "voice"]);
-  });
+  }, SLOW_TEST);
 
   it("asks once per set of settings: Refresh asks again, a changed address on the Connection tab too", async () => {
     const { calls } = stub(() => json(online(["m1"])));

@@ -22,6 +22,7 @@ import {
   type Flow,
   type FlowHandle,
 } from "@/lib/flow";
+import { SLOW_TEST } from "@/test/timeouts";
 
 const server = (id: number, name: string, over: Partial<Backend> = {}): Backend => ({
   id, name, provider_type: "ollama", base_url: `http://${name}:11434`, health_check_path: "/api/tags", status: "ONLINE", last_latency_ms: 10,
@@ -135,6 +136,7 @@ describe("bug: a new server block landed on top of the existing one, a race was 
     expect(overlap(at.get(nodeId.race("f"))!, at.get(nodeId.trigger("f"))!)).toBe(false);
   });
 
+  // slow: the canvas with several rules, block by block (see timeouts.ts)
   it("drops a clicked block on a free spot, wires nothing and moves nothing else", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 1200, bottom: 800, width: 1200, height: 800, toJSON: () => ({}) } as DOMRect);
     const existing = newFlow({ key: "e", model: "assistant", primary: newStep({ key: "p", backend_id: 1 }) });
@@ -149,7 +151,7 @@ describe("bug: a new server block landed on top of the existing one, a race was 
     for (const [id, at] of Object.entries(before)) if (id.startsWith("e:")) expect(after[id]).toEqual(at); // nothing else moved
     const boxes = Object.entries(after).filter(([id]) => !id.startsWith("band:")).map(([, p]) => p);
     for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) expect(overlap(boxes[i], boxes[j])).toBe(false);
-  });
+  }, SLOW_TEST);
 });
 
 describe("explicit racing", () => {

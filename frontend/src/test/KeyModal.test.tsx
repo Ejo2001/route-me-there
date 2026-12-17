@@ -2,12 +2,14 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { adminKeyLock, type ApiKey, type Backend, type Route } from "@/lib/api";
 import { ClientIps, KeyModal } from "@/pages/SecurityAndLogs";
+import { SLOW_TEST } from "@/test/timeouts";
 
 const backend = { id: 5, name: "gpu-box", provider_type: "llamacpp", base_url: "http://gpu:8080", health_check_path: "/health", status: "ONLINE", last_latency_ms: 10, last_checked_at: null, wol_enabled: false, mac_address: null, broadcast_ip: "255.255.255.255", wol_port: 9, wol_webhook_url: null, wol_timeout_seconds: 60, wol_check_interval_seconds: 60, is_enabled: true, discovered_models: ["llama3:8b"], models_synced_at: null, has_api_key: false, has_webhook_token: false, created_at: "", updated_at: "" } as Backend;
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("<KeyModal />", () => {
+  // slow: the whole key dialog, every section of it (see timeouts.ts)
   it("creates a key with Enabled toggle, custom ACL, limits and a quick expiry preset", async () => {
     const posted: unknown[] = [];
     vi.stubGlobal(
@@ -58,7 +60,7 @@ describe("<KeyModal />", () => {
     const expires = new Date(String(body.expires_at)).getTime();
     expect(expires - before).toBeGreaterThan(6.9 * 24 * 3600_000);
     expect(expires - before).toBeLessThan(7.1 * 24 * 3600_000);
-  });
+  }, SLOW_TEST);
 
   it("switches an existing key back to Full Access and clears expiry with the Never preset", async () => {
     const patched: unknown[] = [];

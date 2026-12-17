@@ -8,6 +8,7 @@ import { MASK } from "@/lib/advanced";
 import type { Backend, TargetSettings } from "@/lib/api";
 import { initialRealtimeState, realtimeReducer, type BackendLive, type LiveEvent } from "@/lib/events";
 import { newFlow, newStep, type Flow } from "@/lib/flow";
+import { SLOW_TEST } from "@/test/timeouts";
 
 /** The visible text of a combobox's groups: [heading, ...options with their tags]. */
 function groupsOf(input: HTMLElement): string[][] {
@@ -31,6 +32,7 @@ function drawer(settings: TargetSettings | null, extra: Partial<ComponentProps<t
 }
 
 describe("<AdvancedSettingsDrawer />", () => {
+  // slow: the Advanced Settings drawer's first render in this file (see timeouts.ts)
   it("switches a parameter on with override as the default mode and applies it", () => {
     const onApply = drawer(null);
     fireEvent.click(screen.getByLabelText("Set Temperature"));
@@ -41,7 +43,7 @@ describe("<AdvancedSettingsDrawer />", () => {
     expect(screen.getByTestId("thinking-note")).toHaveTextContent("enable_thinking");
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(onApply).toHaveBeenCalledWith({ v: 1, params: [{ name: "temperature", value: 0.2, mode: "override" }], thinking: { level: "off", mode: "override" } });
-  });
+  }, SLOW_TEST);
 
   it("blocks invalid values, denied headers and bad JSON with an explanation", () => {
     drawer(null);

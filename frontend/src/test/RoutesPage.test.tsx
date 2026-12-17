@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/auth";
 import { ToastProvider } from "@/components/ui/toast";
 import RoutesPage, { DRAFTS_KEY } from "@/pages/RoutesPage";
+import { SLOW_TEST, SLOW_WAIT } from "@/test/timeouts";
 
 const admin = { id: 1, username: "admin", role: "admin", is_active: true, can_create_keys: true, can_manage_routes: true, can_manage_backends: true, allowed_backends: ["*"], allowed_models: ["*"] };
 const backend = { id: 5, name: "gpu-box", provider_type: "llamacpp", base_url: "http://gpu:8080", status: "ONLINE", last_latency_ms: 10, wol_enabled: false, is_enabled: true, discovered_models: ["llama3:8b"] };
@@ -26,6 +27,7 @@ afterEach(() => {
 });
 
 describe("<RoutesPage /> unsaved canvas work", () => {
+  // slow: the Model Routes page with its canvas, mounted twice (see timeouts.ts)
   it("keeps unsaved blocks through reloads of the rules and after leaving and reopening the page", async () => {
     let routeLoads = 0;
     vi.stubGlobal(
@@ -44,7 +46,7 @@ describe("<RoutesPage /> unsaved canvas work", () => {
       }),
     );
     const first = mount();
-    const add = await screen.findByRole("button", { name: "Add Incoming Model Request" });
+    const add = await screen.findByRole("button", { name: "Add Incoming Model Request" }, SLOW_WAIT); // the page and its canvas, first render
     await waitFor(() => expect(add).toBeEnabled());
     expect(screen.getByTestId("flow-readout")).toHaveTextContent("No custom rules yet");
     fireEvent.click(add);
@@ -55,11 +57,11 @@ describe("<RoutesPage /> unsaved canvas work", () => {
     // navigating away unmounts the page; coming back reloads the rules from the server (still none saved)
     first.unmount();
     mount();
-    await screen.findByRole("button", { name: "Add Incoming Model Request" });
+    await screen.findByRole("button", { name: "Add Incoming Model Request" }, SLOW_WAIT); // the page and its canvas again
     await waitFor(() => expect(routeLoads).toBeGreaterThanOrEqual(2));
     expect(screen.getByRole("tab", { name: /All Flows 1/ })).toBeInTheDocument();
     expect(screen.getByTestId("flow-readout")).toHaveTextContent("1 rule on the canvas.");
-  });
+  }, SLOW_TEST);
 });
 
 describe("<RoutesPage /> workspaces", () => {
@@ -93,12 +95,13 @@ describe("<RoutesPage /> workspaces", () => {
     return posts;
   }
 
+  // slow: the Model Routes page with its canvas, the rule form and a reload (see timeouts.ts)
   it("saves a rule created on a custom workspace tab with that workspace and shows it there afterwards", async () => {
     window.localStorage.setItem("rmt-flow-workspaces", JSON.stringify(["Test 2"]));
     window.localStorage.setItem("rmt-flow-workspace", "Test 2");
     const posts = serve([rule(1, "elsewhere", "Default")]);
     mount();
-    expect(await screen.findByRole("tab", { name: /Test 2 0/ })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("tab", { name: /Test 2 0/ }, SLOW_WAIT)).toHaveAttribute("aria-selected", "true"); // the page and its canvas, first render
     // the page-level button files the rule under the open tab, not silently under Default
     fireEvent.click(screen.getByRole("button", { name: "New Routing Rule" }));
     expect(await screen.findByRole("combobox", { name: "Workspace" })).toHaveValue("Test 2");
@@ -107,14 +110,15 @@ describe("<RoutesPage /> workspaces", () => {
     fireEvent.click(screen.getByLabelText("Race gpu-box"));
     fireEvent.click(screen.getByLabelText("Race cpu-box"));
     fireEvent.click(screen.getByRole("button", { name: "Create rule" }));
-    await waitFor(() => expect(posts).toHaveLength(1));
+    await waitFor(() => expect(posts).toHaveLength(1), SLOW_WAIT); // the save, then a reload of every rule
     expect(posts[0]).toMatchObject({ public_model_name: "coder", workspace: "Test 2" });
     // back from the server it sits on its own tab and is counted there, and All Flows shows both rules
     expect(await screen.findByRole("tab", { name: /Test 2 1/ })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tab", { name: /All Flows 2/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Default 1/ })).toBeInTheDocument();
-  });
+  }, SLOW_TEST);
 
+  // slow: the Model Routes page, switching its workspace tabs (see timeouts.ts)
   it("filters the rule cards by workspace and shows every rule on All Flows", async () => {
     window.localStorage.setItem("rmt-routes-view", "cards");
     serve([rule(1, "alpha", "Default"), rule(2, "beta", "Test 2"), rule(3, "gamma", "Test 2")]);
@@ -124,12 +128,12 @@ describe("<RoutesPage /> workspaces", () => {
     expect(tabs).toHaveTextContent("All Flows 3");
     fireEvent.click(screen.getByRole("tab", { name: /Test 2 2/ }));
     // (cards of the other workspaces fade out)
-    await waitFor(() => expect(screen.getAllByTestId("rule-card").map((c) => c.textContent)).toEqual([expect.stringContaining("beta"), expect.stringContaining("gamma")]));
+    await waitFor(() => expect(screen.getAllByTestId("rule-card").map((c) => c.textContent)).toEqual([expect.stringContaining("beta"), expect.stringContaining("gamma")]), SLOW_WAIT); // the other cards fade out
     fireEvent.click(screen.getByRole("tab", { name: /Default 1/ }));
-    await waitFor(() => expect(screen.getAllByTestId("rule-card").map((c) => c.textContent)).toEqual([expect.stringContaining("alpha")]));
+    await waitFor(() => expect(screen.getAllByTestId("rule-card").map((c) => c.textContent)).toEqual([expect.stringContaining("alpha")]), SLOW_WAIT); // the other cards fade out
     fireEvent.click(screen.getByRole("tab", { name: /All Flows 3/ }));
     await waitFor(() => expect(screen.getAllByTestId("rule-card")).toHaveLength(3));
-  });
+  }, SLOW_TEST);
 });
 
 describe("<RoutesPage /> rule cards for media and classification", () => {
@@ -219,7 +223,7 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
   });
 
   async function triggerOf(id: string) {
-    await screen.findByTestId("flow-canvas");
+    await screen.findByTestId("flow-canvas", undefined, SLOW_WAIT); // the page and its canvas, first render
     const trigger = await waitFor(() => {
       const el = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}:trigger"]`);
       if (!el) throw new Error("no node yet");
@@ -229,6 +233,7 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
   }
   const draftOf = (key: string) => (JSON.parse(window.localStorage.getItem(DRAFTS_KEY) ?? "{}") as Record<string, Record<string, unknown>>)[key];
 
+  // slow: the Model Routes page with its canvas, through several saves of the draft (see timeouts.ts)
   it("switches a type off at once, and an unscoped rule switched back on is saved exactly as before", async () => {
     stub();
     mount();
@@ -242,8 +247,9 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
     fireEvent.click(chip("chat"));
     await waitFor(() => expect(draftOf("route-3")).not.toHaveProperty("appliesTo"));
     await waitFor(() => expect(trigger).not.toHaveTextContent("unsaved"));
-  });
+  }, SLOW_TEST);
 
+  // slow: the Model Routes page with its canvas, a confirmation and several draft saves (see timeouts.ts)
   it("asks before switching off a type a saved card's own list names when that leaves it handling nothing", async () => {
     stub();
     mount();
@@ -259,15 +265,16 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
     fireEvent.click(chip("tts"));
     await waitFor(() => expect(draftOf("route-2")?.appliesTo).toEqual(["tts"]));
     await waitFor(() => expect(trigger).not.toHaveTextContent("unsaved"));
-  });
+  }, SLOW_TEST);
 
+  // slow: the Model Routes page with its canvas, through a group save (see timeouts.ts)
   it("saves every card of the trigger in one request", async () => {
     // an unsaved card of the trigger (from an earlier session), wired to the "assistant" trigger
     const draft = { key: "fNew", routeId: null, model: "assistant", kind: "direct", primary: { key: "s1", backend_id: 7, upstream_model: "en_US-lessac", wake: false }, fallback: null, race: [], loose: [], enabled: true, workspace: "Default", trigger: "route-1", appliesTo: ["stt"] };
     window.localStorage.setItem(DRAFTS_KEY, JSON.stringify({ fNew: draft }));
     const calls = stub((body) => ({ public_model_name: "assistant", rules: (body as { rules: object[] }).rules.map((r, i) => ({ ...routes[0], ...r, id: i + 1 })), deleted: [] }));
     mount();
-    await screen.findByTestId("flow-canvas");
+    await screen.findByTestId("flow-canvas", undefined, SLOW_WAIT); // the page and its canvas, first render
     // activate the draft card by clicking its block, then save from the readout
     const node = await waitFor(() => {
       const el = document.querySelector<HTMLElement>(`.react-flow__node[data-id="fNew:step:s1"]`);
@@ -275,16 +282,17 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
       return el;
     });
     fireEvent.click(node);
-    const save = await screen.findByRole("button", { name: /Save cards/ });
+    const save = await screen.findByRole("button", { name: /Save cards/ }, SLOW_WAIT);
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
-    await waitFor(() => expect(calls.some((c) => c.url === "/api/admin/routes/group")).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/admin/routes/group")).toBe(true), SLOW_WAIT);
     const sent = calls.find((c) => c.url === "/api/admin/routes/group")!.body as { public_model_name: string; rules: Array<Record<string, unknown>> };
     expect(sent.public_model_name).toBe("assistant");
     expect(sent.rules.map((r) => [r.id, r.primary_backend_id, r.applies_to])).toEqual([[1, 5, undefined], [2, 7, ["tts"]], [undefined, 7, ["stt"]]]);
     expect(calls.filter((c) => (c.method === "POST" || c.method === "PUT") && c.url !== "/api/admin/routes/group")).toEqual([]); // nothing saved one by one
-  });
+  }, SLOW_TEST);
 
+  // slow: the Model Routes page with its canvas, through a group save (see timeouts.ts)
   it("sends every card's Advanced Settings with the group save, masked header values with their ref", async () => {
     const MASK = "•".repeat(8);
     const chatParams = { v: 1, thinking: { level: "off", mode: "override" }, params: [{ name: "temperature", value: 0.2, mode: "override" }], headers: [{ name: "X-Tenant", value: MASK, ref: "1:primary" }] };
@@ -296,18 +304,18 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
     window.localStorage.setItem(DRAFTS_KEY, JSON.stringify({ fNew: draft }));
     const calls = stub((body) => ({ public_model_name: "assistant", rules: (body as { rules: object[] }).rules.map((r, i) => ({ ...routes[0], ...r, id: i + 1 })), deleted: [] }), tuned);
     mount();
-    await screen.findByTestId("flow-canvas");
+    await screen.findByTestId("flow-canvas", undefined, SLOW_WAIT); // the page and its canvas, first render
     const node = await waitFor(() => {
       const el = document.querySelector<HTMLElement>(`.react-flow__node[data-id="fNew:step:s1"]`);
       if (!el) throw new Error("no node yet");
       return el;
     });
     fireEvent.click(node);
-    const save = await screen.findByRole("button", { name: /Save cards/ });
+    const save = await screen.findByRole("button", { name: /Save cards/ }, SLOW_WAIT);
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
-    await waitFor(() => expect(calls.some((c) => c.url === "/api/admin/routes/group")).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/admin/routes/group")).toBe(true), SLOW_WAIT);
     const sent = calls.find((c) => c.url === "/api/admin/routes/group")!.body as { rules: Array<Record<string, unknown>> };
     expect(sent.rules.map((r) => [r.id, r.primary_params, r.fallback_params])).toEqual([[1, chatParams, null], [2, ttsParams, null], [undefined, draftParams, null]]);
-  });
+  }, SLOW_TEST);
 });
