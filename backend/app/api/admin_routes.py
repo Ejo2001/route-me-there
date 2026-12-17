@@ -65,6 +65,12 @@ _rules_write = asyncio.Lock()
 
 
 async def _lock_rules(session: AsyncSession) -> None:
+    """Take the rule-write lock in a transaction that starts with it. The request's session already read the account
+    (authentication), and on MySQL / MariaDB (REPEATABLE READ) a transaction reads one snapshot from its first read on:
+    a rule another replica committed while this one waited for the lock would stay invisible to the overlap check. So
+    that read's transaction ends first (the session keeps its objects: expire_on_commit is off) and every read of the
+    write sees what was committed before the lock was granted."""
+    await session.commit()
     await session.execute(select(GatewaySettings.id).with_for_update())
 
 

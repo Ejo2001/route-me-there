@@ -105,13 +105,14 @@ jobs:
       - name: Install the locked dependencies (Python 3.12 from .python-version)
         run: uv sync --locked
 
-      - name: Upgrade a 1.1.0 database and route through it
+      - name: Upgrade a 1.1.0 database, route through it, and write rules from two replicas
         # tests/test_upgrade_no_regression.py against the service database instead of SQLite: Alembic 0016 -> head and
         # back (the model_routes unique index found by inspection), the startup upgrade (create_all + every apply_*
-        # step, twice) and the whole no-regression script against the unchanged baseline.
+        # step, twice) and the whole no-regression script against the unchanged baseline; tests/test_rule_write_isolation.py:
+        # a rule another replica committed while one waited for the rule-write lock is seen by its overlap check.
         env:
           RMT_TEST_DATABASE_URL: postgresql+asyncpg://rmt:rmt@127.0.0.1:5432/rmt
-        run: uv run --locked pytest -q -ra tests/test_upgrade_no_regression.py
+        run: uv run --locked pytest -q -ra tests/test_rule_write_isolation.py tests/test_upgrade_no_regression.py
 
   migrations-mysql:
     name: Migrations · MySQL 8.4
@@ -149,13 +150,14 @@ jobs:
       - name: Install the locked dependencies (Python 3.12 from .python-version)
         run: uv sync --locked
 
-      - name: Upgrade a 1.1.0 database and route through it
+      - name: Upgrade a 1.1.0 database, route through it, and write rules from two replicas
         # tests/test_upgrade_no_regression.py against the service database instead of SQLite: Alembic 0016 -> head and
         # back (the model_routes unique index found by inspection), the startup upgrade (create_all + every apply_*
-        # step, twice) and the whole no-regression script against the unchanged baseline.
+        # step, twice) and the whole no-regression script against the unchanged baseline; tests/test_rule_write_isolation.py:
+        # a rule another replica committed while one waited for the rule-write lock is seen by its overlap check.
         env:
           RMT_TEST_DATABASE_URL: mysql+aiomysql://rmt:rmt@127.0.0.1:3306/rmt?charset=utf8mb4
-        run: uv run --locked pytest -q -ra tests/test_upgrade_no_regression.py
+        run: uv run --locked pytest -q -ra tests/test_rule_write_isolation.py tests/test_upgrade_no_regression.py
 
   migrations-mariadb:
     name: Migrations · MariaDB 11.4
@@ -193,13 +195,14 @@ jobs:
       - name: Install the locked dependencies (Python 3.12 from .python-version)
         run: uv sync --locked
 
-      - name: Upgrade a 1.1.0 database and route through it
+      - name: Upgrade a 1.1.0 database, route through it, and write rules from two replicas
         # tests/test_upgrade_no_regression.py against the service database instead of SQLite: Alembic 0016 -> head and
         # back (the model_routes unique index found by inspection), the startup upgrade (create_all + every apply_*
-        # step, twice) and the whole no-regression script against the unchanged baseline.
+        # step, twice) and the whole no-regression script against the unchanged baseline; tests/test_rule_write_isolation.py:
+        # a rule another replica committed while one waited for the rule-write lock is seen by its overlap check.
         env:
           RMT_TEST_DATABASE_URL: mysql+aiomysql://rmt:rmt@127.0.0.1:3306/rmt?charset=utf8mb4
-        run: uv run --locked pytest -q -ra tests/test_upgrade_no_regression.py
+        run: uv run --locked pytest -q -ra tests/test_rule_write_isolation.py tests/test_upgrade_no_regression.py
 
   frontend:
     name: Frontend · vitest, tsc, vite build

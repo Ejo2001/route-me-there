@@ -20,6 +20,7 @@ def test_every_documented_engine_runs_the_upgrade_tests():
         test_step = job["steps"][-1]
         assert test_step["env"]["RMT_TEST_DATABASE_URL"].startswith(scheme), name
         assert test_step["run"].endswith("tests/test_upgrade_no_regression.py"), name
+        assert "tests/test_rule_write_isolation.py" in test_step["run"], name  # two replicas writing rules
         steps[name] = [{k: v for k, v in step.items() if k != "env"} for step in job["steps"]]
     # literally the same steps in every job (only the database differs)
     assert len({repr(s) for s in steps.values()}) == 1
