@@ -426,6 +426,63 @@ def _image_type(data: bytes) -> str | None:
     return None
 
 
+class UnshownAnswer(ValueError):
+    """An answer the live test does not hand the browser, and why; `status_code` (502 when the server sent something
+    it should not have) replaces the server's in the result."""
+
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+# Audio the live test plays: the server's Content-Type must name one of these formats AND the first bytes must be that
+# format (never what the server merely claims); the type handed to the browser is the one the bytes show.
+AUDIO_FORMATS = {
+    "wav": ("audio/wav", {"audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"}),
+    "mp3": ("audio/mpeg", {"audio/mpeg", "audio/mp3", "audio/mpeg3", "audio/x-mpeg"}),
+    "ogg": ("audio/ogg", {"audio/ogg", "audio/opus", "audio/vorbis", "application/ogg"}),
+    "flac": ("audio/flac", {"audio/flac", "audio/x-flac"}),
+    "webm": ("audio/webm", {"audio/webm"}),
+    "mp4": ("audio/mp4", {"audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac"}),
+}
+AUDIO_NAMES = "WAV, MP3, Ogg, FLAC, WebM or MP4 / M4A"
+
+
+def _audio_format(data: bytes) -> str | None:
+    """The audio format the first bytes show, None for anything else."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "wav"
+    if data[:3] == b"ID3":
+        return "mp3"
+    # an MPEG audio frame: 11 sync bits, a version other than "reserved" and a layer (AAC's ADTS frames have none)
+    if len(data) >= 2 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0 and data[1] & 0x18 != 0x08 and data[1] & 0x06:
+        return "mp3"
+    if data[:4] == b"OggS":
+        return "ogg"
+    if data[:4] == b"fLaC":
+        return "flac"
+    if data[:4] == b"\x1a\x45\xdf\xa3" and b"webm" in data[:64]:  # an EBML header whose DocType is webm
+        return "webm"
+    if data[4:8] == b"ftyp":
+        return "mp4"
+    return None
+
+
+def playable_audio_type(content_type: str, data: bytes) -> str:
+    """The Content-Type the live test hands the browser for a speech answer: the sniffed format's, when the server's
+    own type names an allowed format and the bytes are that format. Else a 502 that says what was wrong."""
+    claimed = (content_type or "").split(";")[0].strip().lower()
+    named = next((fmt for fmt, (_, types) in AUDIO_FORMATS.items() if claimed in types), None)
+    if named is None:
+        raise UnshownAnswer(f"the server answered {claimed or 'no content type'}, which the test does not play ({AUDIO_NAMES} audio only)", 502)
+    sniffed = _audio_format(data)
+    if sniffed is None:
+        raise UnshownAnswer(f"the server's answer says {claimed} but is not {AUDIO_NAMES} audio", 502)
+    if sniffed != named:
+        raise UnshownAnswer(f"the server's answer says {claimed} but its bytes are {sniffed.upper()} audio", 502)
+    return AUDIO_FORMATS[sniffed][0]
+
+
 async def _read_all(routed, limit: int = TEST_MAX_MEDIA_BYTES) -> bytes:
     """A routed answer's whole body (the live test shows it in one piece); refused above `limit`."""
     data = bytearray()
@@ -528,6 +585,8 @@ def _run_test(request: Request, proxy: ProxyRequest, consume, on_close=None) -> 
             pass
         except ValueError as exc:  # an answer the test cannot show (too big, not what the endpoint returns)
             failure.update(error=str(exc))
+            if isinstance(exc, UnshownAnswer) and exc.status_code is not None:
+                failure.update(status_code=exc.status_code)
         except Exception:  # the simulator must always answer with a result, but internals stay in the server log
             log.exception("Test request %s failed", proxy.request_id)
             failure.update(status_code=500, error="Internal error while running the test request (see the gateway log)")
@@ -588,7 +647,8 @@ async def _consume_classify(routed, result: dict, queue: asyncio.Queue) -> None:
 
 async def _consume_speech(routed, result: dict, queue: asyncio.Queue) -> None:
     audio = await _read_all(routed)
-    result["audio"] = {"content_type": routed.media_type, "b64": base64.b64encode(audio).decode("ascii"), "bytes": len(audio)}
+    content_type = playable_audio_type(routed.media_type, audio)
+    result["audio"] = {"content_type": content_type, "b64": base64.b64encode(audio).decode("ascii"), "bytes": len(audio)}
 
 
 async def _consume_image(routed, result: dict, queue: asyncio.Queue) -> None:
@@ -596,7 +656,7 @@ async def _consume_image(routed, result: dict, queue: asyncio.Queue) -> None:
     try:
         body = json.loads(raw)
     except ValueError:
-        raise ValueError("the server did not answer with OpenAI's image JSON") from None
+        raise UnshownAnswer("the server did not answer with OpenAI's image JSON", 502) from None
     items = body.get("data") if isinstance(body, dict) else None
     first = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
     encoded = first.get("b64_json")
@@ -604,16 +664,16 @@ async def _consume_image(routed, result: dict, queue: asyncio.Queue) -> None:
         try:
             image = base64.b64decode(encoded, validate=True)
         except (binascii.Error, ValueError):
-            raise ValueError("the server's b64_json is not valid base64") from None
+            raise UnshownAnswer("the server's b64_json is not valid base64", 502) from None
         kind = _image_type(image)
         if kind is None:
-            raise ValueError("the server's image is not a PNG, JPEG, GIF or WebP")
+            raise UnshownAnswer("the server's image is not a PNG, JPEG, GIF or WebP", 502)
         result["image"] = {"content_type": kind, "b64": encoded, "count": len(items)}
     elif first.get("url"):
         # Never fetched or handed on: an address of the server's own network is no business of the browser.
         result["image"] = {"url_withheld": True, "count": len(items)}
     else:
-        raise ValueError("the server's answer holds no image")
+        raise UnshownAnswer("the server's answer holds no image", 502)
 
 
 async def _consume_transcript(routed, result: dict, queue: asyncio.Queue) -> None:

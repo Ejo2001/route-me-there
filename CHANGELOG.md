@@ -86,7 +86,9 @@ the database, environment variables, ports or established UI features
   Handles chips.
 - The live Test Request block can send classification, text to speech, speech to text (file upload) and image
   requests through the real endpoints, showing labels, playable audio, the image or the transcript. Their content is
-  never logged or stored.
+  never logged or stored. Audio is only handed to the browser when the server's type is WAV, MP3, Ogg, FLAC, WebM or
+  MP4 / M4A and its first bytes are that format (with the type the bytes show), images only as PNG, JPEG, GIF or
+  WebP; anything else is a `502` in the result that says what was wrong.
 - Provider types *Text Embeddings Inference (TEI)* and *Infinity* (embeddings and classification). Like every
   provider type they are stored in the existing column: no migration.
 
