@@ -64,8 +64,11 @@ class ApiKeyRateLimiter:
 
 
 class ApiKeyRejected(Exception):
-    def __init__(self, response: JSONResponse):
+    def __init__(self, response: JSONResponse, status: int = 0, message: str = "", retry_after: int | None = None):
         self.response = response
+        self.status = status
+        self.message = message
+        self.retry_after = retry_after
 
 
 @dataclass
@@ -131,7 +134,7 @@ def _rejected(status: int, message: str, code: str, error_type: str, retry_after
     response = openai_error(status, message, code, error_type)
     if retry_after is not None:
         response.headers["Retry-After"] = str(retry_after)
-    return ApiKeyRejected(response)
+    return ApiKeyRejected(response, status, message, retry_after)
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -159,6 +162,13 @@ async def _enforce_quotas(request: Request, session: AsyncSession, key: ApiKey, 
         raise _rejected(429, f"Daily token quota of {key.token_limit_day} tokens exhausted for this API key.", "token_quota_exceeded", "rate_limit_error", 3600)
     if key.token_limit_month and await _tokens_since(session, RequestLog.api_key_id, key.id, now - timedelta(days=30)) >= key.token_limit_month:
         raise _rejected(429, f"Monthly token quota of {key.token_limit_month} tokens exhausted for this API key.", "token_quota_exceeded", "rate_limit_error", 86400)
+    await enforce_user_quotas(limiter, session, user, now)
+
+
+async def enforce_user_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession, user: User | None, now: datetime) -> None:
+    """A standard account's own rate limits and token quotas (admins have none), counted over every request logged
+    for it: /v1 with any of its keys and the live test (POST /api/admin/routes/test*), which checks them the same way.
+    Raises ApiKeyRejected (429)."""
     if user is None or user.is_admin:
         return
     allowed, retry_after = limiter.allow(f"user:{user.id}", user.rate_limit_rpm)

@@ -9,6 +9,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -20,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_permission, require_user
 from app.api.schemas import RouteCreate, RouteGroupOut, RouteGroupSave, RouteOut, RouteTestRequest, RouteUpdate, TargetSettingsIn
+from app.api.v1_proxy import ApiKeyRejected, enforce_user_quotas
 from app.core.security import SecretBox
 from app.db.models import BackendServer, GatewaySettings, ModelRoute, ModelRouteRaceTarget, OfflinePolicy, RoutingMode, User, acl_allows
 from app.db.provider_matrix import CAPABILITIES, CAPABILITY_LABELS, scope_key
@@ -422,6 +424,19 @@ async def _read_all(routed, limit: int = TEST_MAX_MEDIA_BYTES) -> bytes:
     return bytes(data)
 
 
+async def _check_test_quotas(request: Request, session: AsyncSession, user: User) -> None:
+    """The account's own rate limits and token quotas, exactly as /v1 checks them for its keys (one shared count: the
+    test's requests are logged for the account like any other), before anything is read or routed. Admins have none.
+    The session's transaction ends here, so no database connection is held while the answer streams."""
+    try:
+        await enforce_user_quotas(request.app.state.api_key_limiter, session, user, datetime.now(timezone.utc))
+    except ApiKeyRejected as exc:
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
+        raise HTTPException(status_code=exc.status, detail=exc.message, headers=headers) from None
+    finally:
+        await session.commit()
+
+
 async def _check_test_access(request: Request, user: User, model: str, route: RouteCreate | None) -> ModelRoute | None:
     """The live test's permissions (the same for every mode): the account's model ACL, and an unsaved draft needs
     the right to save rules. Returns the draft as a detached rule."""
@@ -605,7 +620,7 @@ TEST_MODES = {
 
 
 @router.post("/test")
-async def test_route(body: RouteTestRequest, request: Request, user: User = Depends(require_user)):
+async def test_route(body: RouteTestRequest, request: Request, user: User = Depends(require_user), session: AsyncSession = Depends(get_db)):
     """Live flow simulator: sends one real request through the routing engine as the logged-in account (its model /
     server ACLs apply and the request is logged like any other) and streams back, as SSE, `route` events (every engine
     event of this request: ROUTE_DECISION, FALLBACK, WAKING, STREAM_STARTED, ...), `delta` events (answer text),
@@ -617,7 +632,9 @@ async def test_route(body: RouteTestRequest, request: Request, user: User = Depe
     file to `/test/transcribe`. Only chat may land in the request log's content (with chat logging on).
 
     With `route` (an unsaved draft wired to the Test Request block) the request follows that rule instead of the
-    saved ones; nothing is stored. Trying out a draft needs the same permission as saving it."""
+    saved ones; nothing is stored. Trying out a draft needs the same permission as saving it. The account's rate limits
+    and token quotas apply as on /v1 (429), and the request is logged for it like a /v1 request."""
+    await _check_test_quotas(request, session, user)
     draft = await _check_test_access(request, user, body.model, body.route)
     endpoint, consume = TEST_MODES[body.mode]
     if body.mode == "chat":
@@ -634,10 +651,12 @@ async def test_route(body: RouteTestRequest, request: Request, user: User = Depe
 
 
 @router.post("/test/transcribe")
-async def test_transcribe(request: Request, user: User = Depends(require_user)):
+async def test_transcribe(request: Request, user: User = Depends(require_user), session: AsyncSession = Depends(get_db)):
     """Speech to text for the live simulator: a multipart upload of `file` (at most MAX_UPLOAD_MB), `model`, an
     optional `language` and an optional `route` (an unsaved draft as JSON, like /test's). Answers like /test, with
-    the transcript in `result.transcript`; the audio and the transcript are never logged or stored."""
+    the transcript in `result.transcript`; the audio and the transcript are never logged or stored. Rate limits and
+    quotas as /test, checked before the upload is read."""
+    await _check_test_quotas(request, session, user)
     try:
         upload = await spool_upload(request, request.app.state.settings.max_upload_bytes)
     except UploadError as exc:

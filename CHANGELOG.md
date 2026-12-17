@@ -153,6 +153,11 @@ the database, environment variables, ports or established UI features
 
 ### Fixed
 
+- The live Test Request (every request type, and the speech-to-text upload) now applies a standard account's own
+  rate limits and token quotas exactly as `/v1` does for its keys (`429` with `Retry-After`), checked before anything
+  is read or routed. Its requests were already logged for the account, so both now draw on one count; before, a
+  standard user could send any number of test requests (images and speech included) past their limits. Admins have
+  no limits, as on `/v1`.
 - Wide tables (API keys, request logs, users) could scroll the whole page sideways on narrower windows; they now scroll
   inside their cards.
 - Visual builder: a wire is never refused silently. Every connection that is not made says why in the readout (for
