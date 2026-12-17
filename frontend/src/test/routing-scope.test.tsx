@@ -19,7 +19,9 @@ const llm = server(1, "gpu-box", { provider_type: "llamacpp", discovered_models:
 const kokoro = server(2, "kokoro", { capabilities: ["tts"], discovered_models: ["af_heart"], manual_models: ["bf_emma"] });
 const judge = server(3, "judge", { provider_type: "tei", capabilities: ["embeddings", "classify"], discovered_models: ["sentiment"] });
 const mixed = server(4, "omni", { capabilities: ["chat", "tts"] });
-const backends = [llm, kokoro, judge, mixed];
+// draws and transcribes: the image and speech-to-text tests route to it (a rule only handles what its servers serve)
+const studio = server(5, "studio", { capabilities: ["stt", "tts", "image"], discovered_models: ["narrator"] });
+const backends = [llm, kokoro, judge, mixed, studio];
 const byId = new Map(backends.map((b) => [b.id, b]));
 
 const route = (over: Partial<Route> = {}): Route =>
@@ -199,7 +201,7 @@ describe("the live test's request types", () => {
 
   it("draws: an inline image is shown, a URL never is", async () => {
     const test = vi.spyOn(api.routes, "test").mockResolvedValueOnce({ request_id: "r", requested_model: "narrator", status_code: 200, image: { content_type: "image/png", b64: "iVBORw0KGgo=", count: 1 } });
-    const node = await testNode(flowFromRoute(route({ applies_to: ["image"] })));
+    const node = await testNode(flowFromRoute(route({ primary_backend_id: 5, applies_to: ["image"] })));
     fireEvent.change(node.getByLabelText("Request type"), { target: { value: "image" } });
     fireEvent.click(node.getByLabelText("Run Test"));
     expect(test.mock.calls[0][0]).toMatchObject({ mode: "image", b64: true });
@@ -214,7 +216,7 @@ describe("the live test's request types", () => {
 
   it("transcribes an uploaded file and never runs without one", async () => {
     const transcribe = vi.spyOn(api.routes, "testTranscribe").mockResolvedValue({ request_id: "r", requested_model: "narrator", status_code: 200, transcript: "hello world" });
-    const node = await testNode(flowFromRoute(route({ applies_to: ["stt"] })));
+    const node = await testNode(flowFromRoute(route({ primary_backend_id: 5, applies_to: ["stt"] })));
     fireEvent.change(node.getByLabelText("Request type"), { target: { value: "stt" } });
     expect(node.getByLabelText("Run Test")).toBeDisabled();
     const file = new File([new Uint8Array([82, 73, 70, 70])], "clip.wav", { type: "audio/wav" });
@@ -337,21 +339,20 @@ describe("Advanced Settings of a media or classification target", () => {
 });
 
 describe("the rule form", () => {
-  it("sets what the rule handles and warns about servers that cannot serve it", () => {
+  it("sets what the rule handles, only ever from what its servers serve", () => {
     render(
       <MemoryRouter>
         <RuleBuilderModal open onOpenChange={() => {}} initial={flowFromRoute(route({ primary_backend_id: 1, applies_to: ["tts"] }))} backends={backends} allModels={[]} onSaved={() => {}} />
       </MemoryRouter>,
     );
-    // a saved rule for text to speech on a server that cannot speak: offered next to what it serves, and warned about
+    // a saved rule for text to speech on a server that cannot speak: the form only offers what the server serves, so
+    // text to speech is taken out, and the form says so
     const chips = within(screen.getByRole("group", { name: "Request types this rule handles" }));
-    expect(chips.getAllByRole("button").map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["💬Chat", "false"], ["📝Completions", "false"], ["🧮Embeddings", "false"], ["🔊Text to speech", "true"]]);
-    expect(screen.getByTestId("handles-mode")).toHaveTextContent("1 request type");
-    expect(screen.getByTestId("scope-warning")).toHaveTextContent("gpu-box cannot serve Text to speech");
-    expect(screen.getByTestId("rule-sentence")).toHaveTextContent("If a Text to speech request asks for narrator");
-    fireEvent.click(chips.getByRole("button", { name: /Text to speech/ }));
-    fireEvent.click(chips.getByRole("button", { name: /Chat/ }));
+    expect(chips.getAllByRole("button").map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["💬Chat", "false"], ["📝Completions", "false"], ["🧮Embeddings", "false"]]);
+    expect(screen.getByTestId("handles-pruned")).toHaveTextContent("Text to speech was taken out of Handles: gpu-box does not serve it.");
+    expect(screen.getByTestId("handles-mode")).toHaveTextContent("0 request types");
     expect(screen.queryByTestId("scope-warning")).toBeNull();
+    fireEvent.click(chips.getByRole("button", { name: /Chat/ }));
     expect(screen.getByTestId("rule-sentence")).toHaveTextContent("If a Chat request asks for narrator");
   });
 });
@@ -377,7 +378,7 @@ describe("layout-relevant states (no browser in CI: checked in the DOM)", () => 
 
   it("never draws an image type it does not know, and says why", async () => {
     vi.spyOn(api.routes, "test").mockResolvedValue({ request_id: "r", requested_model: "n", status_code: 200, image: { content_type: "image/svg+xml", b64: "PHN2Zz4=", count: 1 } });
-    const node = await testNode(flowFromRoute(route({ applies_to: ["image"] })));
+    const node = await testNode(flowFromRoute(route({ primary_backend_id: 5, applies_to: ["image"] })));
     fireEvent.change(node.getByLabelText("Request type"), { target: { value: "image" } });
     fireEvent.click(node.getByLabelText("Run Test"));
     await waitFor(() => expect(node.getByTestId("test-image-type")).toHaveTextContent("PNG, JPEG, GIF and WebP only"));

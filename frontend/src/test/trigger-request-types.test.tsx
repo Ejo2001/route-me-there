@@ -348,10 +348,12 @@ describe("saved rules come back as stored", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("shows a stored type no wired server serves apart, with Remove, and changes nothing until then", () => {
+  it("shows a stored type no wired server serves apart, with Remove, and never compiles it", () => {
     const flow = flowFromRoute(route(2, { primary_backend_id: 2, primary_upstream_model: "en_US-lessac", applies_to: ["tts", "image"] }));
     expect(triggerTypes([flow], byId)).toEqual({ wired: true, offered: ["tts"], enabled: ["tts"], off: [], stale: [{ type: "image", cards: ["piper"], served: false }] });
-    expect(compileFlow(flow, byId).input?.applies_to).toEqual(["tts", "image"]); // routing unchanged until saved
+    // a save leaves it out, and the readout says so
+    expect(compileFlow(flow, byId).input?.applies_to).toEqual(["tts"]);
+    expect(compileFlow(flow, byId).notes).toEqual(["Images: none of this rule's servers serves it, so saving leaves it out (that type then follows the * rule or Smart Auto-Routing)."]);
     expect(isDirty(flow, flowFromRoute(route(2, { primary_backend_id: 2, primary_upstream_model: "en_US-lessac", applies_to: ["tts", "image"] })), byId)).toBe(false);
     expect(cableSummary([flow], byId)).toEqual([{ key: flow.key, text: "Text to speech for assistant → piper" }]); // what goes down the wire
     const { onChange } = renderCanvas([flow]);
@@ -359,6 +361,8 @@ describe("saved rules come back as stored", () => {
     expect(chips()).toEqual([["request-type-tts", "true"]]);
     const stale = screen.getByTestId("trigger-types-stale");
     expect(stale).toHaveTextContent("Images: not served by any wired server");
+    expect(stale).toHaveTextContent("Never saved with the rule: saving leaves it out.");
+    expect(screen.getByTestId("readout-left-out")).toHaveTextContent("Images: none of this rule's servers serves it, so saving leaves it out");
     // unmeasured React Flow nodes are hidden in jsdom (no accessible names there): queried by test id
     const remove = within(stale).getByTestId("trigger-types-remove");
     expect(remove).toHaveAttribute("aria-label", "Remove request types no wired server serves");

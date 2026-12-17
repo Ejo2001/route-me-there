@@ -175,6 +175,8 @@ describe("<RoutesPage /> rule cards for media and classification", () => {
 describe("<RoutesPage /> several rules of one name (one card each)", () => {
   const base = { routing_mode: "PRIMARY_FALLBACK", offline_policy: "FAIL_IMMEDIATELY", fallback_wake_primary: false, fallback_wake_if_sleeping: false, is_enabled: true, workspace: "Default", fallback_backend_id: null, fallback_upstream_model: null, primary_backend_name: null, fallback_backend_name: null, race_targets: [], race_strategy: "complete", timeout_seconds: null, created_at: "", updated_at: "" };
   const voice = { ...backend, id: 7, name: "piper", provider_type: "piper", capabilities: ["tts"], discovered_models: ["en_US-lessac"] };
+  // the unsaved speech-to-text cards below are wired to it (a card only ever handles what its servers serve)
+  const ears = { ...backend, id: 8, name: "whisper", provider_type: "whispercpp", capabilities: ["stt"], discovered_models: [], manual_models: ["whisper-1"] };
   const routes = [
     { ...base, id: 1, public_model_name: "assistant", primary_backend_id: 5, primary_upstream_model: "llama3:8b" },
     { ...base, id: 2, public_model_name: "assistant", primary_backend_id: 7, primary_upstream_model: "en_US-lessac", applies_to: ["tts"] },
@@ -196,7 +198,7 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
         if (url === "/api/admin/routes/group" && method === "PUT") return json(onGroup?.(body) ?? {});
         if (url === "/api/admin/routes" && method === "GET") return json(list);
         if (url === "/api/admin/routes/2" && method === "DELETE") return new Response(null, { status: 204 });
-        if (url === "/api/admin/backends") return json([backend, voice]);
+        if (url === "/api/admin/backends") return json([backend, voice, ears]);
         return json({ detail: "not found" }, 404);
       }),
     );
@@ -270,7 +272,7 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
   // slow: the Model Routes page with its canvas, through a group save (see timeouts.ts)
   it("saves every card of the trigger in one request", async () => {
     // an unsaved card of the trigger (from an earlier session), wired to the "assistant" trigger
-    const draft = { key: "fNew", routeId: null, model: "assistant", kind: "direct", primary: { key: "s1", backend_id: 7, upstream_model: "en_US-lessac", wake: false }, fallback: null, race: [], loose: [], enabled: true, workspace: "Default", trigger: "route-1", appliesTo: ["stt"] };
+    const draft = { key: "fNew", routeId: null, model: "assistant", kind: "direct", primary: { key: "s1", backend_id: 8, upstream_model: "whisper-1", wake: false }, fallback: null, race: [], loose: [], enabled: true, workspace: "Default", trigger: "route-1", appliesTo: ["stt"] };
     window.localStorage.setItem(DRAFTS_KEY, JSON.stringify({ fNew: draft }));
     const calls = stub((body) => ({ public_model_name: "assistant", rules: (body as { rules: object[] }).rules.map((r, i) => ({ ...routes[0], ...r, id: i + 1 })), deleted: [] }));
     mount();
@@ -288,7 +290,7 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
     await waitFor(() => expect(calls.some((c) => c.url === "/api/admin/routes/group")).toBe(true), SLOW_WAIT);
     const sent = calls.find((c) => c.url === "/api/admin/routes/group")!.body as { public_model_name: string; rules: Array<Record<string, unknown>> };
     expect(sent.public_model_name).toBe("assistant");
-    expect(sent.rules.map((r) => [r.id, r.primary_backend_id, r.applies_to])).toEqual([[1, 5, undefined], [2, 7, ["tts"]], [undefined, 7, ["stt"]]]);
+    expect(sent.rules.map((r) => [r.id, r.primary_backend_id, r.applies_to])).toEqual([[1, 5, undefined], [2, 7, ["tts"]], [undefined, 8, ["stt"]]]);
     expect(calls.filter((c) => (c.method === "POST" || c.method === "PUT") && c.url !== "/api/admin/routes/group")).toEqual([]); // nothing saved one by one
   }, SLOW_TEST);
 
@@ -300,7 +302,7 @@ describe("<RoutesPage /> several rules of one name (one card each)", () => {
     const tuned = [{ ...routes[0], primary_params: chatParams }, { ...routes[1], primary_params: ttsParams }, routes[2]];
     // an unsaved speech-to-text card whose header was copied from the speech card (a mask and its ref, never a value)
     const draftParams = { v: 1, headers: [{ name: "X-Voice", value: MASK, ref: "2:primary" }] };
-    const draft = { key: "fNew", routeId: null, model: "assistant", kind: "direct", primary: { key: "s1", backend_id: 7, upstream_model: "en_US-lessac", wake: false, settings: draftParams }, fallback: null, race: [], loose: [], enabled: true, workspace: "Default", trigger: "route-1", appliesTo: ["stt"] };
+    const draft = { key: "fNew", routeId: null, model: "assistant", kind: "direct", primary: { key: "s1", backend_id: 8, upstream_model: "whisper-1", wake: false, settings: draftParams }, fallback: null, race: [], loose: [], enabled: true, workspace: "Default", trigger: "route-1", appliesTo: ["stt"] };
     window.localStorage.setItem(DRAFTS_KEY, JSON.stringify({ fNew: draft }));
     const calls = stub((body) => ({ public_model_name: "assistant", rules: (body as { rules: object[] }).rules.map((r, i) => ({ ...routes[0], ...r, id: i + 1 })), deleted: [] }), tuned);
     mount();

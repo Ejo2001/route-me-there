@@ -65,7 +65,11 @@ the database, environment variables, ports or established UI features
   on is saved exactly as before, without `applies_to` (a Piper card shows *Text to speech* only and saves a simple
   rule). Nothing new is stored: the chips are derived from the rules' scopes and their servers, so saved rules come
   back exactly as stored. A stored scope that names a type its server cannot serve is shown apart, in amber, as "not
-  served by any wired server" with *Remove*, and routes as stored until you save. Switching off a type a saved card's
+  served by any wired server" with *Remove*; it is never compiled, so the next save leaves it out (the readout says
+  so). The API refuses (422, naming the types and servers) an `applies_to` that names a type none of the rule's
+  servers serves, its fallback included; a rule sent without `applies_to`, or with null, is never checked. The
+  *Handles* chips of the rule form offer only what the picked servers serve, and picking a server that does not serve
+  a ticked type takes it out with a note. Switching off a type a saved card's
   own list names, when that would leave the card handling nothing, asks first; everything else applies at once and
   Ctrl+Z takes it back. The suggestions of *When a client asks for* list only the models, voices and classifiers of
   servers that serve the types the trigger routes, grouped by type and labelled; *Model on Server* follows what its

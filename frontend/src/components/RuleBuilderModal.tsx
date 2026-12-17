@@ -12,8 +12,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api, ApiError, modelNamesOf, RACE_STRATEGIES, type Backend, type Capability, type RaceStrategy, type Route } from "@/lib/api";
-import { cardCapabilities, compileFlow, describeFlow, listWorkspaces, modelMissingOnServer, newFlow, newStep, scopeWarnings, workspaceOf, type Flow, type FlowStep } from "@/lib/flow";
-import { CAPABILITIES, CAPABILITY_META, canonicalCapabilities } from "@/lib/media";
+import { compileFlow, describeFlow, listWorkspaces, modelMissingOnServer, newFlow, newStep, ruleCapabilities, scopeWarnings, servedScope, workspaceOf, type Flow, type FlowStep } from "@/lib/flow";
+import { CAPABILITY_META, requestTypesLabel } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
 export const NONE = "__none__";
@@ -132,14 +132,29 @@ export function RuleBuilderModal({ open, onOpenChange, initial, backends, allMod
   const [flow, setFlow] = useState<Flow>(() => initial ?? newFlow());
   const [errors, setErrors] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  /** What picking a server took out of Handles (shown until the dialog closes). */
+  const [pruned, setPruned] = useState<string | null>(null);
   const byId = useMemo(() => new Map(backends.map((b) => [b.id, b])), [backends]);
 
   useEffect(() => {
     if (open) {
       setFlow(initial ?? newFlow());
       setErrors([]);
+      setPruned(null);
     }
   }, [open, initial]);
+
+  // Handles only ever names what the picked servers serve: a server that does not serve a ticked type takes it out.
+  const { left } = servedScope(flow, byId);
+  const serves = ruleCapabilities(flow, byId);
+  useEffect(() => {
+    if (!open || !left.length || !serves.length) return;
+    const names = [flow.primary, flow.fallback, ...flow.race].map((s) => (s?.backend_id != null ? byId.get(s.backend_id)?.name : undefined)).filter((n): n is string => Boolean(n));
+    const one = left.length === 1;
+    setPruned(`${requestTypesLabel(left)} ${one ? "was" : "were"} taken out of Handles: ${names.join(", ")} ${names.length === 1 ? "does" : "do"} not serve ${one ? "it" : "them"}.`);
+    setFlow((f) => ({ ...f, appliesTo: (f.appliesTo ?? []).filter((c) => serves.includes(c)) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when what the servers serve (or the list) changes
+  }, [open, left.join(), serves.join()]);
 
   const otherwise = otherwiseOf(flow);
   const isEdit = flow.routeId !== null;
@@ -352,7 +367,12 @@ export function RuleBuilderModal({ open, onOpenChange, initial, backends, allMod
                 ))}
               </select>
             </label>
-            <HandlesField flow={flow} byId={byId} onChange={(appliesTo) => setFlow((f) => ({ ...f, appliesTo }))} />
+            <HandlesField flow={flow} serves={serves} onChange={(appliesTo) => setFlow((f) => ({ ...f, appliesTo }))} />
+            {pruned && (
+              <p role="note" data-testid="handles-pruned" className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" /> {pruned}
+              </p>
+            )}
             {scopeWarnings(flow, byId).map((w) => (
               <p key={w.stepKey} role="note" data-testid="scope-warning" className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
                 <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" /> {w.reason}
@@ -386,13 +406,12 @@ export function RuleBuilderModal({ open, onOpenChange, initial, backends, allMod
 }
 
 /**
- * "Handles" in the form: the request types this rule routes, as toggle chips of what its servers can serve (every
- * type while no server is picked). All of them = every request type (no applies_to, as rules always were); another
- * rule of the same name may handle the other types (the server refuses an overlap and says which rule has it).
+ * "Handles" in the form: the request types this rule routes, as toggle chips of what its servers serve (nothing to
+ * pick before a server is). All of them = every request type (no applies_to, as rules always were); another rule of
+ * the same name may handle the other types (the server refuses an overlap and says which rule has it).
  */
-function HandlesField({ flow, byId, onChange }: { flow: Flow; byId: Map<number, Backend>; onChange: (appliesTo: Capability[] | null) => void }) {
-  const serves = cardCapabilities(flow, byId);
-  const options = canonicalCapabilities([...(serves.length ? serves : CAPABILITIES), ...(flow.appliesTo ?? [])]);
+function HandlesField({ flow, serves, onChange }: { flow: Flow; serves: Capability[]; onChange: (appliesTo: Capability[] | null) => void }) {
+  const options = serves;
   // no list: every request type; an emptied list: none yet (it has to name one)
   const on = new Set(flow.appliesTo == null ? options : flow.appliesTo);
   const toggle = (capability: Capability) => {
@@ -407,6 +426,11 @@ function HandlesField({ flow, byId, onChange }: { flow: Flow; byId: Map<number, 
           {flow.appliesTo == null ? "every request type" : `${flow.appliesTo.length} request type${flow.appliesTo.length === 1 ? "" : "s"}`}
         </span>
       </div>
+      {options.length === 0 && (
+        <p className="text-[11px] text-muted-foreground" data-testid="handles-pick-server">
+          Pick a server first: the request types it serves are offered here.
+        </p>
+      )}
       <div className="flex flex-wrap gap-1" role="group" aria-label="Request types this rule handles">
         {options.map((c) => (
           <button

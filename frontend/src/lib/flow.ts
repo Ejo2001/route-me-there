@@ -676,6 +676,29 @@ export function cardCapabilities(flow: Flow, backendsById: Map<number, Backend>)
   return canonicalCapabilities(caps);
 }
 
+/** What a rule's servers serve together, its fallback included (the servers the engine may send a request of the
+ * rule to; a Load Balancer has no fallback). A rule's applies_to is only ever compiled with these. */
+export function ruleCapabilities(flow: Flow, backendsById: Map<number, Backend>): Capability[] {
+  const steps = [...cardSteps(flow), ...(flow.kind !== "balancer" && flow.fallback ? [flow.fallback] : [])];
+  return canonicalCapabilities(steps.flatMap((s) => (s.backend_id !== null && backendsById.get(s.backend_id) ? capabilitiesOf(backendsById.get(s.backend_id)!) : [])));
+}
+
+/** A rule's "Handles" split by what its servers serve: `kept` is compiled, `left` (stored before its servers changed,
+ * or picked before a server was) never is. Empty for a rule without a list. */
+export function servedScope(flow: Flow, backendsById: Map<number, Backend>): { kept: Capability[]; left: Capability[] } {
+  if (!flow.appliesTo?.length) return { kept: [], left: [] };
+  const serves = ruleCapabilities(flow, backendsById);
+  const list = canonicalCapabilities(flow.appliesTo);
+  return { kept: list.filter((c) => serves.includes(c)), left: list.filter((c) => !serves.includes(c)) };
+}
+
+/** What the readout says about types a save leaves out (null when there are none). */
+export function leftOutNote(left: readonly Capability[]): string | null {
+  if (!left.length) return null;
+  const one = left.length === 1;
+  return `${requestTypesLabel(left)}: none of this rule's servers serves ${one ? "it" : "them"}, so saving leaves ${one ? "it" : "them"} out (${one ? "that type" : "those types"} then ${one ? "follows" : "follow"} the * rule or Smart Auto-Routing).`;
+}
+
 /** How a card reads in other cards' notes: its server ("the Piper card"), else its kind of block. */
 export function cardName(flow: Flow, backendsById: Map<number, Backend>): string {
   const names = cardSteps(flow).map((s) => (s.backend_id !== null ? backendsById.get(s.backend_id)?.name : undefined)).filter((n): n is string => Boolean(n));
@@ -944,6 +967,9 @@ export function cardHandles(cards: Flow[], flow: Flow, backendsById: Map<number,
 
 /** Why a card with a server cannot be saved while it handles no request type. */
 export const NO_TYPE = "This card handles no request type: switch one on in the trigger's Request types (or remove the card).";
+/** Why a card whose list names only types its servers do not serve cannot be saved. */
+export const NOT_SERVED = (left: readonly Capability[]) =>
+  `None of this card's servers serves ${requestTypesLabel(left)}, the only ${left.length === 1 ? "type" : "types"} it handles: switch on one they serve in the trigger's Request types (or remove the card).`;
 
 /**
  * The request types the blocks of `flow` are sent: its card's own list; without one, what no other card of its
@@ -1091,10 +1117,11 @@ export function looseCard(flow: Flow): Flow | null {
 }
 
 /** Every card of a trigger compiled (the trigger's own problems first), or the problems in the way. */
-export function compileCards(cards: Flow[], backendsById: Map<number, Backend>): { inputs: RouteInput[] | null; problems: string[] } {
+export function compileCards(cards: Flow[], backendsById: Map<number, Backend>): { inputs: RouteInput[] | null; problems: string[]; notes?: string[] } {
   const compiled = cards.map((f) => compileFlow(f, backendsById));
   const problems = [...compiled.flatMap((c) => c.problems), ...cardsProblems(cards, backendsById)].filter((p, i, all) => all.indexOf(p) === i);
-  return problems.length ? { inputs: null, problems } : { inputs: compiled.map((c) => c.input!), problems: [] };
+  const notes = compiled.flatMap((c) => c.notes ?? []).filter((n, i, all) => all.indexOf(n) === i);
+  return problems.length ? { inputs: null, problems } : { inputs: compiled.map((c) => c.input!), problems: [], ...(notes.length ? { notes } : {}) };
 }
 
 // ------------------------------------------------------------------ shared blocks (several rules, one block)
@@ -1231,6 +1258,8 @@ export function pinPositions(positions: PositionMap, onScreen: Array<{ id: strin
 export interface CompiledFlow {
   input: RouteInput | null;
   problems: string[];
+  /** What the readout says about the compiled rule: request types the save leaves out. */
+  notes?: string[];
 }
 
 export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): CompiledFlow {
@@ -1246,6 +1275,9 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
   if (flow.standalone) return { input: null, problems: ["This block has no trigger yet: add an Incoming Model Request block and drag its Route to ➔ port onto this block."] };
   if (!model) problems.push("Choose which requested model this rule applies to.");
   if (flow.appliesTo && flow.appliesTo.length === 0 && cardCapabilities(flow, backendsById).length) problems.push(NO_TYPE);
+  // only the request types its servers serve are compiled: a list of nothing else cannot be saved
+  const scoped = servedScope(flow, backendsById);
+  if (scoped.left.length && !scoped.kept.length && ruleCapabilities(flow, backendsById).length) problems.push(NOT_SERVED(scoped.left));
   if (flow.loose.length) problems.push(`${flow.loose.length} server block${flow.loose.length === 1 ? " is" : "s are"} not connected yet (wire or remove ${flow.loose.length === 1 ? "it" : "them"}).`);
   const timeout = flow.timeout ?? null;
   if (timeout) {
@@ -1296,12 +1328,16 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
   const fallback = flow.fallback;
   // Sent once the rule has (or had) a scope: null switches it back to every endpoint; a rule that never had one keeps
   // the payload it always had (the server keeps what is stored when the field is left out).
-  const scope = flow.appliesTo === undefined ? {} : { applies_to: flow.appliesTo?.length ? canonicalCapabilities(flow.appliesTo) : null };
+  // Only what its servers serve: a type none of them serves is left out (and the readout says so).
+  const scope = flow.appliesTo === undefined ? {} : { applies_to: flow.appliesTo?.length ? scoped.kept : null };
+  const left = leftOutNote(scoped.left);
+  const notes = left ? { notes: [left] } : {};
   // Always sent (null = none), so removing a target's settings clears them on the server.
   const params = (step: FlowStep | null) => (step ? normalizeSettings(step.settings) : null);
   if (flow.kind === "balancer") {
     return {
       problems,
+      ...notes,
       input: {
         public_model_name: model,
         routing_mode: "BALANCER",
@@ -1327,6 +1363,7 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
     const members = flow.group!.members;
     return {
       problems,
+      ...notes,
       input: {
         public_model_name: model,
         routing_mode: "LOAD_BALANCE",
@@ -1353,6 +1390,7 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
     const primary = flow.primary!;
     return {
       problems,
+      ...notes,
       input: {
         public_model_name: model,
         routing_mode: "PRIMARY_FALLBACK",
@@ -1376,6 +1414,7 @@ export function compileFlow(flow: Flow, backendsById: Map<number, Backend>): Com
   }
   return {
     problems,
+    ...notes,
     input: {
       public_model_name: model,
       routing_mode: "RACE_FASTEST",

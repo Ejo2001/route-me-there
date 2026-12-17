@@ -15,7 +15,8 @@ GROUP = "/api/admin/routes/group"
 
 
 async def _servers(make_backend, fake_transport):
-    """An LLM, a second LLM (its backup), a voice server and a second voice server (its backup)."""
+    """An LLM, a second LLM (its backup), a voice server and a second voice server (its backup; both also transcribe
+    and draw)."""
     fakes = {
         "llm": fake_transport.add(FakeBackend("llm.local")),
         "llm2": fake_transport.add(FakeBackend("llm2.local")),
@@ -25,8 +26,9 @@ async def _servers(make_backend, fake_transport):
     servers = {
         "llm": await make_backend("llm", base_url="http://llm.local:8080"),
         "llm2": await make_backend("llm2", base_url="http://llm2.local:8080"),
-        "voice": await make_backend("voice", provider_type="openai_compat", base_url="http://voice.local:8000", capabilities=["tts"]),
-        "voice2": await make_backend("voice2", provider_type="openai_compat", base_url="http://voice2.local:8000", capabilities=["tts"]),
+        # what the scopes below name (a rule's applies_to may only name what its servers serve)
+        "voice": await make_backend("voice", provider_type="openai_compat", base_url="http://voice.local:8000", capabilities=["stt", "tts", "image"]),
+        "voice2": await make_backend("voice2", provider_type="openai_compat", base_url="http://voice2.local:8000", capabilities=["stt", "tts", "image"]),
     }
     return servers, fakes
 
@@ -204,7 +206,7 @@ async def test_concurrent_saves_of_one_name_never_leave_overlapping_rules(admin_
     assert len(claimed) == len(set(claimed)) and sum("applies_to" not in r for r in rules) <= 1
     # single-rule saves take turns too: three new rules whose request types overlap pairwise, but are never equal (so
     # the database's own unique index cannot tell), saved at once for a fresh name: exactly one is created
-    scopes = (["embeddings", "image"], ["image", "video"], ["video", "embeddings"])
+    scopes = (["chat", "embeddings"], ["embeddings", "completions"], ["completions", "chat"])
     results = await asyncio.gather(*(admin_client.post("/api/admin/routes", json=_rule("narrator", s["llm2"], "qwen3", scope)) for scope in scopes))
     assert sorted(r.status_code for r in results) == [201, 409, 409], [r.text for r in results]
     assert len([r for r in (await admin_client.get("/api/admin/routes")).json() if r["public_model_name"] == "narrator"]) == 1

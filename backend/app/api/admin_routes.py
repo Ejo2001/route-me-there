@@ -133,6 +133,29 @@ async def _validate(session: AsyncSession, body: RouteCreate | RouteUpdate) -> N
     for target in body.race_targets:
         if target.wake_if_sleeping and not backends[target.backend_id].wol_enabled:
             raise HTTPException(status_code=422, detail=f"wake_if_sleeping requires Wake-on-LAN on {backends[target.backend_id].name}")
+    _check_applies_to(body, backends)
+
+
+def _check_applies_to(body: RouteCreate | RouteUpdate, backends: dict[int, BackendServer]) -> None:
+    """422 when the `applies_to` a request sends names a request type none of the rule's servers serves (the servers
+    the engine may send it to: the primary or the members, and the fallback). Such a rule would answer that type with
+    a 400 instead of leaving it to the "*" rule / Smart Auto-Routing. NULL and a list left out are never checked: a rule
+    for every request type stays as it always was, and an update without the field keeps what is stored."""
+    if body.applies_to is None:
+        return
+    targets = [body.primary_backend_id] if body.routing_mode == RoutingMode.PRIMARY_FALLBACK else [t.backend_id for t in body.race_targets]
+    servers = [backends[i] for i in dict.fromkeys([*targets, body.fallback_backend_id]) if i is not None and i in backends]
+    unserved = [c for c in body.applies_to if not any(b.supports(c) for b in servers)]
+    if unserved:
+        one = len(unserved) == 1
+        names = ", ".join(b.name for b in servers) or "none"
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"applies_to names {', '.join(CAPABILITY_LABELS[c] for c in unserved)}, which none of this rule's servers ({names}) "
+                f"serves: leave {'it' if one else 'them'} out, or add a server that serves {'it' if one else 'them'}"
+            ),
+        )
 
 
 # A target whose settings the request body left out keeps what is stored.

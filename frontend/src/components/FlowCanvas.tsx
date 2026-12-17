@@ -588,7 +588,7 @@ function HandlesChips({ flow, handles, onMove }: { flow: Flow; handles: CardHand
  * The trigger's "Request types": only what its wired cards' servers serve, every one switched on until the user
  * switches it off (then requests of that type for this name follow the * rule or Smart Auto-Routing). Without a server
  * wired there is nothing to choose yet. Types stored on a card whose servers cannot serve them are listed apart, in
- * amber, with Remove (nothing is rewritten until then).
+ * amber, with Remove: they are never compiled, so the next save leaves them out.
  */
 function RequestTypesChips({ flow, types, onChange, onRemoveStale }: { flow: Flow; types: TriggerTypes; onChange: (capabilities: Capability[], on: boolean) => void; onRemoveStale: () => void }) {
   const label = `trigger-types-${flow.key}`;
@@ -642,7 +642,7 @@ function RequestTypesChips({ flow, types, onChange, onRemoveStale }: { flow: Flo
                 {CAPABILITY_META[s.type].label}: not served by the {s.cards.join(", ")} {s.cards.length === 1 ? "card's" : "cards'"} servers
               </span>
             ))}
-            <span className="block text-[10px] opacity-80">Saved like this: routing stays as it is until you remove {types.stale.length === 1 ? "it" : "them"} and save.</span>
+            <span className="block text-[10px] opacity-80">Never saved with the rule: saving leaves {types.stale.length === 1 ? "it" : "them"} out.</span>
           </span>
           <Button type="button" variant="ghost" size="sm" className="h-6 shrink-0 px-1.5 text-[10px] text-amber-700 dark:text-amber-300" onClick={onRemoveStale} aria-label="Remove request types no wired server serves" data-testid="trigger-types-remove">
             Remove
@@ -2796,6 +2796,11 @@ function CanvasInner({ flows: allFlows, dirtyKeys, activeKey, backends, allModel
                     <RuleSentence sentence={sentence} />
                     {several && <p className="mt-0.5 text-[11px] text-muted-foreground" data-testid="readout-cards">One of {activeCards.length} cards of this trigger: they are saved together.</p>}
                     {compiled && compiled.problems.length > 0 && <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">{compiled.problems[0]}</p>}
+                    {compiled && compiled.problems.length === 0 && compiled.notes?.map((note) => (
+                      <p key={note} className="mt-1 text-xs text-amber-600 dark:text-amber-500" data-testid="readout-left-out">
+                        {note}
+                      </p>
+                    ))}
                   </div>
                   {/* wraps under the sentence (and within itself) on a narrow canvas: never clipped */}
                   <div className="ml-auto flex flex-wrap items-center justify-end gap-2">

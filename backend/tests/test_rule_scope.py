@@ -18,7 +18,7 @@ async def _servers(make_backend, fake_transport):
     fl = fake_transport.add(FakeBackend("llm.local"))
     llm = await make_backend("llm", base_url="http://llm.local:8080", manual_models=["assistant"])
     fv = fake_transport.add(FakeBackend("voice.local", kind="media", media_models=["kokoro"]))
-    voice = await make_backend("voice", provider_type="openai_compat", base_url="http://voice.local:8000", capabilities=["tts"])
+    voice = await make_backend("voice", provider_type="openai_compat", base_url="http://voice.local:8000", capabilities=["stt", "tts"])
     return (llm, fl), (voice, fv)
 
 
@@ -39,8 +39,8 @@ async def test_the_scope_is_stored_returned_only_when_set_and_kept_by_updates_th
     body = {"public_model_name": "assistant", "primary_backend_id": voice["id"], "primary_upstream_model": "kokoro"}
     resp = await admin_client.put(f"/api/admin/routes/{rule['id']}", json=body)  # an older client: no applies_to
     assert resp.status_code == 200 and resp.json()["applies_to"] == ["tts"]
-    resp = await admin_client.put(f"/api/admin/routes/{rule['id']}", json={**body, "applies_to": ["completions", "chat", "chat"]})
-    assert resp.json()["applies_to"] == ["chat", "completions"]  # canonical
+    resp = await admin_client.put(f"/api/admin/routes/{rule['id']}", json={**body, "applies_to": ["tts", "stt", "stt"]})
+    assert resp.json()["applies_to"] == ["stt", "tts"]  # canonical
     resp = await admin_client.put(f"/api/admin/routes/{rule['id']}", json={**body, "applies_to": None})
     assert resp.status_code == 200 and "applies_to" not in resp.json()
     every = ["chat", "completions", "embeddings", "classify", "stt", "tts", "image", "video"]
@@ -114,3 +114,38 @@ def test_schema_sync_adds_the_column_once(tmp_path):
         assert "applies_to" in {c["name"] for c in sa.inspect(conn).get_columns("model_routes")}
         assert conn.execute(sa.text("SELECT applies_to FROM model_routes")).scalar_one() is None
     engine.dispose()
+
+
+async def test_applies_to_may_only_name_what_the_rules_servers_serve(admin_client, make_backend, make_route, fake_transport):
+    """A sent applies_to naming a type none of the rule's servers serves (primary or members, and the fallback) is a
+    422 that says which, on every write path; NULL and a list left out are never checked."""
+    (llm, _), (voice, _) = await _servers(make_backend, fake_transport)
+    spoken = {"public_model_name": "assistant", "primary_backend_id": voice["id"], "primary_upstream_model": "kokoro"}
+    resp = await admin_client.post("/api/admin/routes", json={**spoken, "applies_to": ["tts", "image"]})
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "applies_to names image, which none of this rule's servers (voice) serves: leave it out, or add a server that serves it"
+    # the fallback is one of the rule's servers: it serves chat, so a rule for speech and chat may stand
+    with_fallback = {**spoken, "fallback_backend_id": llm["id"], "fallback_upstream_model": "assistant", "offline_policy": "FALLBACK_MODEL"}
+    rule = await make_route(**with_fallback, applies_to=["tts", "chat"])
+    resp = await admin_client.put(f"/api/admin/routes/{rule['id']}", json={**spoken, "applies_to": ["tts", "chat"]})  # without it: refused
+    assert resp.status_code == 422 and "applies_to names chat, which none of this rule's servers (voice) serves" in resp.text
+    # members of a load-balanced rule count together
+    balanced = {"public_model_name": "pool", "routing_mode": "LOAD_BALANCE", "race_targets": [
+        {"backend_id": voice["id"], "upstream_model_name": "kokoro"}, {"backend_id": llm["id"], "upstream_model_name": "assistant"}]}
+    assert (await admin_client.post("/api/admin/routes", json={**balanced, "applies_to": ["tts", "chat"]})).status_code == 201
+    resp = await admin_client.post("/api/admin/routes", json={**balanced, "public_model_name": "pool2", "applies_to": ["video", "classify"]})
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "applies_to names classification, video, which none of this rule's servers (voice, llm) serves: leave them out, or add a server that serves them"
+    # the group save and a draft in the live test are refused the same way
+    resp = await admin_client.put("/api/admin/routes/group", json={"public_model_name": "duo", "rules": [{**spoken, "public_model_name": "duo", "applies_to": ["image"]}]})
+    assert resp.status_code == 422 and "applies_to names image" in resp.text
+    resp = await admin_client.post("/api/admin/routes/test", json={"model": "assistant", "route": {**spoken, "applies_to": ["image"]}})
+    assert resp.status_code == 422 and "applies_to names image" in resp.text
+    # NULL is never checked, and neither is a list an update leaves out: a rule whose server stopped serving a type
+    # it names can still be saved (switched off, renamed) by a client that does not send the field
+    plain = await make_route(**{**spoken, "public_model_name": "plain"})
+    assert "applies_to" not in plain
+    await admin_client.put(f"/api/admin/backends/{voice['id']}", json={"capabilities": ["stt"]})
+    resp = await admin_client.put(f"/api/admin/routes/{rule['id']}", json={**with_fallback, "is_enabled": False})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["applies_to"] == ["chat", "tts"] and resp.json()["is_enabled"] is False
