@@ -10,6 +10,7 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.db.models import Base
+from app.db.schema_sync import sqlite_foreign_keys_off
 
 config = context.config
 if config.config_file_name is not None:
@@ -30,8 +31,12 @@ def run_migrations_offline() -> None:
 
 def do_run_migrations(connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata, render_as_batch=True)
-    with context.begin_transaction():
-        context.run_migrations()
+    # SQLite migrations rebuild tables (batch mode): with foreign keys on, dropping the old table would run the ON
+    # DELETE actions of every table pointing at it. Off for the run (and checked after it); a no-op on other engines.
+    with sqlite_foreign_keys_off(connection) as guard:
+        with context.begin_transaction():
+            context.run_migrations()
+            guard.check()
 
 
 async def run_async_migrations() -> None:

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
@@ -215,6 +217,79 @@ def apply_0020(conn: Connection) -> None:
     _add_columns(conn, "backend_servers", [sa.Column("health_check_path_custom", sa.Boolean(), nullable=True)])
 
 
+def _pragma(conn: Connection, name: str) -> int:
+    return int(conn.exec_driver_sql(f"PRAGMA {name}").scalar() or 0)
+
+
+def foreign_key_violations(conn: Connection) -> set[tuple]:
+    """Every row SQLite's PRAGMA foreign_key_check reports: (table, rowid, parent table, constraint index)."""
+    return {tuple(row) for row in conn.exec_driver_sql("PRAGMA foreign_key_check").all()}
+
+
+class SqliteForeignKeysOff:
+    """What `sqlite_foreign_keys_off` hands its caller (see there)."""
+
+    def __init__(self, conn: Connection, switched: bool):
+        self.conn = conn
+        # Foreign keys were on and this guard switched them off: the caller's transaction was committed first, so
+        # the rebuild runs in a transaction of its own (`transaction`).
+        self.switched = switched
+        self.sqlite = conn.dialect.name == "sqlite"
+        self.before = foreign_key_violations(conn) if self.sqlite else set()
+
+    def check(self) -> None:
+        """Refuse a rebuild that left a row pointing at nothing (one that was not there before it). SQLite only."""
+        if not self.sqlite:
+            return
+        added = foreign_key_violations(self.conn) - self.before
+        if added:
+            tables = sorted({row[0] for row in added})
+            raise RuntimeError(f"schema upgrade refused: rebuilding left {len(added)} row(s) of {', '.join(tables)} without their parent row")
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """The rebuild in one transaction: its own when this guard committed the caller's, else the caller's."""
+        if not self.switched:
+            yield
+            return
+        dbapi = self.conn.connection.dbapi_connection
+        self.conn.exec_driver_sql("BEGIN")
+        try:
+            yield
+        except BaseException:
+            dbapi.rollback()
+            raise
+        dbapi.commit()
+
+
+@contextmanager
+def sqlite_foreign_keys_off(conn: Connection) -> Iterator[SqliteForeignKeysOff]:
+    """Foreign keys off around a SQLite table rebuild (a copy, then DROP TABLE of the old table, then a rename).
+
+    With foreign keys on, SQLite's DROP TABLE first deletes every row, and that runs the ON DELETE actions of the
+    tables that point at it: rebuilding model_routes would delete every rule's members (CASCADE), rebuilding
+    backend_servers every member and media job and every rule's primary / fallback (SET NULL). The pragma only changes
+    outside a transaction, so what this connection has open is committed first (the steps before are idempotent),
+    the switch is verified (refused rather than rebuilt with them on), and foreign keys are switched back on
+    afterwards, also when the rebuild fails. Already off (Alembic's own connections): nothing to switch, the rebuild
+    runs in the caller's transaction. The caller checks (`check`) that the rebuild added no foreign key violation."""
+    if conn.dialect.name != "sqlite" or not _pragma(conn, "foreign_keys"):
+        yield SqliteForeignKeysOff(conn, switched=False)
+        return
+    dbapi = conn.connection.dbapi_connection
+    dbapi.commit()
+    conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+    try:
+        if _pragma(conn, "foreign_keys"):
+            raise RuntimeError("schema upgrade refused: SQLite kept foreign keys on, so rebuilding a table would delete the rows that point at it")
+        yield SqliteForeignKeysOff(conn, switched=True)
+    finally:
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+        if not _pragma(conn, "foreign_keys"):  # still inside a transaction the rebuild left open
+            dbapi.rollback()
+            conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+
+
 def _routes_table() -> sa.Table:
     """The model_routes columns the 0021 indexes use, for dialect-correct CREATE / DROP INDEX statements."""
     return sa.Table("model_routes", sa.MetaData(), sa.Column("public_model_name", sa.String(255)), sa.Column("scope_key", sa.String(160)))
@@ -265,15 +340,19 @@ def apply_0021(conn: Connection) -> None:
     if constraints and conn.dialect.name == "sqlite":
         # A UNIQUE written into SQLite's CREATE TABLE cannot be dropped in place: the table is rebuilt from what
         # SQLAlchemy reflects (a column's own UNIQUE is not reflected, so it is simply not rebuilt; a table-level one is
-        # dropped by name, an unnamed one by the name the convention gives it).
+        # dropped by name, an unnamed one by the name the convention gives it). Dropping the old table must not take
+        # the rules' members with it: foreign keys are off for the rebuild.
         from alembic.migration import MigrationContext
         from alembic.operations import Operations
 
         convention = {"uq": "uq_%(table_name)s_%(column_0_name)s"}
-        with Operations(MigrationContext.configure(conn)).batch_alter_table("model_routes", recreate="always", naming_convention=convention) as batch:
-            for name in constraints:
-                if name is not None or sa.inspect(conn).get_unique_constraints("model_routes"):
-                    batch.drop_constraint(name or "uq_model_routes_public_model_name", type_="unique")
+        with sqlite_foreign_keys_off(conn) as guard:
+            with guard.transaction():
+                with Operations(MigrationContext.configure(conn)).batch_alter_table("model_routes", recreate="always", naming_convention=convention) as batch:
+                    for name in constraints:
+                        if name is not None or sa.inspect(conn).get_unique_constraints("model_routes"):
+                            batch.drop_constraint(name or "uq_model_routes_public_model_name", type_="unique")
+                guard.check()
     else:
         for name in constraints:
             conn.execute(sa.schema.DropConstraint(sa.UniqueConstraint(table.c.public_model_name, name=name)))

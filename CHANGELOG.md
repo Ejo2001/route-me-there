@@ -174,6 +174,11 @@ the database, environment variables, ports or established UI features
   now writes those defaults as expressions (`DEFAULT ('[]')`) for MySQL and MariaDB, which needs MySQL **8.0.13** or
   newer (MariaDB is tested with 11.4). SQLite and PostgreSQL are not affected. CI now upgrades a 1.1.0 database to
   the current schema and back on PostgreSQL 17, MySQL 8.4 and MariaDB 11.4.
+- SQLite: a migration that rebuilds a table (Alembic downgrades drop columns of `model_routes` and `backend_servers`
+  that way, and the startup upgrade rebuilds `model_routes` when its name is a UNIQUE constraint) never deletes the
+  rows that point at it any more. With foreign keys on, SQLite's DROP TABLE runs their ON DELETE actions: every
+  rule's members were deleted and every rule's servers set to none. Foreign keys are now off for the rebuild, the
+  result is checked with `PRAGMA foreign_key_check` and they are switched back on, also when the rebuild fails.
 - Topology (dashboard and kiosk): client cards never overlap. "Incoming Requests" and "Anonymous clients" crowded
   each other on a fresh install and "Anonymous clie…" was cut mid-word. Names now wrap onto two lines (with the full
   name as a tooltip), the column is stacked from the cards' measured heights with at least 40px between them, also
