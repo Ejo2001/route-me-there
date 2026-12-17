@@ -117,9 +117,7 @@ the database, environment variables, ports or established UI features
   Existing servers are not affected: a server without stored capabilities is sent exactly what it was before, and a
   capability stored earlier that the matrix no longer offers is kept and routed as before (its card shows a
   "no longer offered" badge, and the form keeps it tickable). Only capabilities a save adds are checked.
-- *Add backend server* has no "Preset" picker any more: the provider you pick fills in what the presets did (its
-  usual address as a placeholder, its health path and the capabilities it serves, plus a short hint for media
-  servers). The lock on the health check path now reads "Provider default".
+- The lock on the health check path of the backend form reads "Provider default" (it said "Preset").
 - The backend form has two tabs, for adding a server and for editing one: *Connection* (name, provider, address,
   Test Connection, health path, API key, concurrency limit, Wake-on-LAN) and *Capabilities & models*. Both are always
   reachable, and only *Add backend* / *Save changes* (or Enter in a field) saves: both tabs are checked first, and a
@@ -160,6 +158,13 @@ the database, environment variables, ports or established UI features
   server, completions on OpenAI, embeddings on Anthropic): RMT 1.x still saves them through the API as 1.2.0 did,
   with a `capability_warnings` entry in the response and a warning in the log; RMT 2.0 will refuse them with `422`.
   A `GET` → `POST` round trip of any backend keeps working within 1.x.
+
+### Removed
+
+- The *Preset* picker of *Add backend server* (Speaches, Piper, Voicebox, whisper.cpp and OpenAI media, added in
+  1.2.0). The provider you pick fills in what the presets did: its usual address as a placeholder, its health path
+  and the capabilities it serves, plus a short hint for media servers. A Speaches (or other OpenAI-compatible media)
+  server is added as *OpenAI-compatible* with its capabilities ticked by hand. Saved servers are not affected.
 
 ### Fixed
 

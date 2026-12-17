@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import App from "@/App";
 import { AuthProvider } from "@/auth";
 import { Navbar } from "@/components/Navbar";
 import { ToastProvider } from "@/components/ui/toast";
@@ -66,6 +67,39 @@ function renderWithHeader(page: ReactNode) {
     </AuthProvider>,
   );
 }
+
+/** The live topology socket is not part of these tests. */
+class SilentSocket {
+  static OPEN = 1;
+  readyState = 0;
+  onopen: unknown = null;
+  onclose: unknown = null;
+  onmessage: unknown = null;
+  onerror: unknown = null;
+  send() {}
+  close() {}
+}
+
+describe("the app shell", () => {
+  // slow: the whole app (routes, the signed-in shell around Settings) (see timeouts.ts)
+  it("wires the header to the signed-in account: an avatar uploaded in Settings shows in the header at once", async () => {
+    vi.stubGlobal("WebSocket", SilentSocket);
+    const { calls } = fakeServer();
+    render(
+      <MemoryRouter initialEntries={["/settings"]}>
+        <App />
+      </MemoryRouter>,
+    );
+    const input = await screen.findByLabelText("Upload your avatar", undefined, SLOW_WAIT); // the app's first render
+    expect(within(screen.getByRole("banner", { hidden: true })).getByTestId("navbar-avatar-fallback")).toBeInTheDocument();
+    const mark = calls.length;
+    pick(input, "image/png");
+    await waitFor(() => expect(headerAvatar()).toMatch(/^\/api\/avatars\/user-[0-9a-f]{32}\.png$/), SLOW_WAIT);
+    // the header follows the upload's own answer (the shell may poll other things meanwhile, never the account)
+    expect(calls.slice(mark)).toContain("PUT /api/auth/me/avatar");
+    expect(calls.slice(mark)).not.toContain("GET /api/auth/me");
+  }, SLOW_TEST);
+});
 
 describe("user avatar in the UI", () => {
   // slow: the whole Settings page beside the header, through three uploads (see timeouts.ts)

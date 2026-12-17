@@ -17,7 +17,7 @@ describe("<BackendsPage />", () => {
       backend,
       { ...backend, id: 6, name: "stale-mac", mac_address: "AA:BB:CC:DD:EE:FF" }, // WoL off, a MAC left over from before
       { ...backend, id: 7, name: "sleeper", status: "OFFLINE", wol_enabled: true, mac_address: "AA:BB:CC:DD:EE:01" },
-      // stored by an older RMT: the capability matrix no longer offers llama.cpp speech to text, so the card warns
+      // stored by an older RMT: the capability matrix does not offer images on llama.cpp, so the card warns
       { ...backend, id: 8, name: "old-image", capabilities: ["chat", "image"] },
     ];
     vi.stubGlobal(
