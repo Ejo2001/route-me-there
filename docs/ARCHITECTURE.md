@@ -939,8 +939,10 @@ existing databases two ways:
 The one step that is not purely additive is `apply_0021`: it replaces the unique index on
 `model_routes.public_model_name` with a unique index on (`public_model_name`, `scope_key`). Every existing row stays
 valid (unique names, scope `""`). The old index or constraint is found by inspecting the database, never by name
-(SQLite: `PRAGMA index_list`, which also sees a column's own `UNIQUE`; that one needs a batch table rebuild), and its
-Alembic downgrade refuses while two rules share a name. 0020 adds `backend_servers.health_check_path_custom`.
+(SQLite: `PRAGMA index_list`, which also sees a column's own `UNIQUE`; that one needs a batch table rebuild, run
+with foreign keys off: `schema_sync.sqlite_foreign_keys_off`, which Alembic's env uses for every SQLite migration too),
+and its Alembic downgrade refuses while two rules share a name; 0019's refuses while any rule has an `applies_to`
+(dropping it would make that rule take every request type). 0020 adds `backend_servers.health_check_path_custom`.
 
 Retired columns stay in place and are stored empty (for example `model_routes.balanced_models`, retired by
 revision 0008): dropping a column would break a rollback to an older RMT.

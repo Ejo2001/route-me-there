@@ -498,3 +498,25 @@ def test_the_startup_upgrade_is_idempotent_and_keeps_one_rule_per_name_and_scope
     with pytest.raises(sa.exc.IntegrityError):
         _run_sync(url, add, "tts", '["tts"]')
     assert _run_sync(url, lambda c: c.execute(sa.text("SELECT COUNT(*) FROM model_routes WHERE public_model_name = 'tuned'")).scalar_one()) == 2
+
+
+def test_downgrading_below_0019_is_refused_while_a_rule_has_a_scope(database_at_0016):
+    """Dropping applies_to would make a scoped rule take every request type: refused (like 0021's shared names), with
+    nothing lost; once the scope is cleared the downgrade goes through."""
+    url = database_at_0016
+    config = _alembic(url)
+    command.upgrade(config, "head")
+    routes = sa.table("model_routes", sa.column("id", sa.Integer), sa.column("public_model_name", sa.String), sa.column("applies_to", sa.JSON), sa.column("scope_key", sa.String))
+
+    def scope(conn):
+        conn.execute(sa.update(routes).where(routes.c.public_model_name == "tuned").values(applies_to=["chat"], scope_key="chat"))
+        return conn.execute(sa.select(routes.c.id).where(routes.c.public_model_name == "tuned")).scalar_one()
+
+    rid = _run_sync(url, scope)
+    with pytest.raises(RuntimeError, match=rf"Cannot downgrade below 0019: 1 rule\(s\) apply to some request types only: #{rid} \('tuned'\)\."):
+        command.downgrade(config, "0016")
+    assert _run_sync(url, lambda c: c.execute(sa.select(routes.c.applies_to).where(routes.c.id == rid)).scalar_one()) == ["chat"]  # nothing lost
+    assert _run_sync(url, lambda c: c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one()) == "0019"
+    _run_sync(url, lambda c: c.execute(sa.text("UPDATE model_routes SET applies_to = NULL")))  # the admin clears the scope (0019's table: no scope_key)
+    command.downgrade(config, "0016")
+    assert "applies_to" not in _run_sync(url, _columns, "model_routes")
