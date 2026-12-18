@@ -9,6 +9,35 @@ the database, environment variables, ports or established UI features
 
 ## [Unreleased]
 
+### Added
+
+- **Emulate other providers** (Settings): RMT can answer as an **Ollama** server (port 11434) and as a **Wyoming**
+  speech service (port 10300, speech to text and text to speech), so Home Assistant's Ollama integration, its voice
+  pipeline and Ollama-only apps use your routing rules, fallbacks, Wake-on-LAN, model access lists, quotas and request
+  log. Both are **off** until an admin turns them on; an upgraded install opens no new port and behaves exactly as
+  before. See the new guide [Use RMT with Home Assistant](docs/HOME_ASSISTANT.md).
+  - One card per emulation: bind address, port, allow-list, authentication and *Acts as* (the user or API key whose
+    model access, quotas and logging apply to requests without a key). Without authentication an allow-list and an
+    identity are required. The card says plainly who can reach the port, what to enter in Home Assistant, and how
+    Docker publishing changes that. Listeners start, stop and move to a new port live, without a restart; a taken port
+    is shown with its reason and retried, never a crash. With several replicas each one reports its own state.
+  - The allow-list is checked against the connecting address before anything is read. Emulation ports never trust
+    `X-Forwarded-For`, serve only their protocol, and have no TLS (keep them on your LAN).
+  - Ollama (the API of Ollama 0.40.24): `/api/tags`, `/api/show`, `/api/ps`, `/api/chat`, `/api/generate`,
+    `/api/embed`, `/api/embeddings` and `/api/version`, streamed as Ollama streams them. Options, `think`, tools,
+    images and structured output are mapped onto RMT's requests. Downloading or managing models is refused with a
+    clear error, except a pull of a model the client may already use, which answers like Ollama.
+  - Wyoming: transcription of Home Assistant's audio, speech in WAV (MP3 / Opus answers are refused with a reason),
+    voices per language, optional speakers per voice. A streamed reply is spoken sentence by sentence, counts as one
+    request toward quotas, is logged as one row with its sentences, keeps the server that spoke its first sentence and
+    converts a fallback's audio to the reply's format.
+- The request log shows which emulation a request came through (*via Ollama* / *via Wyoming*), filters by source and
+  lists the sentences of a streamed speech reply. `GET /api/admin/logs` returns `source` and `detail` and takes
+  `source=ollama|wyoming|v1`.
+- Prometheus: `rmt_emulation_listener_up`, `rmt_emulation_connections_active`, `rmt_emulation_rejected_total`.
+- Database migration 0022 (new table `emulation_settings`; `request_logs.source` and `request_logs.detail`, empty for
+  every existing row), applied at startup like every migration.
+
 ## [1.3.0] - 2026-12-18
 
 ### Added

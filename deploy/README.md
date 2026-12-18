@@ -14,6 +14,7 @@ No `.env` file and no environment variables are required. The Compose file pulls
 |---|---|
 | `8443` | **Admin Web UI + management API** (HTTPS). Keep this one private. |
 | `8000` | **Dedicated inference API**: only `/v1/*`, `/api/<slug>/v1/*` and `/healthz`; everything else is `404`. Expose this one to your LAN / clients. |
+| `11434`, `10300` | **Emulated providers** (Ollama API, Wyoming speech): **off** until an admin turns them on in Settings → Emulate other providers; ports chosen there. See [Use RMT with Home Assistant](../docs/HOME_ASSISTANT.md). |
 
 Open `https://<host>:8443`: with an empty
 database RMT shows the **first-run setup wizard**, where you create the admin username and password in the
@@ -28,6 +29,11 @@ secret in `/data/.secret_key` (like the certificate's private key, readable by t
 The compose file uses `network_mode: host` so Layer-2 Wake-on-LAN magic packets reach your LAN. On Docker
 Desktop (macOS/Windows) comment that line out and use the `ports:` block instead; WoL then needs a webhook
 relay per backend.
+
+With host networking an emulation you turn on listens on the host at once (its allow-list or API key protects it);
+with the `ports:` block uncomment its line (`11434:11434`, `10300:10300`) first. Nothing is published, and the image
+`EXPOSE`s none of them, by default. Behind Docker's userland proxy or rootless Docker every client may appear as the
+bridge gateway, which an allow-list cannot tell apart: Settings shows the address it saw as *Last rejected*.
 
 ### Image tags, updates and building it yourself
 

@@ -225,6 +225,10 @@ print(reply.choices[0].message.content)
   its own fallback: a trigger's *Request types* follow the servers wired to it, its cards say what each *Handles*. The builder
   shows what every server can serve, explains every wire it does not make, has undo, and its live test speaks,
   transcribes, draws and classifies.
+- 🏠 **Speaks Ollama and Wyoming too.** RMT can answer as an Ollama server and as a Wyoming speech service on ports of
+  their own, so Home Assistant's Ollama integration and voice pipeline (and Ollama-only apps) get your rules, fallbacks,
+  Wake-on-LAN, access lists and quotas. Off until you turn it on, behind an allow-list or an API key
+  ([Home Assistant guide](docs/HOME_ASSISTANT.md)).
 - 📊 **Local hardware meters.** Live CPU and memory on the wall, plus `/metrics` and health probes for monitoring.
 - ☸️ **Docker & Kubernetes.** A zero-config Compose file and Kustomize bases for one replica or several.
 
@@ -329,7 +333,14 @@ data directory, `DATABASE_URL`, `REDIS_URL`, `RMT_SECRET_KEY`, admin bootstrap, 
 | `8443` (`PORT`) | Admin UI + management API, HTTPS | Web UI, `/api/*`, WebSockets, `/metrics`, `/api/docs`, and `/v1` only if you allow it in **Settings** |
 | `8000` (`API_PORT`) | Inference API, HTTP (HTTPS with `API_TLS_ENABLED=true`) | **only** `/v1/*`, `/api/<slug>/v1/*` and `/healthz`; everything else is `404` |
 
-With `TLS_ENABLED=false` the admin listener moves to `8080`. Set `API_PORT=0` to run a single listener.
+| `11434` | Ollama API emulation (off by default) | Ollama's REST API, opened only when you turn it on in **Settings → Emulate other providers** |
+| `10300` | Wyoming emulation (off by default) | a Wyoming speech to text + text to speech service, same |
+
+With `TLS_ENABLED=false` the admin listener moves to `8080`. Set `API_PORT=0` to run a single listener. The emulation
+ports are chosen in Settings and are never published by the Compose file (commented `ports:` lines); with
+`network_mode: host` an emulation you turn on is reachable at once, so its allow-list or API key is what protects it.
+Behind Docker's userland proxy or rootless Docker, every client can appear as the bridge gateway: see the
+[Home Assistant guide](docs/HOME_ASSISTANT.md#troubleshooting).
 
 ### 🎛️ Defaults worth knowing
 
@@ -340,10 +351,14 @@ With `TLS_ENABLED=false` the admin listener moves to `8080`. Set `API_PORT=0` to
 | Emulate requested model name in API responses | **ON** | Clients see the model name they asked for; `X-RMT-Upstream-Model` carries the real one. |
 | Log chat prompts & responses | **OFF** | Metadata only. |
 | Kiosk mode | **OFF** | `/kioskTopology` stays locked until an admin enables it and generates a passcode. |
+| Emulate other providers (Ollama API, Wyoming) | **OFF** | No extra port is opened. Turned on, each needs an allow-list or (Ollama) an API key; without a key, requests run as a user or key you choose. |
 
 ---
 
 ## 🧭 Guides
+
+- 🏠 [**Use RMT with Home Assistant**](docs/HOME_ASSISTANT.md): the Ollama integration (conversation agent, AI tasks)
+  and the Wyoming integration (speech to text, text to speech) pointed at RMT, step by step.
 
 <details>
 <summary>💤 <b>Wake-on-LAN setup</b></summary>
@@ -444,6 +459,7 @@ Details: [Architecture §4.5](docs/ARCHITECTURE.md#45-client-identity-and-x-forw
 | Document | What's inside |
 |---|---|
 | 🏗️ [**Architecture deep-dive**](docs/ARCHITECTURE.md) | The ASGI event loop and dual listeners, the FIFO gateway queue, the data layer and why SQLite means one replica, the offline security model, WebSocket topology updates and the kiosk auto-fit camera. |
+| 🏠 [**Home Assistant guide**](docs/HOME_ASSISTANT.md) | The Ollama and Wyoming emulations with Home Assistant: setup, what each setting does, troubleshooting. |
 | 🛠️ [**Development guide**](docs/DEVELOPMENT.md) | Local setup with uv and npm, running the backend and the Vite dev server, running the test suites, versioning, CI. |
 | 🚢 [**Deployment notes**](deploy/README.md) | Docker Compose, Kubernetes and the environment variable reference. |
 | 📝 [**Changelog**](CHANGELOG.md) | What changed in each release. |
