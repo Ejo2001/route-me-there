@@ -1204,6 +1204,10 @@ class RequestLogOut(BaseModel):
     client_ip: str | None = None
     endpoint: str
     streamed: bool
+    # The emulation the request came through ("ollama", "wyoming"); None = /v1 or the live test.
+    source: str | None = None
+    # A streamed-speech session's per-sentence calls (counts, timings, sizes, formats; never text); None otherwise.
+    detail: dict[str, Any] | None = None
     # Present only when chat logging was enabled at the time of the request.
     has_content: bool = False
     request_content: str | None = None

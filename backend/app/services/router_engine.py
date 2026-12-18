@@ -60,8 +60,8 @@ from app.services.health_worker import HealthWorker
 from app.services.media_transport import start_media_upstream
 from app.services.metrics import Metrics
 from app.services.multipart import UploadError
-from app.services.proxy_stream import SSE_DONE, UpstreamError, UpstreamStart, read_until, start_upstream
-from app.services.target_settings import FALLBACK_SLOT, PRIMARY_SLOT, member_slot, resolve as resolve_settings
+from app.services.proxy_stream import SSE_DONE, UpstreamError, UpstreamOverrides, UpstreamStart, read_until, start_upstream
+from app.services.target_settings import FALLBACK_SLOT, PRIMARY_SLOT, UNSUPPORTED_PARAMS, member_slot, resolve as resolve_settings
 from app.services.translators import delta_chars, estimate_prompt_tokens, estimate_tokens, extract_delta_text, extract_response_text, request_content_summary, stream_usage
 from app.services.wol_service import WolService
 
@@ -97,6 +97,28 @@ class RoutingError(Exception):
         return {"error": {"message": self.message, "type": self.error_type, "code": self.code, "param": None}}
 
 
+@dataclass(frozen=True)
+class Affinity:
+    """The rule target that served an earlier call of the same session (rule id, slot `primary` / `fallback` /
+    `b<backend id>`, server): tried first for the next call, so a reply keeps one voice. Auto-routed: no rule, no slot."""
+
+    route_id: int | None
+    slot: str | None
+    backend_id: int
+
+
+@dataclass
+class RequestSession:
+    """Several routed calls logged as one request (a streamed-speech session of the Wyoming emulation, which quotas
+    count once): each call's request log row is collected here instead of written, everything else about the call
+    (events, metrics, slots) stays as it is, and the session's owner writes one row with `RouterEngine.write_log`."""
+
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def add(self, row: dict[str, Any], affinity: str | None) -> None:
+        self.calls.append({**row, "affinity": affinity})
+
+
 @dataclass
 class ProxyRequest:
     endpoint: str  # an `endpoints.ENDPOINTS` name: chat | completions | embeddings | audio.speech | ...
@@ -118,6 +140,17 @@ class ProxyRequest:
     # False: never store this request's content, whatever "Log chat prompts & responses" says (the live test's
     # media and classification modes).
     store_content: bool = True
+    # The emulation the request came through ("ollama", "wyoming"): on its events and its log row. None = /v1.
+    source: str | None = None
+    # The client's own thinking choice (off / low / medium / high) where it is not a body field (Ollama's `think`):
+    # mapped per provider like a target's Advanced Settings thinking, which wins only in override mode.
+    thinking: str | None = None
+    # Body fields an emulation set that are left out for providers that reject them (`UNSUPPORTED_PARAMS`).
+    soft_params: frozenset[str] = frozenset()
+    # Try this target first (a streamed-speech session's later sentences); the normal order follows if it fails.
+    affinity: Affinity | None = None
+    # Log this call into a session instead of writing its own row.
+    session: RequestSession | None = None
 
     @property
     def tags(self) -> dict[str, Any]:
@@ -130,6 +163,7 @@ class ProxyRequest:
             "username": self.username,
             # Its own bucket: traffic without a key or an owner is never attributed to (or taken from) a named user.
             "anonymous": self.api_key_id is None and self.user_id is None,
+            **({"source": self.source} if self.source else {}),
         }
 
 
@@ -146,6 +180,10 @@ class RequestContext:
     errors: list[str] = field(default_factory=list)
     # Servers this request currently occupies (one entry per started upstream response), see BackendLoad.
     held: list[int] = field(default_factory=list)
+    # With `ProxyRequest.affinity`: "hit" when the preferred target answered, "miss" when another one did (or none).
+    affinity: str | None = None
+    # The preferred fallback was tried first and failed: `_fallback` does not ask it again.
+    fallback_tried: bool = False
 
     @property
     def routing_mode_label(self) -> str:
@@ -210,6 +248,8 @@ class RoutedResponse:
     upstream_model: str | None = None
     route_id: int | None = None
     target_slot: str | None = None
+    # With `ProxyRequest.affinity`: whether the preferred target answered ("hit") or another one ("miss").
+    affinity: str | None = None
 
 
 class RouterEngine:
@@ -355,9 +395,13 @@ class RouterEngine:
             raise
         return self._build_response(ctx, start)
 
-    async def list_public_models(self, allowed_backend_ids: set[int] | None = None) -> list[dict[str, Any]]:
+    async def list_public_models(self, allowed_backend_ids: set[int] | None = None, capabilities: set[str] | None = None) -> list[dict[str, Any]]:
         """Deduplicated union of every enabled server's discovered (and hand-listed) models plus the names of enabled
-        flow rules (the "*" catch-all rule is never listed). With `allowed_backend_ids`, only those servers contribute."""
+        flow rules (the "*" catch-all rule is never listed). With `allowed_backend_ids`, only those servers contribute.
+        With `capabilities` (the emulations), only names something serves one of them for, each entry carrying
+        `capabilities`: what of those its rule (for the request types the rule takes) or hosting servers serve."""
+        if capabilities is not None:
+            return await self._models_by_capability(allowed_backend_ids, capabilities)
         async with self._sessions() as session:
             route_rows = (
                 await session.execute(
@@ -385,6 +429,50 @@ class RouterEngine:
         return [
             {"id": name, "object": "model", "created": created_by_name[name], "owned_by": "rmt"}
             for name in sorted(created_by_name)
+        ]
+
+    async def _models_by_capability(self, allowed: set[int] | None, capabilities: set[str]) -> list[dict[str, Any]]:
+        async with self._sessions() as session:
+            rules = list(
+                (await session.execute(select(ModelRoute).where(ModelRoute.is_enabled.is_(True)).order_by(ModelRoute.id))).scalars().unique().all()
+            )
+            for rule in rules:
+                _ = rule.primary_backend, rule.fallback_backend, [t.backend for t in rule.race_targets]
+            stmt = select(BackendServer).where(BackendServer.is_enabled.is_(True)).order_by(BackendServer.id)
+            if allowed is not None:
+                stmt = stmt.where(BackendServer.id.in_(allowed or [-1]))
+            backends = list((await session.execute(stmt)).scalars().all())
+            session.expunge_all()
+        by_name: dict[str, list[ModelRoute]] = {}
+        for rule in rules:
+            by_name.setdefault(rule.public_model_name, []).append(rule)
+        served: dict[str, set[str]] = {}
+        created: dict[str, int] = {}
+        for name, named in by_name.items():
+            if name == CATCH_ALL:
+                continue
+            for capability in capabilities:
+                rule = pick_rule(named, capability)
+                if rule is None or not rule.applies_to_capability(capability):
+                    continue
+                targets = [b for b in _rule_targets(rule) if b.is_enabled and (allowed is None or b.id in allowed)]
+                if any(b.supports(capability) for b in targets):
+                    served.setdefault(name, set()).add(capability)
+                    created.setdefault(name, int(rule.created_at.timestamp()) if rule.created_at else int(time.time()))
+        if self._gateway.smart_auto_routing_enabled or CATCH_ALL in by_name:
+            for backend in backends:
+                stamp = int(backend.created_at.timestamp()) if backend.created_at else int(time.time())
+                for name in backend.model_names:
+                    for capability in capabilities:
+                        # a rule of the name taking this request type decides it, not the servers reporting the name
+                        if name in by_name and pick_rule(by_name[name], capability) is not None:
+                            continue
+                        if backend.supports(capability):
+                            served.setdefault(name, set()).add(capability)
+                            created.setdefault(name, stamp)
+        return [
+            {"id": name, "object": "model", "created": created[name], "owned_by": "rmt", "capabilities": sorted(served[name])}
+            for name in sorted(served)
         ]
 
     def rebind_sessions(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
@@ -460,10 +548,23 @@ class RouterEngine:
             upstream_model = ctx.model  # catch-all rules and "same as requested" steps pass the client's name through
         # Translated providers build their OpenAI payloads themselves: hand them the name the client should see.
         response_model = ctx.model if self._gateway.emulate_requested_model else upstream_model
+        provider = backend.provider_type.value
         tuned = (
-            resolve_settings(ctx.request.endpoint, ctx.request.payload, settings, backend.provider_type.value, self._box, multipart=ctx.request.upload is not None)
+            resolve_settings(
+                ctx.request.endpoint, ctx.request.payload, settings, provider, self._box, multipart=ctx.request.upload is not None,
+                client_thinking=ctx.request.thinking,
+            )
             if settings else None
         )
+        payload = tuned.payload if tuned else ctx.request.payload
+        overrides = tuned.overrides if tuned else None
+        if ctx.request.thinking is not None and ctx.request.endpoint == "chat" and (overrides is None or overrides.thinking is None):
+            # The client's own choice (an emulation's `think`), mapped per provider like a target's thinking setting.
+            overrides = UpstreamOverrides(thinking=ctx.request.thinking, extra_body=overrides.extra_body, headers=overrides.headers) if overrides else UpstreamOverrides(thinking=ctx.request.thinking)
+        drop = ctx.request.soft_params & UNSUPPORTED_PARAMS.get(provider, frozenset())
+        if drop:
+            payload = {k: v for k, v in payload.items() if k not in drop}
+        preferred = self._is_preferred(ctx, backend, slot)
         # Concurrency limit: with every slot of the server taken the request waits here, at the gateway, until one
         # frees. The server counts as loaded from then until the request ends (or this attempt is dropped).
         await self.load.acquire_slot(backend, on_queued=lambda position: self._queued_event(ctx, backend, upstream_model, position))
@@ -475,24 +576,39 @@ class RouterEngine:
                 self._event(
                     ctx, "ROUTE_DECISION", backend_id=backend.id, backend=backend.name, routing_mode=ctx.routing_label,
                     fallback_used=ctx.fallback_used, **_models(ctx.model, upstream_model), **(tuned.event_fields if tuned else {}),
+                    **({"affinity": True} if preferred else {}),
                 )
             )
             if uses_adapter(ctx.request.endpoint):
                 start = await start_media_upstream(
-                    self._http, self._box, backend, ctx.request.endpoint, tuned.payload if tuned else ctx.request.payload,
-                    ctx.request.upload, upstream_model, on_connect, tuned.overrides if tuned else None,
+                    self._http, self._box, backend, ctx.request.endpoint, payload, ctx.request.upload, upstream_model, on_connect, overrides,
                 )
             else:
                 start = await start_upstream(
-                    self._http, self._box, backend, ctx.request.endpoint, tuned.payload if tuned else ctx.request.payload,
-                    upstream_model, ctx.request.stream, response_model, on_connect, tuned.overrides if tuned else None,
+                    self._http, self._box, backend, ctx.request.endpoint, payload, upstream_model, ctx.request.stream, response_model,
+                    on_connect, overrides,
                 )
         except BaseException:
             self.load.release(backend.id)
             raise
         ctx.held.append(backend.id)
         start.target_slot = slot
+        if ctx.request.affinity is not None:
+            ctx.affinity = "hit" if preferred else "miss"
         return start
+
+    def _is_preferred(self, ctx: RequestContext, backend: BackendServer, slot: str | None) -> bool:
+        """This target is the one `ProxyRequest.affinity` asks for: same rule, same slot, same server."""
+        affinity = ctx.request.affinity
+        if affinity is None or affinity.backend_id != backend.id:
+            return False
+        route_id = ctx.route.id if ctx.route is not None else None
+        return affinity.route_id == route_id and affinity.slot == slot
+
+    def _prefers(self, ctx: RequestContext, slot: str) -> bool:
+        """`ProxyRequest.affinity` names this slot of the rule being followed."""
+        affinity = ctx.request.affinity
+        return affinity is not None and ctx.route is not None and affinity.route_id == ctx.route.id and affinity.slot == slot
 
     def _release_one(self, ctx: RequestContext, backend_id: int) -> None:
         """An attempt that was started but is not used (race loser, discarded answer) no longer loads its server."""
@@ -578,6 +694,8 @@ class RouterEngine:
         if fb is None:
             detail = "; ".join(ctx.errors) if ctx.errors else reason
             raise RoutingError(503, f"No backend available for '{ctx.model}': {detail}", "backend_unavailable")
+        if ctx.fallback_tried:  # asked first (affinity) and failed: not again
+            raise RoutingError(502, f"All backends failed for '{ctx.model}': {'; '.join(ctx.errors)}", "upstream_failed")
         await self._confirm_available(fb)
         if fb.status not in AVAILABLE and route.fallback_wake_if_sleeping and fb.wol_enabled:
             # Fallback step configured as "Wake via WoL & wait": wake the backup and hold the request for it.
@@ -627,10 +745,27 @@ class RouterEngine:
                 return await self._fallback(ctx, "no primary server assigned")
             raise self._fail(ctx, "no primary server assigned")
 
+        fb = route.fallback_backend
+        if self._prefers(ctx, FALLBACK_SLOT) and fb is not None and await self._confirm_available(fb):
+            # An earlier call of this session was answered by the fallback: ask it first, then go on as usual.
+            ctx.fallback_used = True
+            ctx.routing_label = "fallback"
+            try:
+                return await self._attempt(ctx, fb, _upstream_name(ctx.model, route.fallback_upstream_model), settings=route.fallback_params, slot=FALLBACK_SLOT)
+            except UpstreamError as exc:
+                ctx.errors.append(str(exc))
+                if not exc.retriable and exc.status_code != 404:
+                    raise RoutingError(exc.status_code, str(exc), "upstream_error", "invalid_request_error")
+                ctx.fallback_tried = True
+                ctx.fallback_used = False
+                ctx.routing_label = "primary"
+
         # Health first: a stale "offline" is re-probed so an online primary is never skipped for the fallback.
         if await self._confirm_available(primary):
-            fb = route.fallback_backend
-            if self.load.is_busy(primary) and fb is not None and not self.load.is_busy(fb) and await self._confirm_available(fb):
+            if (
+                self.load.is_busy(primary) and fb is not None and not ctx.fallback_tried and not self._prefers(ctx, PRIMARY_SLOT)
+                and not self.load.is_busy(fb) and await self._confirm_available(fb)
+            ):
                 # Online but saturated: the optional fallback answers instead of the request queuing on the primary.
                 await self._busy_event(ctx, primary, fb)
                 return await self._fallback(ctx, "primary busy")
@@ -697,6 +832,10 @@ class RouterEngine:
         # Free servers first (fastest first); busy ones (at their concurrency limit) only when every free one failed.
         available = [b for b in candidates if b.status in AVAILABLE]
         online = sorted(available, key=lambda b: (self.load.is_busy(b), *latency_sort_key(b)))
+        affinity = ctx.request.affinity
+        if affinity is not None and affinity.route_id is None:
+            # An earlier call of this session went to this server: ask it first.
+            online.sort(key=lambda b: b.id != affinity.backend_id)
         sleeping = [b for b in candidates if b.status not in AVAILABLE and b.wol_enabled]
         sleeping.sort(key=lambda b: (0 if b.status == BackendStatus.WAKING else 1, latency_sort_key(b)))
         for backend in candidates:
@@ -768,6 +907,9 @@ class RouterEngine:
                 if await self._confirm_available(target.backend):
                     break
         ordered = self._group_order(ctx, [t for t in members if t.backend.status in AVAILABLE])
+        if ctx.request.affinity is not None:
+            # An earlier call of this session went to this member: ask it first, the ranking follows.
+            ordered.sort(key=lambda t: not self._is_preferred(ctx, t.backend, member_slot(t.backend.id)))
         ctx.routing_label = "balancer" if balancer else "group"
         ctx.race_candidates = len(ordered)
         if ordered:
@@ -1074,6 +1216,8 @@ class RouterEngine:
         return RoutedResponse(
             status_code=start.status_code, headers=headers, media_type=upstream.get("content-type") or "application/octet-stream",
             body_iter=TrackedBody(self._media_stream(ctx, start), abandoned),
+            backend_id=start.backend.id, upstream_model=start.upstream_model, target_slot=start.target_slot,
+            route_id=ctx.route.id if ctx.route is not None and start.target_slot else None, affinity=ctx.affinity,
         )
 
     async def _media_stream(self, ctx: RequestContext, start: UpstreamStart) -> AsyncIterator[bytes]:
@@ -1246,38 +1390,37 @@ class RouterEngine:
             self._metrics.tokens_processed_total.labels(model=ctx.metric_model, backend=backend_name, direction="prompt").inc(prompt_tokens)
         if completion_tokens:
             self._metrics.tokens_processed_total.labels(model=ctx.metric_model, backend=backend_name, direction="completion").inc(completion_tokens)
-        try:
-            async with self._sessions() as session:
-                session.add(
-                    RequestLog(
-                        public_model_name=ctx.model,
-                        upstream_model=start.upstream_model if start else None,
-                        routing_mode=ctx.routing_label,
-                        routed_backend_id=backend.id if backend else None,
-                        routed_backend_name=backend.name if backend else None,
-                        fallback_used=ctx.fallback_used,
-                        race_candidates_count=ctx.race_candidates,
-                        wol_triggered=ctx.wol_triggered,
-                        status_code=status_code,
-                        ttft_ms=ttft_ms,
-                        total_duration_ms=duration * 1000.0,
-                        prompt_tokens=prompt_tokens,
-                        completion_tokens=completion_tokens,
-                        total_tokens=total_tokens,
-                        tokens_estimated=estimated,
-                        api_key_id=ctx.request.api_key_id,
-                        user_id=ctx.request.user_id,
-                        request_id=ctx.request.request_id or None,
-                        client_ip=ctx.request.client_ip,
-                        endpoint=ctx.request.endpoint,
-                        streamed=ctx.request.stream,
-                        request_content=request_content,
-                        response_content=response_content,
-                    )
-                )
-                await session.commit()
-        except Exception as exc:  # pragma: no cover - logging must never break responses
-            log.warning("failed to persist request log: %s", exc)
+        row = {
+            "public_model_name": ctx.model,
+            "upstream_model": start.upstream_model if start else None,
+            "routing_mode": ctx.routing_label,
+            "routed_backend_id": backend.id if backend else None,
+            "routed_backend_name": backend.name if backend else None,
+            "fallback_used": ctx.fallback_used,
+            "race_candidates_count": ctx.race_candidates,
+            "wol_triggered": ctx.wol_triggered,
+            "status_code": status_code,
+            "ttft_ms": ttft_ms,
+            "total_duration_ms": duration * 1000.0,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "tokens_estimated": estimated,
+            "api_key_id": ctx.request.api_key_id,
+            "user_id": ctx.request.user_id,
+            "request_id": ctx.request.request_id or None,
+            "client_ip": ctx.request.client_ip,
+            "endpoint": ctx.request.endpoint,
+            "streamed": ctx.request.stream,
+            "request_content": request_content,
+            "response_content": response_content,
+        }
+        if ctx.request.source:
+            row["source"] = ctx.request.source
+        if ctx.request.session is not None:
+            ctx.request.session.add(row, ctx.affinity)  # its owner writes one row for the whole session
+        else:
+            await self.write_log(row)
         await self._publish(
             self._event(
                 ctx,
@@ -1296,6 +1439,16 @@ class RouterEngine:
                 streamed=ctx.request.stream,
             )
         )
+
+    async def write_log(self, row: dict[str, Any]) -> None:
+        """Store one request log row (the `RequestLog` columns by name). Never raises: logging must not break a
+        response."""
+        try:
+            async with self._sessions() as session:
+                session.add(RequestLog(**row))
+                await session.commit()
+        except Exception as exc:  # pragma: no cover - logging must never break responses
+            log.warning("failed to persist request log: %s", exc)
 
 
 def _models(requested: str, upstream: str | None) -> dict[str, Any]:

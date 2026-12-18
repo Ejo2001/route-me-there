@@ -230,6 +230,7 @@ async def list_logs(
     status_code: int | None = Query(default=None),
     fallback_used: bool | None = Query(default=None),
     has_content: bool | None = Query(default=None),
+    source: str | None = Query(default=None, max_length=32, description="An emulation (ollama, wyoming), or v1 for /v1 and the live test"),
     since: datetime | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -254,6 +255,8 @@ async def list_logs(
     if has_content is not None:
         cond = RequestLog.request_content.isnot(None)
         stmt = stmt.where(cond if has_content else ~cond)
+    if source:
+        stmt = stmt.where(RequestLog.source.is_(None) if source == "v1" else RequestLog.source == source)
     if since is not None:
         stmt = stmt.where(RequestLog.timestamp >= since)
     total = (await session.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
