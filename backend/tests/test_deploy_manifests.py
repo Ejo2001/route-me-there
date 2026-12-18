@@ -114,6 +114,31 @@ def test_docker_compose_is_zero_config():
     assert (DEPLOY / ".env.example").read_text().startswith("#")
 
 
+EMULATION_PORTS = ("11434", "10300")
+
+
+def test_emulation_ports_are_documented_but_never_published():
+    """An emulated provider is off until an admin turns it on, and its port is never published by default: in the
+    compose file only as a commented line, never EXPOSEd by the image (`docker run -P` would publish it), only as
+    comments in the k8s Service and Deployments."""
+    text = (DEPLOY / "docker-compose.yml").read_text()
+    svc = yaml.safe_load(text)["services"]["rmt"]
+    published = " ".join(svc.get("ports", []) or [])
+    for port in EMULATION_PORTS:
+        assert port not in published
+        assert f'#   - "{port}:{port}"' in text
+    assert "bridge gateway" in text and "Last rejected" in text
+    expose = next(line for line in (DEPLOY / "Dockerfile").read_text().splitlines() if line.startswith("EXPOSE"))
+    assert not any(port in expose for port in EMULATION_PORTS)
+    service = yaml.safe_load((DEPLOY / "k8s" / "base" / "service.yaml").read_text())
+    assert not any(str(p["port"]) in EMULATION_PORTS for p in service["spec"]["ports"])
+    assert "# - name: ollama" in (DEPLOY / "k8s" / "base" / "service.yaml").read_text()
+    for flavour in ("standard", "ha"):
+        deployment = yaml.safe_load((DEPLOY / "k8s" / flavour / "deployment.yaml").read_text())
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        assert not any(str(p["containerPort"]) in EMULATION_PORTS for p in container["ports"]), flavour
+
+
 def test_empty_admin_env_does_not_bootstrap_user(tmp_path, monkeypatch):
     """Compose passes empty strings; Settings must treat them as unset so the setup wizard is used."""
     from app.core.config import Settings

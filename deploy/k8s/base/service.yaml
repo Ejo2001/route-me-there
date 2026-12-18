@@ -21,3 +21,14 @@ spec:
       port: 8000
       targetPort: inference
       protocol: TCP
+    # Emulated providers (Settings → Emulate other providers, off by default): uncomment a port (and add the matching
+    # containerPort to the Deployment) only for an emulation you turned on, and expose it to the clients' network
+    # only. Every replica opens the port itself; Settings shows each replica's state.
+    # - name: ollama
+    #   port: 11434
+    #   targetPort: 11434
+    #   protocol: TCP
+    # - name: wyoming
+    #   port: 10300
+    #   targetPort: 10300
+    #   protocol: TCP
