@@ -90,3 +90,36 @@ def test_the_1_2_0_table_is_what_1_2_0_accepted():
         "anthropic": ("chat", "completions", "embeddings"), "gemini": ("chat", "completions", "embeddings"),
         "piper": ("tts",), "voicebox": ("stt", "tts"), "whispercpp": ("stt",),
     }
+
+
+# What the backend form sends on "Save changes" (BackendModal.submit), pinned by frontend/src/test/media.test.tsx
+# ("opens a server whose capability the matrix no longer offers, warns, and saves it back unchanged").
+FORM_FIELDS = (
+    "name", "provider_type", "base_url", "health_check_path", "wol_enabled", "mac_address", "broadcast_ip", "wol_port",
+    "wol_webhook_url", "wol_timeout_seconds", "wol_check_interval_seconds", "max_concurrent_requests", "capabilities", "manual_models",
+)
+
+
+@pytest.mark.parametrize("origin", ["created through the 1.x API", "stored by RMT 1.2.0"])
+async def test_a_server_with_a_capability_the_matrix_no_longer_offers_is_saved_back_unchanged_from_the_form(app, admin_client, origin, caplog):
+    """Images on a llama.cpp server: 1.2.0 accepted it, the matrix does not offer it. Opened in the backend form and
+    saved without a change, the server keeps it: no refusal, and no warning either (it is what the server is already
+    sent; the form shows its own "Kept from an earlier setup" note)."""
+    if origin == "created through the 1.x API":
+        created = await admin_client.post(URL, json={**BASE, "name": "old-llama", "provider_type": "llamacpp", "health_check_path": "/health", "capabilities": ["chat", "image"]})
+        assert created.status_code == 201 and "llamacpp servers do not serve image" in created.json()["capability_warnings"][0]
+        backend_id = created.json()["id"]
+    else:
+        from tests.test_provider_matrix import _legacy
+
+        backend_id = await _legacy(app, "old-llama", "llamacpp", ["chat", "image"], [])
+    listed = (await admin_client.get(f"{URL}/{backend_id}")).json()
+    assert listed["capabilities"] == ["chat", "image"]
+    form = {**{field: listed[field] for field in FORM_FIELDS}, "health_check_path_custom": False}
+    caplog.clear()
+    caplog.set_level(logging.WARNING, logger="rmt.backends")
+    saved = await admin_client.put(f"{URL}/{backend_id}", json=form)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["capabilities"] == ["chat", "image"]
+    assert "capability_warnings" not in saved.json() and not caplog.records
+    assert (await admin_client.get(f"{URL}/{backend_id}")).json()["capabilities"] == ["chat", "image"]

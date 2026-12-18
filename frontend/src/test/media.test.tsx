@@ -186,6 +186,29 @@ describe("the backend modal", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ capabilities: ["chat", "image"] });
   });
 
+  it("opens a server whose capability the matrix no longer offers, warns, and saves it back unchanged", async () => {
+    // Images on llama.cpp: accepted by 1.2.0 (and by the 1.x API, with a warning), not offered by the matrix. The body
+    // below is what backend/tests/test_capability_compat.py replays against the real API (FORM_FIELDS).
+    const old: Backend = { ...llm, name: "old-llama", provider_type: "llamacpp", base_url: "http://10.0.0.5:8080", health_check_path: "/health", capabilities: ["chat", "image"], manual_models: null };
+    const fetchMock = saving();
+    const onSaved = vi.fn();
+    render(<BackendModal open onOpenChange={() => {}} backend={old} onSaved={onSaved} />);
+    showCapabilities();
+    expect(screen.getByLabelText("Images")).toBeChecked();
+    expect(screen.getByTestId("capability-outdated-image")).toHaveTextContent("Kept from an earlier setup: llama.cpp's server has no image endpoint");
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(screen.queryByRole("alert")).toBeNull(); // nothing refused
+    const [url, init] = fetchMock.mock.calls[0];
+    expect([String(url), init?.method]).toEqual(["/api/admin/backends/7", "PUT"]);
+    expect(JSON.parse(String(init?.body))).toEqual({
+      name: "old-llama", provider_type: "llamacpp", base_url: "http://10.0.0.5:8080", health_check_path: "/health", health_check_path_custom: false,
+      wol_enabled: false, mac_address: null, broadcast_ip: "255.255.255.255", wol_port: 9, wol_webhook_url: null, wol_timeout_seconds: 60,
+      wol_check_interval_seconds: 60, max_concurrent_requests: null, capabilities: ["chat", "image"], manual_models: null,
+    });
+    expect(onSaved.mock.calls[0][0].capabilities).toEqual(["chat", "image"]);
+  });
+
   it("starts a new server with what its provider serves once the matrix arrives", () => {
     primeProviderMatrix(null);
     const { rerender } = render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
