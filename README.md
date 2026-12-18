@@ -164,9 +164,9 @@ RMT never checks for updates on its own. To hear about new versions, watch the
 
 1. **Run the setup wizard.** On the first visit, enter the **setup code** RMT prints in its log while no admin account
    exists (`docker logs rmt`, `kubectl logs deploy/rmt -n rmt`), pick a database (SQLite is the default and needs
-   nothing; PostgreSQL and MySQL / MariaDB are tested before you continue), create your admin account, and name your
+   nothing; PostgreSQL, MySQL 8.0.13+ and MariaDB are tested before you continue), create your admin account, and name your
    gateway. The code proves you run the server; still, finish this step before the admin port is reachable by others.
-2. **Add a server.** Go to **Backends → Add backend**, choose a preset (Ollama, llama.cpp, vLLM, OpenAI-compatible,
+2. **Add a server.** Go to **Backends → Add backend**, choose its provider (Ollama, llama.cpp, vLLM, OpenAI-compatible,
    Anthropic, Gemini …), enter its URL and click **Test Connection**. Its models appear automatically.
 
    <details>
@@ -218,7 +218,13 @@ print(reply.choices[0].message.content)
 - 👥 **Multi-user RBAC & quotas.** Per-user and per-key model access, plus request and token limits.
 - 🔁 **Anthropic & Gemini without SDKs.** Small, auditable translators instead of vendor libraries.
 - 🎤 **Speech, images and video too.** Transcription, text to speech and image generation on the same rules, plus
-  native support for Piper, Voicebox and whisper.cpp.
+  native support for Piper, Voicebox, whisper.cpp and Gemini's speech and image models.
+- 🏷️ **Classifiers.** `POST /v1/classify` routes sequence classifiers (yes / no, safe / unsafe, sentiment) on vLLM,
+  Text Embeddings Inference and Infinity, with vLLM's request and answer shape.
+- 🧭 **One name, a rule per request type.** "assistant" can send chat to Ollama and text to speech to Piper, each with
+  its own fallback: a trigger's *Request types* follow the servers wired to it, its cards say what each *Handles*. The builder
+  shows what every server can serve, explains every wire it does not make, has undo, and its live test speaks,
+  transcribes, draws and classifies.
 - 📊 **Local hardware meters.** Live CPU and memory on the wall, plus `/metrics` and health probes for monitoring.
 - ☸️ **Docker & Kubernetes.** A zero-config Compose file and Kustomize bases for one replica or several.
 
@@ -296,7 +302,7 @@ print(reply.choices[0].message.content)
 |---|---|
 | 🧭 **Smart Auto-Routing** | Every model a server reports on `/v1/models` (or Ollama's `/api/tags`) is reachable by name with zero configuration. Several servers with the same model form a pool: free servers first, then the lowest latency, with automatic failover. |
 | 🧩 **Visual routing builder** | Drag-and-drop canvas: *Incoming Model Request ➔ Route to Server ➔ If Offline / Fails ➔ another server*, plus Race, Timeout Switch, Group and Load Balancer blocks, workspaces, and a Test Request block that sends a real request through your unsaved draft. |
-| 🎛️ **Advanced Settings per target** | A gear on every server in a rule (primary, fallback, race, group and load-balancer members) sets generation parameters (temperature, top P / K, min P, max tokens, penalties, seed, stop) that override the client's or only fill in what it left out, a thinking level sent the way each server understands it (vLLM, llama.cpp, Ollama, OpenAI, Claude, Gemini; nothing is added to your messages), custom headers stored encrypted and never shown again, and a raw extra body. They apply to that server's requests only: a fallback or another race member never inherits them. |
+| 🎛️ **Advanced Settings per target** | An *Advanced settings* button on every server in a rule (primary, fallback, race, group and load-balancer members; a summary of what is set shows on the block) sets generation parameters (temperature, top P / K, min P, max tokens, penalties, seed, stop) that override the client's or only fill in what it left out, a thinking level sent the way each server understands it (vLLM, llama.cpp, Ollama, OpenAI, Claude, Gemini; nothing is added to your messages), custom headers stored encrypted and never shown again, and a raw extra body. They apply to that server's requests only: a fallback or another race member never inherits them. A server sent speech, images, video or classification is shown only what those requests get: custom headers and the extra body. |
 | 🏁 **Multi-server race** | Send one request to several servers; the first to finish (or to answer, or to produce a token) wins, the rest are cancelled. |
 | 💤 **Energy-saving Wake-on-LAN** | Sleeping servers are checked with a bare TCP connect (never an HTTP request that resets idle timers), woken with a magic packet or a webhook relay, and the request is held until they are up. |
 | 👥 **Multi-user RBAC & quotas** | Users with feature permissions, allowed servers and models, and request / token quotas per minute, hour, day, week and month. Users only see their own keys, logs and traffic. |
@@ -448,7 +454,7 @@ Details: [Architecture §4.5](docs/ARCHITECTURE.md#45-client-identity-and-x-forw
 ### 🗺️ Endpoints and scope
 
 RMT routes the **text** endpoints (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`) and,
-on the same rules, keys, quotas, queue and topology, the **media** endpoints:
+on the same rules, keys, quotas, queue and topology, the **media** and **classification** endpoints:
 
 | Endpoint | What it does | Server capability |
 |---|---|---|
@@ -456,6 +462,30 @@ on the same rules, keys, quotas, queue and topology, the **media** endpoints:
 | `POST /v1/audio/speech` | text to speech, audio streamed back | 🔊 `tts` |
 | `POST /v1/images/generations`, `/v1/images/edits` | image generation and editing | 🖼️ `image` |
 | `POST /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content` | video jobs (**experimental**) | 🎬 `video` |
+| `POST /v1/classify` | sequence classification (vLLM's shape, below) | 🏷️ `classify` |
+
+- **What each provider can serve.** RMT keeps one capability matrix, checked against each provider's current
+  documentation (the backend form reads it from `GET /api/admin/backends/providers`): ✅ ticked for a new server,
+  ➕ can be ticked, — not offered (the server does not serve it, or RMT cannot talk to it yet). A server added before
+  keeps what it had.
+
+<!-- capability-matrix:start -->
+| Provider | Chat | Completions | Embeddings | Classify | STT | TTS | Image | Video |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| llama.cpp | ✅ | ✅ | ✅ | — | ➕ | ➕ | — | — |
+| vLLM | ✅ | ✅ | ✅ | ➕ | ➕ | — | — | — |
+| Ollama | ✅ | ✅ | ✅ | — | ➕ | ➕ | — | — |
+| Strata | ✅ | — | — | — | — | — | ➕ | — |
+| OpenAI | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — |
+| Anthropic Claude | ✅ | ✅ | — | — | — | — | — | — |
+| Google Gemini | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | — |
+| Piper | — | — | — | — | — | ✅ | — | — |
+| whisper.cpp | — | — | — | — | ✅ | — | — | — |
+| Voicebox | — | — | — | — | ✅ | ✅ | — | — |
+| Text Embeddings Inference | — | — | ✅ | ✅ | — | — | — | — |
+| Infinity | — | — | ✅ | ✅ | — | — | — | — |
+| Custom (OpenAI-compatible) | ✅ | ✅ | ✅ | ➕ | ➕ | ➕ | ➕ | ➕ |
+<!-- capability-matrix:end -->
 
 - **Servers only get what they serve.** Each server has *capabilities* (Backends → Edit). Existing servers keep chat,
   completions and embeddings, so an upgrade changes nothing: no media request ever reaches them. A rule whose servers
@@ -463,9 +493,22 @@ on the same rules, keys, quotas, queue and topology, the **media** endpoints:
   Smart Auto-Routing.
 - **Media servers.** Anything OpenAI-compatible works as *Custom (OpenAI-compatible)* or *OpenAI*: Speaches,
   faster-whisper-server, openedai-speech, Kokoro-FastAPI, LocalAI, OpenAI itself. **Piper** (piper1-gpl HTTP server),
-  **Voicebox** and the **whisper.cpp** server have provider types of their own. *Add backend server* has presets for
-  all of them. A Piper voice is a model: the requested model (or the rule) picks the voice, and a request's `voice`
-  is ignored. For servers without a model list (whisper.cpp) you name the models or voices by hand.
+  **Voicebox** and the **whisper.cpp** server have provider types of their own: picking one fills in its health path,
+  shows its usual address and ticks what it serves. A Piper voice is a model: the requested model (or the rule) picks the voice, and a request's `voice`
+  is ignored. The backend dialog's *Capabilities & models* tab lists the models the server reports (before you save it); for servers
+  without a model list (whisper.cpp) add the names under *Custom models*.
+- **One name, a rule per request type.** In the visual builder, wire an Incoming Model Request into a second block and
+  it becomes a second *card* of that name: e.g. "assistant" → Ollama handles chat, → Piper handles text to speech,
+  each with its own fallback. The trigger's *Request types* chips show only what its wired servers can serve, all on
+  at first; switch a type off and requests of that type for the name go on to the `*` rule or Smart Auto-Routing. A
+  type two cards can serve goes to the more specialised server (Piper for text to speech), and those cards' *Handles*
+  chips move it between them; a request goes to the card (rule) that handles its type. The wires and the readout say
+  what goes down each card ("Text to speech for en_US-lessac → piper"), and the model suggestions follow the types.
+  Over the API these are separate rules of one `public_model_name` with non-overlapping `applies_to`
+  (`PUT /api/admin/routes/group` saves them together); the trigger's types are not stored, they follow from those
+  rules and their servers.
+- **Health check path.** Locked to the provider's own check; unlock it to probe a path of your own (for every
+  provider, Ollama and Gemini too), *Reset to provider default* to go back.
 - **Routing.** Primary / fallback, groups and load balancers work as for chat. A race rule *balances* media requests
   (one upload, one rendering) instead of racing them. The timeout switch measures time to the first byte. Wake-on-LAN
   and the gateway queue apply unchanged.
@@ -479,6 +522,13 @@ on the same rules, keys, quotas, queue and topology, the **media** endpoints:
 - **Per-server settings.** Custom headers apply to media requests, and the extra body to JSON ones. Tip: an extra body
   of `{"response_format": "b64_json"}` on an image server returns images inline, so clients never get URLs pointing
   at your internal network. Parameters and thinking stay chat-only.
+- **Classification.** `POST /v1/classify` takes `{"model": ..., "input": "a text" or ["text", ...]}` and answers
+  vLLM's shape: `data[]` with each input's `index`, `label`, `probs` (in the model's class order) and `num_classes`,
+  plus `usage` when the server reports it. vLLM (`/classify`), Hugging Face **Text Embeddings Inference** (`/predict`,
+  mapped to that shape, with the class names in `labels`), **Infinity** and custom OpenAI-compatible servers can be
+  given the 🏷️ `classify` capability; no existing server ever gets it unasked. A race rule balances classification
+  like media. Tokens count from the server's usage (or the input); the input and the labels are stored only while
+  *Log chat prompts & responses* is on.
 - **Video is experimental.** OpenAI shut its own Videos API down in September 2026. RMT follows that job shape without
   assuming a standard: it hands out its own job ids, always polls the server that started a job, and only the key
   that started it (or an admin) can read it. Without *Require API keys*, an anonymous job is guarded by its id alone,

@@ -1,7 +1,7 @@
 import { render } from "@testing-library/react";
 import { type Node, type Rect } from "@xyflow/react";
 import { describe, expect, it } from "vitest";
-import { armExtents, BACKEND_CARD_WIDTH, balanceLayout, COL, DRAG_PIN_DISTANCE, frameBounds, GATEWAY_CARD_WIDTH, GATEWAY_SHIFT_STEP, HOP_STRETCH_PER_LANE, isRealDrag, isValidRect, layoutFrame, MAX_HOP_STRETCH, mergeTopologyNodes, TopologyGraph, USER_CARD_WIDTH, type ArmSpan, type BalanceFrame, type HopLoad, type TopologyGraphProps } from "@/components/TopologyGraph";
+import { anonymousCardHeight, armExtents, BACKEND_CARD_WIDTH, balanceLayout, COL, DRAG_PIN_DISTANCE, frameBounds, GATEWAY_CARD_WIDTH, GATEWAY_SHIFT_STEP, HOP_STRETCH_PER_LANE, INGRESS_CARD_HEIGHT, isRealDrag, isValidRect, layoutFrame, MAX_HOP_STRETCH, mergeTopologyNodes, TopologyGraph, USER_CARD_WIDTH, type ArmSpan, type BalanceFrame, type HopLoad, type TopologyGraphProps } from "@/components/TopologyGraph";
 import { armLiftFor, type BackendLive, type InFlightStream } from "@/lib/events";
 
 const server = (id: number): BackendLive => ({ id, name: `S${id}`, provider_type: "ollama" as const, status: "ONLINE", latency_ms: 1, wol_enabled: false, mac_address: null });
@@ -152,7 +152,7 @@ describe("TopologyGraph rebalances its nodes while arms scale", () => {
 describe("kiosk framing", () => {
   // the laid-out card sizes (ingress, anonymous, gateway, backend)
   const size: Record<string, { width: number; height: number }> = {
-    ingress: { width: 400, height: 300 }, anonymous: { width: 400, height: 130 }, gateway: { width: 450, height: 470 },
+    ingress: { width: 400, height: INGRESS_CARD_HEIGHT }, anonymous: { width: 400, height: anonymousCardHeight(false) }, gateway: { width: 450, height: 470 },
     "backend-1": { width: 500, height: 520 }, "backend-2": { width: 500, height: 520 }, "backend-3": { width: 500, height: 520 },
   };
   const contains = (outer: Rect, inner: Rect) => {

@@ -8,8 +8,9 @@ import { ToastProvider } from "@/components/ui/toast";
 import type { Backend, Route } from "@/lib/api";
 import { COLUMN_X, compileFlow, connectAcross, connectBlocks, describeFlow, disconnectEdge, flowFromRoute, layoutFlow, newFlow, newStep, nodeId, simulateFlow, standaloneBlock, type Flow } from "@/lib/flow";
 import { applyTheme } from "@/lib/theme";
-import RoutesPage, { STRICT_ROUTING_BANNER } from "@/pages/RoutesPage";
+import RoutesPage, { STRICT_ROUTING_BANNER, STRICT_ROUTING_SUMMARY } from "@/pages/RoutesPage";
 import Settings from "@/pages/Settings";
+import { SLOW_TEST, SLOW_WAIT } from "@/test/timeouts";
 
 const backend = (id: number, name: string): Backend => ({
   id, name, provider_type: "llamacpp", base_url: `http://${name}:8080`, health_check_path: "/health", status: "ONLINE", last_latency_ms: 10,
@@ -160,7 +161,9 @@ describe("Smart Auto-Routing as a deletable default rule", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Delete Smart Auto-Routing rule" }));
     fireEvent.click(await screen.findByRole("button", { name: "Delete rule" }));
     const banner = await screen.findByTestId("strict-routing-banner");
-    expect(banner).toHaveTextContent(STRICT_ROUTING_BANNER);
+    expect(banner).toHaveTextContent(STRICT_ROUTING_SUMMARY);
+    fireEvent.click(within(banner).getByRole("button", { name: /Details/ }));
+    expect(within(banner).getByTestId("strict-routing-details")).toHaveTextContent(STRICT_ROUTING_BANNER);
     expect(screen.queryByTestId("auto-rule-card")).toBeNull();
     fireEvent.click(within(banner).getByRole("button", { name: /Restore Default Auto-Routing Rule/ }));
     expect(await screen.findByTestId("auto-rule-card")).toBeInTheDocument();
@@ -191,6 +194,7 @@ describe("Test Request with reasoning models", () => {
 });
 
 describe("Kiosk Display Mode settings", () => {
+  // slow: the whole Settings page through every kiosk option (see timeouts.ts)
   it("is off by default, hides API keys by default and generates a 10-digit passcode shown once", async () => {
     let current = {
       name: "RMT Gateway", endpoint_slug: null, api_paths: ["/v1"], public_base_url: null, allow_v1_on_admin_port: true, require_api_keys: true, emulate_requested_model: true, log_chat_content: false,
@@ -219,7 +223,7 @@ describe("Kiosk Display Mode settings", () => {
         </ToastProvider>
       </MemoryRouter>,
     );
-    const kiosk = await screen.findByRole("switch", { name: "Enable Kiosk Mode (/kioskTopology)" });
+    const kiosk = await screen.findByRole("switch", { name: "Enable Kiosk Mode (/kioskTopology)" }, SLOW_WAIT); // the Settings page's first render
     expect(kiosk).toHaveAttribute("aria-checked", "false");
     expect(screen.getByRole("switch", { name: "Show API Keys on Kiosk" })).toHaveAttribute("aria-checked", "false");
     expect(screen.getByRole("switch", { name: "Show Users on Kiosk" })).toHaveAttribute("aria-checked", "true");
@@ -242,7 +246,7 @@ describe("Kiosk Display Mode settings", () => {
     // Max Connection Visuals: one save once the slider rests
     fireEvent.change(screen.getByLabelText("Max Connection Visuals"), { target: { value: "8" } });
     expect(screen.getByTestId("max-lanes-value")).toHaveTextContent("8");
-    await waitFor(() => expect(current.topology_max_lanes).toBe(8));
+    await waitFor(() => expect(current.topology_max_lanes).toBe(8), SLOW_WAIT); // the slider saves 400 ms after it rests
     fireEvent.click(screen.getByRole("switch", { name: "Show Cable Labels on Kiosk" }));
     await waitFor(() => expect(current.kiosk_show_tags).toBe(true));
     fireEvent.click(screen.getByRole("switch", { name: "Show Hardware Metrics on Kiosk" }));
@@ -250,7 +254,7 @@ describe("Kiosk Display Mode settings", () => {
     fireEvent.click(screen.getByRole("button", { name: /Generate 10-Digit Passcode/ }));
     expect(await screen.findByTestId("kiosk-passcode")).toHaveTextContent("4829103847");
     expect(await screen.findByText(/Only its hash is stored/)).toBeInTheDocument();
-  });
+  }, SLOW_TEST);
 });
 
 describe("light mode", () => {

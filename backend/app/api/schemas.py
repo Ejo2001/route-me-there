@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from collections.abc import Iterable
 from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, computed_field, field_validator, model_serializer, model_validator
 
 from app.db.models import CAPABILITIES, DEFAULT_WORKSPACE, BackendStatus, OfflinePolicy, ProviderType, RoutingMode, UserRole, provider_capabilities
+from app.db.provider_matrix import PROVIDER_MATRIX, accepted_capabilities
 from app.services import avatars, target_settings
 from app.services.target_settings import MASK
 
@@ -347,6 +349,8 @@ DEFAULT_HEALTH_PATHS: dict[ProviderType, str] = {
     ProviderType.PIPER: "/health",
     ProviderType.VOICEBOX: "/health",
     ProviderType.WHISPERCPP: "/health",
+    ProviderType.TEI: "/health",
+    ProviderType.INFINITY: "/health",
 }
 
 
@@ -368,14 +372,33 @@ def clean_capabilities(value: Any) -> list[str] | None:
     return [c for c in CAPABILITIES if c in set(value)]
 
 
-def capabilities_problem(provider: ProviderType, capabilities: list[str] | None) -> str | None:
-    """Why a `provider` server cannot be given `capabilities`, None when it can."""
+def capabilities_problem(provider: ProviderType, capabilities: list[str] | None, kept: Iterable[str] = ()) -> str | None:
+    """Why a `provider` server cannot be given `capabilities` (a 422), None when it can. Within 1.x only what neither
+    the capability matrix nor 1.2.0 accepted is refused (`accepted_capabilities`): anything else the matrix does not
+    offer is saved with a warning (`capability_warnings`). `kept` (what the server was already sent, for an update that
+    keeps its provider) always stays, so an existing server never stops working."""
     if capabilities is None:
         return None
-    unsupported = [c for c in capabilities if c not in provider_capabilities(provider)]
+    unsupported = [c for c in capabilities if c not in accepted_capabilities(provider.value) and c not in set(kept)]
     if unsupported:
-        return f"{provider.value} servers cannot serve {', '.join(unsupported)}"
+        support = PROVIDER_MATRIX[provider.value]
+        why = "; ".join(support.reason(c, provider.value) for c in unsupported)
+        return f"{provider.value} servers cannot serve {', '.join(unsupported)} ({why})"
     return None
+
+
+def capability_warnings(provider: ProviderType, capabilities: list[str] | None, kept: Iterable[str] = ()) -> list[str]:
+    """One message per capability a save gives a `provider` server that the capability matrix does not offer (accepted
+    because 1.2.0 accepted it; deprecated, refused in 2.0). What the server is already sent (`kept`) is not repeated."""
+    if capabilities is None:
+        return []
+    support = PROVIDER_MATRIX[provider.value]
+    return [
+        f"{provider.value} servers do not serve {c} per the capability matrix ({support.reason(c, provider.value)}); saved "
+        "because RMT 1.x accepts it, RMT 2.0 will refuse it"
+        for c in capabilities
+        if c not in provider_capabilities(provider) and c not in set(kept)
+    ]
 
 
 def clean_manual_models(value: Any) -> list[str] | None:
@@ -429,11 +452,19 @@ class BackendBase(BaseModel):
     capabilities: list[str] | None = None
     # Model / voice names for servers without a model list (whisper.cpp) or names the list misses.
     manual_models: list[str] | None = None
+    # True: `health_check_path` was set by hand and is probed for every provider (Ollama and Gemini too). Omitted, null
+    # or false: the provider's own health check, as before (stored as NULL).
+    health_check_path_custom: bool | None = None
 
     @field_validator("max_concurrent_requests")
     @classmethod
     def _unlimited(cls, value):
         return value or None
+
+    @field_validator("health_check_path_custom")
+    @classmethod
+    def _custom_path(cls, value):
+        return True if value else None
 
     @field_validator("capabilities", mode="before")
     @classmethod
@@ -506,6 +537,8 @@ class BackendUpdate(BaseModel):
     # Omitted -> keep; null -> the provider's default (capabilities) / none (manual_models).
     capabilities: list[str] | None = None
     manual_models: list[str] | None = None
+    # Omitted -> keep; true -> the health check path was set by hand; null / false -> the provider's own check.
+    health_check_path_custom: bool | None = None
     # Secrets: omitted -> keep; "" -> clear; value -> replace
     api_key: str | None = None
     wol_webhook_token: str | None = None
@@ -567,6 +600,11 @@ class BackendOut(BaseModel):
     # What the server is sent: its stored capabilities, or its provider's default when none are stored.
     capabilities: list[str] = Field(default_factory=list, validation_alias="effective_capabilities")
     manual_models: list[str] | None = None
+    # Only present (true) when the health check path was set by hand; left out otherwise, as before it existed.
+    health_check_path_custom: bool | None = None
+    # Only present on a create / update that gave the server capabilities the capability matrix does not offer for its
+    # provider (accepted within 1.x: `capability_warnings`); left out otherwise.
+    capability_warnings: list[str] | None = None
     has_api_key: bool = False
     has_webhook_token: bool = False
     created_at: datetime
@@ -577,6 +615,15 @@ class BackendOut(BaseModel):
     @property
     def avatar_url(self) -> str | None:
         return avatars.avatar_url(self.avatar_path)
+
+    @model_serializer(mode="wrap")
+    def _without_default_health_check(self, handler):
+        data = handler(self)
+        if isinstance(data, dict):
+            for optional in ("health_check_path_custom", "capability_warnings"):
+                if not data.get(optional):
+                    data.pop(optional, None)
+        return data
 
     @classmethod
     def from_model(cls, backend) -> "BackendOut":
@@ -601,6 +648,8 @@ class BackendTestConfig(BaseModel):
     provider: ProviderType = Field(validation_alias=AliasChoices("provider", "provider_type"))
     base_url: str = Field(min_length=1, max_length=1024)
     health_check_path: str | None = None
+    # The path was set by hand: probe it for every provider (as a saved server with health_check_path_custom).
+    health_check_path_custom: bool | None = None
     api_key: str | None = None
     # When editing an existing server with a stored key, leave api_key blank and pass its id to reuse the key.
     backend_id: int | None = None
@@ -622,6 +671,9 @@ class BackendTestConfigResult(BaseModel):
     latency_ms: float | None = None
     detail: str
     discovered_models: list[str] = Field(default_factory=list)
+    # The server answered its health check but listing its models failed (why); null when the list came back, or when
+    # the server was not reachable at all (`ok` is false then).
+    discovery_error: str | None = None
 
 
 class WakeResult(BaseModel):
@@ -792,6 +844,14 @@ class RaceTargetOut(RaceTargetIn):
         return _settings_out(value)
 
 
+APPLIES_TO_DOC = (
+    "The request types (capabilities) this rule handles, e.g. [\"tts\"]. Several rules may share a public_model_name, "
+    "one per request type: their applies_to must not overlap, and at most one of them may leave it out. Left out (null): "
+    "every request type no other rule of the name handles (a single rule: every request, as before). A request follows "
+    "the rule of its name that names its type, else the one without applies_to, else the \"*\" rule / Smart Auto-Routing."
+)
+
+
 class RouteBase(BaseModel):
     public_model_name: str = Field(min_length=1, max_length=255)
     routing_mode: RoutingMode = RoutingMode.PRIMARY_FALLBACK
@@ -815,6 +875,21 @@ class RouteBase(BaseModel):
     # clients never wipe them); null clears them.
     primary_params: TargetSettingsIn | None = None
     fallback_params: TargetSettingsIn | None = None
+    # "Handles": the capabilities (request types) this rule routes, e.g. ["tts"]. Several rules may share a name when
+    # these do not overlap; null = every request type no other rule of the name handles. Left out on an update: what is
+    # stored stays.
+    applies_to: list[str] | None = Field(default=None, description=APPLIES_TO_DOC)
+
+    @field_validator("applies_to", mode="before")
+    @classmethod
+    def _applies_to(cls, value):
+        if value is None:
+            return None
+        if value == []:
+            raise ValueError("applies_to needs at least one capability (or null for every endpoint)")
+        names = clean_capabilities(value)
+        # every capability ticked is the same as "every endpoint": stored as null, the way rules always were
+        return None if names is None or set(names) == set(CAPABILITIES) else names
 
     @field_validator("workspace", mode="before")
     @classmethod
@@ -898,6 +973,9 @@ class RouteOut(BaseModel):
     # Advanced Settings, header values masked (`ref` says where each is stored).
     primary_params: TargetSettingsOut | None = None
     fallback_params: TargetSettingsOut | None = None
+    # "Handles" (capabilities). Only present when the rule has one: a rule for every request type is returned exactly as
+    # before the field existed.
+    applies_to: list[str] | None = Field(default=None, description=APPLIES_TO_DOC)
     created_at: datetime
     updated_at: datetime
 
@@ -905,6 +983,13 @@ class RouteOut(BaseModel):
     @classmethod
     def _masked(cls, value):
         return _settings_out(value)
+
+    @model_serializer(mode="wrap")
+    def _without_unset_scope(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("applies_to") is None:
+            data.pop("applies_to", None)
+        return data
 
     @classmethod
     def from_model(cls, route) -> "RouteOut":
@@ -919,11 +1004,63 @@ class RouteOut(BaseModel):
         return out
 
 
+class RouteGroupRule(RouteBase):
+    """One rule (one card of the visual builder) of a group save: `id` of the rule it updates, none for a new rule."""
+
+    id: int | None = None
+
+
+class RouteGroupSave(BaseModel):
+    """Every rule of one model name, saved in one transaction (PUT /api/admin/routes/group): `rules` are created (no
+    id) or updated (id), `delete` are removed. The name's rules are checked as they end up (request types do not
+    overlap, at most one without applies_to) before anything is committed: all of it is saved, or nothing."""
+
+    public_model_name: str = Field(min_length=1, max_length=255)
+    rules: list[RouteGroupRule] = Field(default_factory=list, max_length=32)
+    delete: list[int] = Field(default_factory=list, max_length=64)
+
+    @field_validator("public_model_name")
+    @classmethod
+    def _strip(cls, value: str):
+        value = value.strip()
+        if not value:
+            raise ValueError("public_model_name is required")
+        return value
+
+    @model_validator(mode="after")
+    def _one_name(self):
+        if not self.rules and not self.delete:
+            raise ValueError("nothing to save: give rules to create or update, or ids to delete")
+        if any(rule.public_model_name != self.public_model_name for rule in self.rules):
+            raise ValueError("every rule of a group save has the group's public_model_name")
+        ids = [rule.id for rule in self.rules if rule.id is not None]
+        if len(set(ids)) != len(ids) or len(set(self.delete)) != len(self.delete) or set(ids) & set(self.delete):
+            raise ValueError("each rule id may appear once, either in rules or in delete")
+        return self
+
+
+class RouteGroupOut(BaseModel):
+    public_model_name: str
+    # The saved rules, in the order of the request's `rules` (new ones with their new ids).
+    rules: list[RouteOut]
+    deleted: list[int]
+
+
+TestMode = Literal["chat", "classify", "tts", "image"]
+
+
 class RouteTestRequest(BaseModel):
-    """Visual builder "Test Request" block: one real chat request through the routing engine."""
+    """Visual builder "Test Request" block: one real request through the routing engine. `mode` picks the endpoint
+    (chat, classification, text to speech or image generation; speech to text uploads a file to its own route) and
+    `prompt` is its text: the message, the text to classify or speak, or what to draw."""
 
     model: str = Field(min_length=1, max_length=255)
+    mode: TestMode = "chat"
     prompt: str = Field(default="Reply with a short greeting.", min_length=1, max_length=4000)
+    # tts: the voice to ask for (servers that pick the voice by model ignore it).
+    voice: str | None = Field(default=None, max_length=128)
+    # image: ask for base64 (response_format b64_json); off for servers that refuse the field (they answer base64 anyway).
+    b64: bool = True
     # No cap by default: reasoning models spend their first tokens thinking, so a small limit ends the test
     # before any answer text is written.
     max_tokens: int | None = Field(default=None, ge=1, le=32768)

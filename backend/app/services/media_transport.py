@@ -11,16 +11,15 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any
 
 import httpx
 
 from app.core.security import SecretBox
-from app.db.models import BackendServer
-from app.services.media_adapters import UpstreamCall, adapter_for
+from app.db.models import BackendServer, MediaJob
+from app.services.media_adapters import MAX_JSON_RESPONSE_BYTES, ServerLink, UpstreamCall, _get_json, adapter_for
 from app.services.multipart import MultipartUpload
-from app.db.models import MediaJob
 from app.services.proxy_stream import (
     DEFAULT_CLOUD_BASES,
     UpstreamError,
@@ -38,16 +37,20 @@ from app.services.target_settings import resolve as resolve_settings
 
 log = logging.getLogger("rmt.media")
 
-# Video job objects are small; anything bigger is not one.
-MAX_JSON_RESPONSE_BYTES = 1024 * 1024
-# What a request is about stays the client's: a target's extra_body never replaces these.
-PROTECTED_BODY_KEYS = frozenset({"model", "input", "text", "prompt"})
+# What a request is about stays the client's: a target's extra_body never replaces these (`contents`: Gemini's,
+# `inputs`: TEI's).
+PROTECTED_BODY_KEYS = frozenset({"model", "input", "text", "prompt", "contents", "inputs"})
 
 
 def media_headers(backend: BackendServer, api_key: str | None, overrides: UpstreamOverrides | None, call: UpstreamCall | None = None) -> dict[str, str]:
     """RMT's authentication for the server, the body's framing, then the target's custom headers (which the
     Advanced Settings deny-list keeps from replacing authentication, Content-Type or Content-Length)."""
     headers = _auth_headers(backend, api_key)
+    if call is not None and call.bearer:
+        # This route takes the key as a bearer token (Gemini's OpenAI-compatible endpoints), not the provider's header.
+        headers = {k: v for k, v in headers.items() if k.lower() not in ("x-goog-api-key", "x-api-key")}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
     headers["Accept"] = "*/*"
     if call is not None and call.multipart is not None:
         headers["Content-Type"] = call.multipart.content_type
@@ -57,8 +60,10 @@ def media_headers(backend: BackendServer, api_key: str | None, overrides: Upstre
     return _with_custom_headers(headers, overrides)
 
 
-def base_url_of(backend: BackendServer) -> str:
-    return backend.base_url or DEFAULT_CLOUD_BASES.get(backend.provider_type, "")
+def base_url_of(backend: BackendServer, root: bool = False) -> str:
+    """The server's base URL; `root`: without a trailing /v1 (for a route that is not under it)."""
+    base = backend.base_url or DEFAULT_CLOUD_BASES.get(backend.provider_type, "")
+    return base.rstrip("/").removesuffix("/v1") if root else base
 
 
 async def start_media_upstream(
@@ -104,7 +109,7 @@ async def _start(
     if call.multipart is not None:
         await call.multipart.verify()  # settles the boundary (and so the Content-Type) before the headers are built
     request = client.build_request(
-        call.method, join_url(base_url_of(backend), call.path), json=body,
+        call.method, join_url(base_url_of(backend, call.root), call.path), json=body,
         content=call.multipart.stream() if call.multipart is not None else None,
         headers=media_headers(backend, api_key, overrides, call),
     )
@@ -121,10 +126,25 @@ async def _start(
     if on_connect is not None:
         on_connect()
     if call.response == "json":
-        data = await read_json_object(backend, response)
+        if call.map_json is not None:
+            # The server answers in its own shape (TEI's /predict): mapped to RMT's, asking the server more if need be.
+            auth = _auth_headers(backend, api_key)
+            server = ServerLink(backend.name, f"{backend.id}:{base_url_of(backend)}", lambda path: _get_json(client, backend, path, auth))
+            data = await call.map_json(await read_json_value(backend, response, call.max_json_bytes), response.headers, server)
+        else:
+            data = await read_json_object(backend, response, call.max_json_bytes)
         return UpstreamStart(
             backend=backend, upstream_model=upstream_model, status_code=response.status_code, headers=_filter_headers(response.headers),
             started_at=started, first_payload_at=time.perf_counter(), json_body=data,
+        )
+    if call.response == "transform":
+        # A JSON answer that carries the client's bytes (Gemini speech: base64 audio): read whole, converted, then
+        # handed on like any media body.
+        assert call.transform is not None
+        content_type, body = call.transform(backend.name, await read_json_value(backend, response, call.max_json_bytes))
+        return UpstreamStart(
+            backend=backend, upstream_model=upstream_model, status_code=response.status_code, headers={"content-type": content_type},
+            started_at=started, first_payload_at=time.perf_counter(), first_chunk=body, body_iter=_nothing(),
         )
     iterator = response.aiter_bytes()
     first = b""
@@ -145,22 +165,33 @@ async def _start(
     )
 
 
-async def read_json_object(backend: BackendServer, response: httpx.Response) -> dict[str, Any]:
-    """A small JSON object answer (a job), read whole and closed."""
+async def _nothing() -> AsyncIterator[bytes]:
+    """The rest of a body that came whole in its first chunk: nothing."""
+    for chunk in ():
+        yield chunk
+
+
+async def read_json_value(backend: BackendServer, response: httpx.Response, limit: int = MAX_JSON_RESPONSE_BYTES) -> Any:
+    """A JSON answer read whole (at most `limit` bytes) and closed."""
     raw = bytearray()
     try:
         async for chunk in response.aiter_bytes():
             raw += chunk
-            if len(raw) > MAX_JSON_RESPONSE_BYTES:
-                raise UpstreamError(f"{backend.name}: answer is larger than a job object", 502)
+            if len(raw) > limit:
+                raise UpstreamError(f"{backend.name}: answer is larger than {limit // 1024} KB", 502)
     except httpx.HTTPError as exc:
         raise UpstreamError(f"{backend.name}: failed reading response ({exc})", 502) from exc
     finally:
         await response.aclose()
     try:
-        data = json.loads(raw)
+        return json.loads(raw)
     except ValueError as exc:
         raise UpstreamError(f"{backend.name}: invalid JSON response", 502) from exc
+
+
+async def read_json_object(backend: BackendServer, response: httpx.Response, limit: int = MAX_JSON_RESPONSE_BYTES) -> dict[str, Any]:
+    """A small JSON object answer (a job), read whole and closed."""
+    data = await read_json_value(backend, response, limit)
     if not isinstance(data, dict):
         raise UpstreamError(f"{backend.name}: unexpected JSON payload", 502)
     return data

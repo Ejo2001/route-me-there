@@ -8,9 +8,13 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
+
+from app.db.provider_matrix import scope_key
 
 log = logging.getLogger("rmt.db")
 
@@ -201,6 +205,168 @@ def apply_0018(conn: Connection) -> None:
     table.create(conn)
 
 
+def apply_0019(conn: Connection) -> None:
+    """Revision 0019: a routing rule may apply to some endpoints only (`applies_to`, capability names). NULL = every
+    endpoint, which is what every existing rule keeps, so nothing about how it routes changes."""
+    _add_columns(conn, "model_routes", [sa.Column("applies_to", sa.JSON(), nullable=True)])
+
+
+def apply_0020(conn: Connection) -> None:
+    """Revision 0020: a health check path set by hand (`health_check_path_custom`) is probed for every provider. NULL
+    for every existing server, which keeps probing exactly what it probed before (Ollama and Gemini their fixed URL)."""
+    _add_columns(conn, "backend_servers", [sa.Column("health_check_path_custom", sa.Boolean(), nullable=True)])
+
+
+def _pragma(conn: Connection, name: str) -> int:
+    return int(conn.exec_driver_sql(f"PRAGMA {name}").scalar() or 0)
+
+
+def foreign_key_violations(conn: Connection) -> set[tuple]:
+    """Every row SQLite's PRAGMA foreign_key_check reports: (table, rowid, parent table, constraint index)."""
+    return {tuple(row) for row in conn.exec_driver_sql("PRAGMA foreign_key_check").all()}
+
+
+class SqliteForeignKeysOff:
+    """What `sqlite_foreign_keys_off` hands its caller (see there)."""
+
+    def __init__(self, conn: Connection, switched: bool):
+        self.conn = conn
+        # Foreign keys were on and this guard switched them off: the caller's transaction was committed first, so
+        # the rebuild runs in a transaction of its own (`transaction`).
+        self.switched = switched
+        self.sqlite = conn.dialect.name == "sqlite"
+        self.before = foreign_key_violations(conn) if self.sqlite else set()
+
+    def check(self) -> None:
+        """Refuse a rebuild that left a row pointing at nothing (one that was not there before it). SQLite only."""
+        if not self.sqlite:
+            return
+        added = foreign_key_violations(self.conn) - self.before
+        if added:
+            tables = sorted({row[0] for row in added})
+            raise RuntimeError(f"schema upgrade refused: rebuilding left {len(added)} row(s) of {', '.join(tables)} without their parent row")
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """The rebuild in one transaction: its own when this guard committed the caller's, else the caller's."""
+        if not self.switched:
+            yield
+            return
+        dbapi = self.conn.connection.dbapi_connection
+        self.conn.exec_driver_sql("BEGIN")
+        try:
+            yield
+        except BaseException:
+            dbapi.rollback()
+            raise
+        dbapi.commit()
+
+
+@contextmanager
+def sqlite_foreign_keys_off(conn: Connection) -> Iterator[SqliteForeignKeysOff]:
+    """Foreign keys off around a SQLite table rebuild (a copy, then DROP TABLE of the old table, then a rename).
+
+    With foreign keys on, SQLite's DROP TABLE first deletes every row, and that runs the ON DELETE actions of the
+    tables that point at it: rebuilding model_routes would delete every rule's members (CASCADE), rebuilding
+    backend_servers every member and media job and every rule's primary / fallback (SET NULL). The pragma only changes
+    outside a transaction, so what this connection has open is committed first (the steps before are idempotent),
+    the switch is verified (refused rather than rebuilt with them on), and foreign keys are switched back on
+    afterwards, also when the rebuild fails. Already off (Alembic's own connections): nothing to switch, the rebuild
+    runs in the caller's transaction. The caller checks (`check`) that the rebuild added no foreign key violation."""
+    if conn.dialect.name != "sqlite" or not _pragma(conn, "foreign_keys"):
+        yield SqliteForeignKeysOff(conn, switched=False)
+        return
+    dbapi = conn.connection.dbapi_connection
+    dbapi.commit()
+    conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+    try:
+        if _pragma(conn, "foreign_keys"):
+            raise RuntimeError("schema upgrade refused: SQLite kept foreign keys on, so rebuilding a table would delete the rows that point at it")
+        yield SqliteForeignKeysOff(conn, switched=True)
+    finally:
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+        if not _pragma(conn, "foreign_keys"):  # still inside a transaction the rebuild left open
+            dbapi.rollback()
+            conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+
+
+def _routes_table() -> sa.Table:
+    """The model_routes columns the 0021 indexes use, for dialect-correct CREATE / DROP INDEX statements."""
+    return sa.Table("model_routes", sa.MetaData(), sa.Column("public_model_name", sa.String(255)), sa.Column("scope_key", sa.String(160)))
+
+
+def unique_on_public_model_name(conn: Connection) -> tuple[list[str], list[str | None]]:
+    """The unique indexes and unique constraints of model_routes on `public_model_name` alone, found by inspecting
+    the database (their names differ between create_all, Alembic 0001 and hand-made schemas, and between dialects):
+    (droppable index names, constraint names: None for one SQLite has no name for, e.g. a column's own UNIQUE)."""
+    inspector = sa.inspect(conn)
+    reflected = [c["name"] for c in inspector.get_unique_constraints("model_routes") if list(c["column_names"]) == ["public_model_name"]]
+    if conn.dialect.name == "sqlite":
+        # SQLite's own catalogue sees every unique index, the automatic ones behind a UNIQUE constraint too
+        # (SQLAlchemy does not report a column's own UNIQUE): origin "c" = CREATE INDEX, "u" = a UNIQUE constraint.
+        indexes: list[str] = []
+        constraint = False
+        for row in conn.execute(sa.text("PRAGMA index_list('model_routes')")).mappings().all():
+            columns = [r["name"] for r in conn.execute(sa.text(f"PRAGMA index_info('{row['name']}')")).mappings().all()]
+            if not row["unique"] or columns != ["public_model_name"]:
+                continue
+            if row["origin"] == "c":
+                indexes.append(row["name"])
+            else:
+                constraint = True
+        return indexes, (reflected or [None]) if constraint else []
+    indexes = [
+        i["name"] for i in inspector.get_indexes("model_routes")
+        if i.get("unique") and list(i["column_names"]) == ["public_model_name"] and not i.get("duplicates_constraint")
+    ]
+    return indexes, [name for name in reflected if name not in indexes]  # MySQL lists a unique index as both
+
+
+def apply_0021(conn: Connection) -> None:
+    """Revision 0021: several rules may share a model name, one per request type. `scope_key` ("" = NULL) is the rule's
+    `applies_to` as one string; the database keeps (public_model_name, scope_key) unique instead of the name alone, so
+    every existing rule (unique names, scope "") stays valid and a second "every request type" rule of a name is still
+    refused. Every step checks first: re-running it changes nothing."""
+    if not sa.inspect(conn).has_table("model_routes"):
+        return
+    _add_columns(conn, "model_routes", [sa.Column("scope_key", sa.String(length=160), nullable=False, server_default="")])
+    for rid, raw, stored in conn.execute(sa.text("SELECT id, applies_to, scope_key FROM model_routes WHERE applies_to IS NOT NULL")).all():
+        value = json.loads(raw) if isinstance(raw, str) else raw
+        key = scope_key(value if isinstance(value, list) else None)
+        if key != stored:
+            conn.execute(sa.text("UPDATE model_routes SET scope_key = :key WHERE id = :id"), {"key": key, "id": rid})
+    table = _routes_table()
+    indexes, constraints = unique_on_public_model_name(conn)
+    if constraints and conn.dialect.name == "sqlite":
+        # A UNIQUE written into SQLite's CREATE TABLE cannot be dropped in place: the table is rebuilt from what
+        # SQLAlchemy reflects (a column's own UNIQUE is not reflected, so it is simply not rebuilt; a table-level one is
+        # dropped by name, an unnamed one by the name the convention gives it). Dropping the old table must not take
+        # the rules' members with it: foreign keys are off for the rebuild.
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+
+        convention = {"uq": "uq_%(table_name)s_%(column_0_name)s"}
+        with sqlite_foreign_keys_off(conn) as guard:
+            with guard.transaction():
+                with Operations(MigrationContext.configure(conn)).batch_alter_table("model_routes", recreate="always", naming_convention=convention) as batch:
+                    for name in constraints:
+                        if name is not None or sa.inspect(conn).get_unique_constraints("model_routes"):
+                            batch.drop_constraint(name or "uq_model_routes_public_model_name", type_="unique")
+                guard.check()
+    else:
+        for name in constraints:
+            conn.execute(sa.schema.DropConstraint(sa.UniqueConstraint(table.c.public_model_name, name=name)))
+    for name in indexes:
+        sa.Index(name, table.c.public_model_name).drop(conn)
+    if indexes or constraints:
+        log.info("schema upgrade: model_routes.public_model_name is unique per request-type scope now (was: %s)", indexes + constraints)
+    existing = sa.inspect(conn).get_indexes("model_routes")
+    if not any(i["name"] == "uq_model_routes_name_scope" for i in existing):
+        sa.Index("uq_model_routes_name_scope", table.c.public_model_name, table.c.scope_key, unique=True).create(conn)
+    if not any(list(i["column_names"]) == ["public_model_name"] for i in existing):
+        sa.Index("ix_model_routes_public_model_name", table.c.public_model_name).create(conn)
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -216,3 +382,6 @@ def sync_schema(conn: Connection) -> None:
     apply_0016(conn)
     apply_0017(conn)
     apply_0018(conn)
+    apply_0019(conn)
+    apply_0020(conn)
+    apply_0021(conn)

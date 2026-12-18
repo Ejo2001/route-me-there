@@ -1021,7 +1021,11 @@ OLLAMA = Translator("ollama", ollama_request, ollama_response, OllamaStream)
 
 
 def extract_response_text(endpoint: str, body: dict[str, Any]) -> str:
-    """Assistant text of a complete OpenAI-format JSON response (for optional chat logging)."""
+    """Assistant text of a complete OpenAI-format JSON response (for optional chat logging); for classification the
+    labels it answered, as a JSON list."""
+    if endpoint == "classify":
+        items = body.get("data") if isinstance(body.get("data"), list) else []
+        return json.dumps([item.get("label") for item in items if isinstance(item, dict)], ensure_ascii=False)
     choices = body.get("choices") or []
     if not choices or not isinstance(choices[0], dict):
         return ""

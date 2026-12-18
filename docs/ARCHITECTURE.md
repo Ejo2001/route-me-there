@@ -268,12 +268,52 @@ validated.
 
 `RouterEngine.handle` resolves the requested `model` in a fixed order:
 
-1. an enabled **rule** whose public name equals the requested model;
-2. otherwise the **`*` catch-all rule**, if one exists (the requested name is passed through upstream);
+1. an enabled **rule** whose public name equals the requested model: of a name's rules, the one whose `applies_to`
+   names the request's type, else the one without `applies_to` (see *Handles* below);
+2. otherwise the **`*` catch-all rule** (chosen the same way), if one exists (the requested name is passed through
+   upstream);
 3. otherwise **Smart Auto-Routing** (`GatewaySettings.smart_auto_routing_enabled`, on by default): every enabled server
    whose `discovered_models` contains the name, free servers first, then lowest probe latency, with failover; a
    sleeping Wake-on-LAN candidate is woken when none is online;
 4. nothing matches: `404 model_not_found` (`404 model_not_routed` when Smart Auto-Routing is switched off).
+
+**Handles: several rules per name, one per request type.** A rule may handle some request types only
+(`model_routes.applies_to`, migration 0019: capability names such as `["tts"]` or `["chat", "completions"]`; NULL =
+every request type, which every rule created before keeps). One name may have several rules (migration 0021) as long
+as their `applies_to` do not overlap and at most one of them has none: a request follows the rule that names its
+type, else the one without `applies_to` ("every other request type"), else the `*` rule / Smart Auto-Routing (the
+engine's `pick_rule`). One rule without `applies_to` routes exactly as before. When nothing routes a request of a type
+its name's rules leave out, the answer is `400 capability_not_supported` naming them (instead of `404`).
+
+Storage: `model_routes.scope_key` is `applies_to` as one canonical string (`""` = NULL, kept in step by a validator)
+and the database keeps (`public_model_name`, `scope_key`) unique (`uq_model_routes_name_scope`) instead of the name
+alone, so a second "every request type" rule of a name is refused as it always was. Overlaps between different scopes
+are refused by the API (409 naming the rule), which serialises rule writes: a process lock, and the gateway settings
+row `SELECT … FOR UPDATE` across replicas. `PUT /api/admin/routes/group` saves every rule of a name in one
+transaction (deletions first; the rules being changed let go of their scopes, then take the new ones; the name's
+final state is checked before the commit), so a request type can move from one rule to another in one save.
+`GET /api/admin/routes` stays a flat list (a name may appear several times, each with its own `applies_to`); the API
+returns `applies_to` only while it is set, an update that leaves it out keeps it, and a list of every capability is
+stored as NULL.
+
+In the visual builder each rule is a **card**: the first block after an Incoming Model Request (a Route to Server,
+Race, Load Balancer, Group or a Timeout block in front). The cards of one name hang off one trigger block, and wiring
+a trigger that already has a card into another block adds a card (never a race or a merge). The trigger's *Request
+types* chips show only what its wired cards' servers can serve (Chat & completions, Embeddings, Classification, Speech
+to text, Text to speech, Images, Video: the union of their capabilities); without a server wired, a hint says to wire
+one. Every type shown is on until it is switched off, and then requests of that type for the name follow the `*` rule
+or Smart Auto-Routing. Nothing stores them: they are derived from the cards' `applies_to` and their servers, so saved
+rules come back exactly as stored. A card handles what its servers serve of what is on, minus what another card has;
+its `applies_to` never names a type its servers cannot serve. A single card with every type of its servers on is saved
+exactly as before, without the field. Wiring a server switches what it serves on; a type two cards can serve goes to
+the more specialised one (whose servers serve fewer types: Piper, not Ollama, gets text to speech), and only for such
+types do the cards show *Handles* chips that move it between them. Removing a card drops the types no other card
+serves. Switching off a type a saved card's own list names, when that leaves the card handling nothing, asks first;
+everything else applies at once (undo takes it back). A stored scope naming a type its server cannot serve is shown
+apart, in amber, with *Remove*, and routes as stored until saved. The cables from the trigger and the readout say
+what goes down each one ("Text to speech for en_US-lessac → piper"). The model pickers suggest only names of servers
+that serve the types the trigger routes, grouped by type and labelled model / voice / classifier. Blocks grey out
+servers in their pickers that serve none of what their card handles and warn about servers that would be skipped.
 
 | Routing mode | Visual block | Behaviour |
 |---|---|---|
@@ -343,6 +383,7 @@ keeps every server:
 | Real-time | `hooks/useRealtimeEvents.ts` owns the WebSocket; `lib/events.ts` is a pure reducer over the event stream |
 | Canvas | React Flow 12 for the live topology (`components/TopologyGraph.tsx`) and the visual routing builder (`components/FlowCanvas.tsx`, model in `lib/flow.ts`) |
 | Styling | Tailwind CSS 3 with locally installed font stacks and bundled `lucide-react` icons; dark and light themes (`lib/theme.ts`) |
+| Responsive shell | The navigation measures what fits (full labels → short labels → icons with tooltips → a menu button) instead of fixed breakpoints, since label widths follow the system font and the zoom; the builder's palette stays beside the canvas as a rail of icons on narrower windows, and the canvas refits its view when its width changes |
 | Development | `npm run dev` on port 5173 proxies `/api` (WebSockets included), `/v1`, `/metrics`, `/healthz` and `/readyz` to `RMT_DEV_BACKEND` (default `http://127.0.0.1:8080`) |
 
 ### 1.10 Observability endpoints and metrics
@@ -443,8 +484,17 @@ Wake-on-LAN, the gateway queue, the timeout switch, client-disconnect handling a
 
 **Capabilities.** `BackendServer.capabilities` (migration 0017) lists what a server may be sent: `chat`,
 `completions`, `embeddings`, `stt`, `tts`, `image`, `video`. NULL means the provider's default: chat, completions and
-embeddings, except for the media providers (`piper`: tts, `whispercpp`: stt, `voicebox`: stt and tts). The API refuses
-capabilities a provider's transport cannot serve (Anthropic and Gemini speak text only). `BackendServer.manual_models`
+embeddings, except for the media providers (`piper`: tts, `whispercpp`: stt, `voicebox`: stt and tts); that meaning
+never changes for an existing provider type. What a provider may be given at all is the **capability matrix**
+(`app/db/provider_matrix.py`, served read-only at `GET /api/admin/backends/providers`): per provider type the
+capabilities its software really serves and RMT can transport (`allowed`), what a new server starts with (`default`),
+what NULL means (`implicit`) and why the rest is not offered. Only new saves are checked against it: a new server, a
+capability an update adds, or a provider change. Within 1.x the API refuses (422) only what neither the matrix nor
+1.2.0 accepted (`ACCEPTED_IN_1_2_0`: media for Anthropic / Gemini, anything a media server does not do; classification
+and the `tei` / `infinity` types follow the matrix only); anything else the matrix does not offer is saved with a
+`capability_warnings` entry in the response and a log warning (deprecated: RMT 2.0 refuses it). The form only offers
+what the matrix allows. A capability stored earlier that the matrix no longer offers stays and is routed as before;
+the UI marks it. `BackendServer.manual_models`
 lists model or voice names by hand, for servers without a model list (whisper.cpp) or names a list misses. They are
 routed and listed on `/v1/models` like discovered ones.
 
@@ -500,6 +550,13 @@ per-attempt copy, after the adapter's mapping; it never replaces the text being 
 `{"response_format": "b64_json"}` on an image target, so image answers are inline and clients never receive URLs that
 point at an internal server.
 
+**In the builder**, the drawer of a target shows only what its requests get (`lib/advanced.PARTS_BY_TYPE`, a copy of
+the rules above): the request types are what the target's card handles (its own list, or for a card for every other
+type what no other card of its trigger handles) that its server serves (`lib/flow.targetRequestTypes`). Parameters
+and Thinking show when that includes chat or completions; custom headers for anything but embeddings; the extra body
+for anything with a JSON body (not speech to text, always an upload). The subtitle names the request types and what
+each gets, and settings stored in a section that is not shown are listed with *Clear them* rather than dropped.
+
 **Video jobs (experimental).** OpenAI shut its own Videos API down in September 2026. RMT follows that API's job shape
 without assuming a standard exists:
 
@@ -526,6 +583,64 @@ token quotas never limit them while rpm / rpd quotas do. Nothing of their conten
 prompts & responses* on: no audio, transcript, image, prompt or video. Every request event carries `endpoint`. The
 topology marks a media leg with an icon (🎤 🔊 🖼️ 🎬); the kiosk drops a media `endpoint` whenever it hides model
 names, like `⚙ tuned`.
+
+### 1.13 Classification: `POST /v1/classify`
+
+Sequence classifiers (models trained to answer one of their labels: `yes` / `no`, `positive` / `negative`,
+`safe` / `unsafe`, ...) are routed like everything else: keys, ACLs, quotas, rules, fallbacks, groups, load balancers,
+Wake-on-LAN, the gateway queue, the timeout switch and the topology. A server needs the `classify` capability, which is
+never part of what NULL means for any provider type: an existing server is never sent a classification until an admin
+ticks it.
+
+RMT's public contract is vLLM's classification API:
+
+```http
+POST /v1/classify
+{"model": "sentiment", "input": ["Loved the new café.", "This update broke everything."]}
+```
+
+```json
+{"id": "classify-…", "object": "list", "created": 1765700000, "model": "sentiment",
+ "data": [{"index": 0, "label": "positive", "probs": [0.06, 0.94], "num_classes": 2},
+          {"index": 1, "label": "negative", "probs": [0.91, 0.09], "num_classes": 2}],
+ "usage": {"prompt_tokens": 17, "total_tokens": 17, "completion_tokens": 0}}
+```
+
+`input` is one text or a list of 1 to 2048 texts (no token ids, no chat messages: anything else is a `400` before
+routing). `probs` are in the model's class order; `usage` is there when the server reports it. vLLM extensions such as
+`use_activation` and `truncate_prompt_tokens` pass through. The answer is JSON, emulated like chat (`model` is the
+requested name).
+
+| Provider type | Server | Mapping |
+|---|---|---|
+| `vllm` | vLLM's pooling API | `POST /classify` on the server root (a base URL ending in `/v1` loses that suffix), request and answer as they are |
+| `tei` | Hugging Face text-embeddings-inference | `POST /predict` with `inputs` as a batch of single texts (`[["a"], ["b"]]`; two bare strings would be one *pair*), `use_activation: false` → `raw_scores`, `truncate_prompt_tokens` → `truncate`. Its answer (per input every class as `{label, score}`, sorted by score; tokens in `x-compute-tokens`) is mapped to the shape above: `probs` in class-id order from `GET /info` (`model_type.classifier.id2label`, cached 5 minutes), with the class names alongside in `labels` (an RMT addition; without `/info` they keep TEI's order). The model name comes from `/info` too |
+| `infinity` | Infinity v3 | `POST /v1/classify`, request and answer as they are |
+| `openai_compat` | any server speaking vLLM's shape at `/v1/classify` | passed through |
+
+llama.cpp (its `/reranking` and `/v1/systemone` are something else), Ollama, OpenAI, Anthropic and Gemini serve no
+classification endpoint, so the capability matrix does not offer it to them.
+
+Classification goes through the media transport (`media_adapters`, `uses_adapter`), so a race rule balances it like
+media (one JSON answer, nothing to race), and a target's Advanced Settings send their custom headers and extra body
+(never replacing `input` / `inputs`); parameters and thinking do not apply. Unlike media it counts tokens: from the
+server's usage, else estimated from the input (~4 characters per token). The input and the returned labels are user
+content: they are stored only while *Log chat prompts & responses* is on, exactly like chat prompts
+(`request_content` = the input, `response_content` = the labels). The topology marks a classification leg 🏷️.
+
+### 1.14 The live test for every kind of request
+
+The visual builder's Test Request block sends one real request through `RouterEngine.handle`, with the same rules,
+ACLs and events as a client's. `POST /api/admin/routes/test` takes a `mode`: `chat` (default, streamed as before),
+`classify`, `tts` or `image`, each built as the real `/v1` endpoint's request (`audio.speech` with a `voice`, `alloy`
+when none is given; `images.generations` with `n: 1` and, unless switched off, `response_format: "b64_json"`).
+Speech to text is `POST /api/admin/routes/test/transcribe`: a multipart upload (`file`, `model`, optional `language`
+and an unsaved draft as JSON in `route`), spooled under `MAX_UPLOAD_MB` like `/v1` uploads; the `route` field is
+dropped from the upload before it is sent upstream. Both answer the same SSE stream (`route` events, then a `result`):
+classification labels and probabilities, the audio as base64, the image as base64 (its type checked by its first
+bytes; an image the server hands out as a URL is never fetched or passed on) or the transcript. The permissions are the
+chat test's: the account's model ACL, and a draft needs *Manage Model Routes*. Only a chat test may leave content in
+the request log: every other mode sets `ProxyRequest.store_content = False`.
 
 ---
 
@@ -772,11 +887,18 @@ relational database, accessed only through SQLAlchemy 2.0's async engine. Everyt
 
 ### 3.1 Supported engines
 
-| Engine | Driver (pinned in `pyproject.toml`) | Chosen by | Typical deployment |
-|---|---|---|---|
-| **SQLite** (default) | `aiosqlite` | nothing to configure: `$RMT_DATA_DIR/rmt.db` | single host, Docker Compose, homelab |
-| **PostgreSQL** | `asyncpg` | `DATABASE_URL=postgresql+asyncpg://…` or the setup wizard | Kubernetes, several replicas |
-| **MySQL / MariaDB** | `aiomysql` | `DATABASE_URL=mysql+aiomysql://…` or the setup wizard | existing MySQL estates |
+| Engine | Driver (pinned in `pyproject.toml`) | Versions | Chosen by | Typical deployment |
+|---|---|---|---|---|
+| **SQLite** (default) | `aiosqlite` | the one Python ships (3.35+) | nothing to configure: `$RMT_DATA_DIR/rmt.db` | single host, Docker Compose, homelab |
+| **PostgreSQL** | `asyncpg` | tested: 17 | `DATABASE_URL=postgresql+asyncpg://…` or the setup wizard | Kubernetes, several replicas |
+| **MySQL** | `aiomysql` | **8.0.13+** (JSON column defaults are written as expressions); tested: 8.4 | `DATABASE_URL=mysql+aiomysql://…` or the setup wizard | existing MySQL estates |
+| **MariaDB** | `aiomysql` | tested: 11.4 | `DATABASE_URL=mysql+aiomysql://…` (or `mariadb://…`) or the setup wizard | existing MariaDB estates |
+
+CI upgrades a 1.1.0 database to the current schema and back on PostgreSQL 17, MySQL 8.4 and MariaDB 11.4 (service
+containers, `ci-tests.yml` jobs "Migrations"), runs the startup upgrade twice and routes the no-regression script
+through it (`tests/test_upgrade_no_regression.py` with `RMT_TEST_DATABASE_URL`). MySQL refuses a literal default on a
+JSON column, so `db/mysql_ddl.py` makes SQLAlchemy write those defaults as expressions (`DEFAULT ('[]')`, MySQL
+8.0.13+) for MySQL and MariaDB; SQLite and PostgreSQL DDL is unchanged.
 
 `db/urls.normalize_database_url` accepts the usual synchronous or alias schemes (`postgres://`,
 `postgresql+psycopg2://`, `mysql://`, `mariadb://`, `sqlite://` …) and rewrites them to the async driver RMT ships.
@@ -808,11 +930,25 @@ Schema changes are **additive only** (RMT is at V1, see [CONTRIBUTING.md](../CON
 existing databases two ways:
 
 1. **At startup**, `Database.init_schema` runs `Base.metadata.create_all` (creates missing tables) and then
-   `schema_sync.sync_schema`, a sequence of idempotent `apply_NNNN(conn)` steps (`apply_0005` … `apply_0016`) that add
+   `schema_sync.sync_schema`, a sequence of idempotent `apply_NNNN(conn)` steps (`apply_0005` … `apply_0021`) that add
    missing columns and flip defaults. A database created by any older RMT version is brought up to date without
    Alembic.
-2. **With Alembic** (`backend/alembic/versions/0001` … `0016`), for operators who manage migrations explicitly:
+2. **With Alembic** (`backend/alembic/versions/0001` … `0021`), for operators who manage migrations explicitly:
    `uv run alembic upgrade head`. Each revision calls the same `apply_NNNN` step, so both paths produce the same schema.
+
+The one step that is not purely additive is `apply_0021`: it replaces the unique index on
+`model_routes.public_model_name` with a unique index on (`public_model_name`, `scope_key`). Every existing row stays
+valid (unique names, scope `""`). The old index or constraint is found by inspecting the database, never by name
+(SQLite: `PRAGMA index_list`, which also sees a column's own `UNIQUE`; that one needs a batch table rebuild, run
+with foreign keys off: `schema_sync.sqlite_foreign_keys_off`, which Alembic's env uses for every SQLite migration too),
+and its Alembic downgrade refuses while two rules share a name; 0019's refuses while any rule has an `applies_to`
+(dropping it would make that rule take every request type). 0020 adds `backend_servers.health_check_path_custom`.
+
+Where a refused downgrade stops depends on the engine. PostgreSQL has transactional DDL, so Alembic runs the whole
+downgrade in one transaction and a refusal rolls back every step before it too: `alembic downgrade 0016` refused at
+0019 leaves the database at 0021, untouched. On SQLite and MySQL / MariaDB Alembic commits after every step, so the
+steps before the refusal stay done and the same command stops at 0019. No data is lost either way; run
+`alembic current` to see where it stopped before downgrading again.
 
 Retired columns stay in place and are stored empty (for example `model_routes.balanced_models`, retired by
 revision 0008): dropping a column would break a rollback to an older RMT.
@@ -824,7 +960,7 @@ revision 0008): dropping a column would break a rollback to an older RMT.
 | `users` | accounts, role (admin / user), feature permissions, allowed servers and models, quotas, avatar file name | passwords as Argon2 hashes |
 | `api_keys` | client keys: owner, ACL, limits (rpm, rpd, tokens per day / month, max uses), expiry, last and recent client IPs | only the SHA-256 of the key and an 8-character display prefix are stored |
 | `backend_servers` | upstream servers: provider type, base URL, encrypted upstream API key, health status and latency, discovered and hand-listed models, capabilities, Wake-on-LAN settings, `max_concurrent_requests`, avatar file name | upstream keys are Fernet-encrypted; NULL capabilities = the provider's default |
-| `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace, Advanced Settings of the primary and the fallback | `*` is the catch-all rule; custom header values encrypted |
+| `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace, Advanced Settings of the primary and the fallback, "Handles" (`applies_to`, migration 0019) and its `scope_key` (0021) | `*` is the catch-all rule; custom header values encrypted; NULL `applies_to` = every (other) request type; unique per (`public_model_name`, `scope_key`) |
 | `model_route_race_targets` | members of race, group and load-balancer rules, each with its own Advanced Settings | unique per (`route_id`, `backend_id`) |
 | `gateway_settings` | one row: API access mode, model emulation, chat-content logging, endpoint alias slug, Smart Auto-Routing, kiosk options, topology lane cap | mirrored in memory by `GatewayRuntime` |
 | `request_logs` | one row per request: endpoint, requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP | prompt and response text only when *Log chat prompts & responses* is on, for chat and completions only |
@@ -1562,5 +1698,5 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `frontend/src/pages/KioskTopology.tsx` | kiosk page, passcode screen, overlays |
 | `frontend/src/components/FlowCanvas.tsx`, `lib/flow.ts` | visual routing builder |
 | `frontend/src/components/AdvancedSettingsDrawer.tsx`, `lib/advanced.ts` | the Advanced Settings drawer of a target |
-| `frontend/src/lib/media.ts` | capabilities, media presets and endpoint icons |
+| `frontend/src/lib/media.ts` | capabilities and endpoint icons |
 | `deploy/` | Dockerfile, Compose, Kubernetes manifests, container health check |

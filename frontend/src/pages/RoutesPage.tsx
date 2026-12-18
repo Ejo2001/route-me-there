@@ -1,11 +1,12 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { Boxes, Check, GitBranch, LayoutGrid, List, Loader2, Pencil, Plus, Scale, ShieldAlert, Sparkles, Timer, Trash2, Trophy, Waypoints, Zap } from "lucide-react";
+import { Boxes, Check, ChevronDown, GitBranch, LayoutGrid, List, Loader2, Pencil, Plus, Scale, ShieldAlert, Sparkles, Timer, Trash2, Trophy, Waypoints, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EndpointBanner } from "@/components/EndpointBanner";
 import { FlowCanvas } from "@/components/FlowCanvas";
 import { RuleBuilderModal } from "@/components/RuleBuilderModal";
+import { CapabilityIcons } from "@/components/CapabilityIcons";
 import { RuleSentence } from "@/components/RuleSentence";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,14 +16,44 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
 import { useAuth } from "@/auth";
 import { LockedBadge, LockedOverlay } from "@/components/LockedOverlay";
-import { allKnownModels, api, ApiError, canManageRoutes, isAdmin, RACE_STRATEGIES, routeToInput, type Backend, type Route } from "@/lib/api";
-import { applyLinks, CATCH_ALL, compileFlow, DEFAULT_WORKSPACE, describeFlow, flowFromRoute, flowsInWorkspace, isDirty, listWorkspaces, loadLinks, loadTimeoutStyles, newFlow, newStep, relink, rememberLinks, rememberTimeoutStyle, scrubFlowSecrets, timeoutStyleOf, workspaceOf, type Flow } from "@/lib/flow";
+import { allKnownModels, api, ApiError, canManageRoutes, isAdmin, RACE_STRATEGIES, routeToInput, unroutedModels, type Backend, type Route } from "@/lib/api";
+import { allSteps, applyLinks, cardsOf, CATCH_ALL, compileCards, compileFlow, groupCards, DEFAULT_WORKSPACE, describeFlow, flowFromRoute, flowsInWorkspace, isDirty, listWorkspaces, loadLinks, loadTimeoutStyles, newFlow, newStep, relink, rememberLinks, rememberTimeoutStyle, restoreUnscoped, scopeWarnings, scrubFlowSecrets, timeoutStyleOf, workspaceOf, type Flow } from "@/lib/flow";
+import { canonicalCapabilities, capabilitiesOf, sameCapabilities, scopeLabel, TEXT_CAPABILITIES } from "@/lib/media";
 import { useRealtime } from "@/realtime";
 
 export const AUTO_ROUTING_BANNER =
   "Smart Auto-Routing is active: all discovered models across your servers are automatically reachable at /v1. Use the building blocks below to create custom routing rules, fallbacks, wake-on-demand rules, or server races.";
 export const STRICT_ROUTING_BANNER =
   "Smart Auto-Routing is deleted: RMT routes only the models that have an explicit rule below. Any other model gets a 404 (“not routed”).";
+/** The strict-mode banner's one line; the full explanation is under Details. */
+export const STRICT_ROUTING_SUMMARY = "Strict mode: only models with a rule are routed; any other model gets a 404.";
+/** How many unreachable models the Details list names before "and N more". */
+const UNROUTED_SHOWN = 20;
+
+/** "Keep strict mode": the banner folds into a badge next to the heading, per browser, with the unreachable count it
+ * was folded at (lowered as it drops, so any later rise counts). */
+export const STRICT_BANNER_KEY = "rmt-strict-banner";
+interface StrictFold {
+  unreachable: number;
+}
+function readStrictFold(): StrictFold | null {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(STRICT_BANNER_KEY) ?? "null");
+    const unreachable = parsed && typeof parsed === "object" ? (parsed as Partial<StrictFold>).unreachable : undefined;
+    return typeof unreachable === "number" && unreachable >= 0 ? { unreachable } : null;
+  } catch {
+    return null;
+  }
+}
+function writeStrictFold(fold: StrictFold | null) {
+  try {
+    if (fold) window.localStorage.setItem(STRICT_BANNER_KEY, JSON.stringify({ collapsed: true, ...fold }));
+    else window.localStorage.removeItem(STRICT_BANNER_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** Unsaved canvas work (new rules and edited ones) survives reloads, navigation and view switches. */
 export const DRAFTS_KEY = "rmt-flow-drafts";
@@ -44,6 +75,33 @@ function readDrafts(): Record<string, Flow> {
 export interface RoutePrefill {
   model?: string;
   backend_id?: number;
+}
+
+/** A rule card's "Handles" and what its servers serve: the request types with their icons (nothing extra for a rule
+ * that handles every request type and only has LLM servers), and a warning when some of its servers cannot serve them. */
+function RuleScope({ flow, byId }: { flow: Flow; byId: Map<number, Backend> }) {
+  const warnings = scopeWarnings(flow, byId);
+  if (flow.appliesTo?.length) {
+    return (
+      <>
+        <Badge variant="info" className="whitespace-nowrap" data-testid="rule-scope" title="Handles only these request types: the others for this name go to its other rules, the Any Model (*) rule or Smart Auto-Routing">
+          <CapabilityIcons capabilities={flow.appliesTo} /> Handles: {scopeLabel(flow.appliesTo)}
+        </Badge>
+        {warnings.length > 0 && (
+          <Badge variant="warning" data-testid="rule-scope-warning" title={warnings.map((w) => w.reason).join("; ")}>
+            ⚠ {warnings.length} server{warnings.length === 1 ? "" : "s"} cannot serve all of it
+          </Badge>
+        )}
+      </>
+    );
+  }
+  const serves = canonicalCapabilities([...allSteps(flow), ...(flow.group?.members ?? [])].flatMap((s) => (s.backend_id !== null && byId.get(s.backend_id) ? capabilitiesOf(byId.get(s.backend_id)!) : [])));
+  if (!serves.length || sameCapabilities(serves, TEXT_CAPABILITIES)) return null;
+  return (
+    <Badge variant="muted" className="whitespace-nowrap" data-testid="rule-serves" title="What this rule's servers serve (the rule applies to every endpoint)">
+      <CapabilityIcons capabilities={serves} srLabel="Its servers serve: " />
+    </Badge>
+  );
 }
 
 export default function RoutesPage() {
@@ -71,10 +129,18 @@ export default function RoutesPage() {
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [builderInitial, setBuilderInitial] = useState<Flow | null>(null);
-  const [deleting, setDeleting] = useState<Flow | null>(null);
+  /** The rule(s) about to be deleted: one card, or (`all`) every card of its trigger. */
+  const [deleting, setDeleting] = useState<{ flow: Flow; all: boolean } | null>(null);
   /** The default Smart Auto-Routing rule (GatewaySettings.smart_auto_routing_enabled); null until loaded. */
   const [autoRouting, setAutoRouting] = useState<boolean | null>(null);
   const [deletingAuto, setDeletingAuto] = useState(false);
+  /** Strict mode folded into the heading's badge (null = the banner shows), and its Details. */
+  const [strictFold, setStrictFoldState] = useState<StrictFold | null>(readStrictFold);
+  const setStrictFold = useCallback((fold: StrictFold | null) => {
+    writeStrictFold(fold);
+    setStrictFoldState(fold);
+  }, []);
+  const [strictDetails, setStrictDetails] = useState(false);
   /** Open workspace tab of the visual builder (null = All Flows) and every tab that exists there. */
   const [canvasWorkspace, setCanvasWorkspace] = useState<{ open: string | null; all: string[] }>({ open: null, all: [] });
   const trackWorkspace = useCallback((open: string | null, all: string[]) => setCanvasWorkspace({ open, all }), []);
@@ -145,11 +211,13 @@ export default function RoutesPage() {
     for (const [key, draft] of Object.entries(drafts)) if (!baseFlows.has(key)) list.push(draft);
     // Shared Route to Server blocks come back as they were built: the stored links are resolved against every
     // block on the canvas, saved or still a draft, so a rule wired into a draft's block never gets a copy of it.
-    return applyLinks(list, loadLinks());
+    // Rules of one name come back as the cards of one trigger.
+    return groupCards(applyLinks(list, loadLinks()));
   }, [baseFlows, drafts]);
   const dirtyKeys = useMemo(() => new Set(Object.entries(drafts).filter(([key, draft]) => isDirty(draft, baseFlows.get(key), byId)).map(([key]) => key)), [drafts, baseFlows, byId]);
 
-  const changeFlow = useCallback((flow: Flow) => setDrafts((d) => ({ ...d, [flow.key]: flow })), []);
+  // a rule that never had a scope, open again, keeps the payload it always had (a saved scope comes back as saved)
+  const changeFlow = useCallback((flow: Flow) => setDrafts((d) => ({ ...d, [flow.key]: restoreUnscoped(flow, baseFlows.get(flow.key), byId) })), [baseFlows, byId]);
   const discardFlow = useCallback(
     (flow: Flow) => {
       setDrafts((d) => {
@@ -160,6 +228,62 @@ export default function RoutesPage() {
       if (flow.routeId === null) setActiveKey((k) => (k === flow.key ? null : k));
     },
     [],
+  );
+
+  /** After `flow` was stored as `saved`: its timeout style and shared-block links are remembered, drafts wired into its
+   * blocks follow their new ids, and the draft goes. */
+  const settle = useCallback(
+    (flow: Flow, saved: Route) => {
+      // A timeout comes back the way it was drawn (Timeout block before / after server 1, or inline).
+      rememberTimeoutStyle(saved.id, timeoutStyleOf(flow));
+      // Shared blocks: this rule's links are remembered, and drafts wired into its blocks follow their new ids.
+      const renamed = rememberLinks(flow, flowFromRoute(saved));
+      if (Object.keys(renamed).length)
+        setDrafts((d) => {
+          let changed = false;
+          const next = { ...d };
+          for (const [key, draft] of Object.entries(d)) {
+            const moved = key === flow.key ? null : relink(draft, renamed);
+            if (moved) {
+              next[key] = moved;
+              changed = true;
+            }
+          }
+          return changed ? next : d;
+        });
+      discardFlow(flow);
+    },
+    [discardFlow],
+  );
+
+  /** Every card of one trigger in one transaction (PUT /api/admin/routes/group): all of them are saved, or none. */
+  const saveCards = useCallback(
+    async (cards: Flow[]): Promise<Route[] | null> => {
+      const compiled = compileCards(cards, byId);
+      if (!compiled.inputs) {
+        toast({ title: "The cards are not complete yet", description: compiled.problems[0], variant: "error" });
+        return null;
+      }
+      setSavingKey(cards[0].key);
+      try {
+        const name = compiled.inputs[0].public_model_name;
+        const result = await api.routes.saveGroup({
+          public_model_name: name,
+          rules: compiled.inputs.map((input, i) => ({ ...input, workspace: workspaceOf(cards[i]), ...(cards[i].routeId !== null ? { id: cards[i].routeId! } : {}) })),
+        });
+        toast({ title: `Saved the ${result.rules.length} rules for ${name}`, description: result.rules.map((r) => scopeLabel(r.applies_to)).join(" · "), variant: "success" });
+        result.rules.forEach((saved, i) => settle(cards[i], saved));
+        await load();
+        setActiveKey(`route-${result.rules[0].id}`);
+        return result.rules;
+      } catch (err) {
+        toast({ title: "Could not save the rules", description: err instanceof ApiError ? err.message : undefined, variant: "error" });
+        return null;
+      } finally {
+        setSavingKey(null);
+      }
+    },
+    [byId, toast, settle, load],
   );
 
   const saveFlow = useCallback(
@@ -175,24 +299,7 @@ export default function RoutesPage() {
         const input = { ...compiled.input, workspace: workspaceOf(flow) };
         const saved = flow.routeId !== null ? await api.routes.update(flow.routeId, input) : await api.routes.create(input);
         toast({ title: flow.routeId !== null ? `Updated rule for ${saved.public_model_name}` : `Created rule for ${saved.public_model_name}`, description: `Workspace: ${workspaceOf(saved)}`, variant: "success" });
-        // A timeout comes back the way it was drawn (Timeout block before / after server 1, or inline).
-        rememberTimeoutStyle(saved.id, timeoutStyleOf(flow));
-        // Shared blocks: this rule's links are remembered, and drafts wired into its blocks follow their new ids.
-        const renamed = rememberLinks(flow, flowFromRoute(saved));
-        if (Object.keys(renamed).length)
-          setDrafts((d) => {
-            let changed = false;
-            const next = { ...d };
-            for (const [key, draft] of Object.entries(d)) {
-              const moved = key === flow.key ? null : relink(draft, renamed);
-              if (moved) {
-                next[key] = moved;
-                changed = true;
-              }
-            }
-            return changed ? next : d;
-          });
-        discardFlow(flow);
+        settle(flow, saved);
         await load();
         setActiveKey(`route-${saved.id}`);
         return saved;
@@ -203,7 +310,7 @@ export default function RoutesPage() {
         setSavingKey(null);
       }
     },
-    [byId, toast, discardFlow, load],
+    [byId, toast, settle, load],
   );
 
   /** Unsaved rules (new or changed) that are complete, in every workspace. */
@@ -212,11 +319,17 @@ export default function RoutesPage() {
   const saveAll = useCallback(async () => {
     setSavingAll(true);
     try {
-      for (const flow of savable) await saveFlow(flow);
+      const done = new Set<string>();
+      for (const flow of savable) {
+        if (done.has(flow.key)) continue;
+        const cards = cardsOf(flows, flow);
+        cards.forEach((c) => done.add(c.key));
+        await (cards.length > 1 ? saveCards(cards) : saveFlow(flow));
+      }
     } finally {
       setSavingAll(false);
     }
-  }, [savable, saveFlow]);
+  }, [savable, saveFlow, saveCards, flows]);
 
   const toggleEnabled = useCallback(
     async (route: Route, enabled: boolean) => {
@@ -230,18 +343,17 @@ export default function RoutesPage() {
     [toast],
   );
 
-  const remove = async (flow: Flow | null) => {
-    if (!flow) return;
-    if (flow.routeId === null) {
-      discardFlow(flow);
-      setDeleting(null);
-      return;
-    }
+  const deletingCards = deleting ? (deleting.all ? cardsOf(flows, deleting.flow) : [deleting.flow]) : [];
+  const remove = async () => {
+    if (!deleting) return;
+    const cards = deletingCards;
     try {
-      await api.routes.remove(flow.routeId);
-      toast({ title: `Deleted rule for ${flow.model}`, variant: "success" });
+      for (const card of cards) {
+        if (card.routeId !== null) await api.routes.remove(card.routeId);
+        discardFlow(card);
+      }
+      if (cards.some((c) => c.routeId !== null)) toast({ title: cards.length > 1 ? `Deleted the ${cards.length} rules for ${deleting.flow.model}` : `Deleted rule for ${deleting.flow.model}`, variant: "success" });
       setDeleting(null);
-      discardFlow(flow);
       setActiveKey(null);
       await load();
     } catch (err) {
@@ -287,6 +399,8 @@ export default function RoutesPage() {
       try {
         const saved = await api.gateway.update({ smart_auto_routing_enabled: enabled });
         setAutoRouting(saved.smart_auto_routing_enabled);
+        // deleting it again later shows the whole banner, not a badge folded the last time
+        setStrictFold(null);
         toast(
           enabled
             ? { title: "Smart Auto-Routing restored", description: "Every discovered model is reachable at /v1 again.", variant: "success" }
@@ -296,10 +410,19 @@ export default function RoutesPage() {
         toast({ title: enabled ? "Could not restore Smart Auto-Routing" : "Could not delete Smart Auto-Routing", description: err instanceof ApiError ? err.message : undefined, variant: "error" });
       }
     },
-    [toast],
+    [toast, setStrictFold],
   );
   const autoOn = autoRouting !== false;
   const enabledServers = liveBackends.filter((b) => b.is_enabled !== false).length;
+  const strict = autoRouting === false;
+  const unrouted = useMemo(() => unroutedModels(liveBackends, routes), [liveBackends, routes]);
+  const enabledRules = routes.filter((r) => r.is_enabled).length;
+  // Folded, and then more models become unreachable: the banner comes back, once (folding it again takes the new count).
+  useEffect(() => {
+    if (loading || !strict || !strictFold) return;
+    if (unrouted.length > strictFold.unreachable) setStrictFold(null);
+    else if (unrouted.length < strictFold.unreachable) setStrictFold({ unreachable: unrouted.length });
+  }, [loading, strict, strictFold, unrouted.length, setStrictFold]);
 
   // A workspace whose last rule was deleted or moved falls back to All Flows instead of an empty list.
   const shownWorkspace = cardWorkspace !== null && routes.some((r) => workspaceOf(r) === cardWorkspace) ? cardWorkspace : null;
@@ -340,6 +463,69 @@ export default function RoutesPage() {
     </Card>
   );
 
+  /** One saved rule as a card; `nested` = a row of a name's card (several rules, one per request type). */
+  const renderRule = (r: Route, nested = false) => {                  const flow = flowFromRoute(r);
+                  const changed = dirtyKeys.has(`route-${r.id}`);
+                  const sentence = describeFlow(flow, byId);
+                  const wakes = flow.kind === "direct" ? Boolean(flow.primary?.wake) || Boolean(flow.fallback?.wake) : flow.kind === "group" ? Boolean(flow.group?.members.some((s) => s.wake)) || Boolean(flow.fallback?.wake) : flow.race.some((s) => s.wake) || Boolean(flow.fallback?.wake);
+                  return (
+                    <motion.div key={r.id} layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+                      <Card className={`flex flex-wrap items-center gap-4 ${nested ? "rounded-none border-0 border-t border-border/60 bg-transparent px-4 py-3 shadow-none" : "p-4"} ${r.is_enabled ? "" : "opacity-60"}`} data-testid="rule-card">
+                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${flow.kind === "race" ? "bg-violet-500/15 text-violet-500" : flow.kind === "group" ? "bg-purple-500/15 text-purple-500" : flow.kind === "balancer" ? "bg-teal-500/15 text-teal-500" : "bg-emerald-500/15 text-emerald-500"}`}>{flow.kind === "race" ? <Trophy className="h-4 w-4" /> : flow.kind === "group" ? <Boxes className="h-4 w-4" /> : flow.kind === "balancer" ? <Scale className="h-4 w-4" /> : <Waypoints className="h-4 w-4" />}</div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {!nested && <span className="break-all font-mono text-sm font-semibold">{r.public_model_name}</span>}
+                            <Badge variant={flow.kind === "race" || flow.kind === "group" ? "violet" : "success"}>{flow.kind === "race" ? "race" : flow.kind === "group" ? `group · ${flow.group?.members.length ?? 0} servers` : flow.kind === "balancer" ? `load balancer · ${flow.race.length} backend${flow.race.length === 1 ? "" : "s"}` : flow.fallback ? "direct + fallback" : "direct"}</Badge>
+                            {!nested && r.public_model_name === CATCH_ALL && <Badge variant="muted" title="Applies to every model without a rule of its own, before Smart Auto-Routing">catch-all · after exact rules</Badge>}
+                            {changed && <Badge variant="warning">unsaved changes on the canvas</Badge>}
+                            {flow.kind === "race" && <Badge variant="violet" title={RACE_STRATEGIES.find((o) => o.value === (r.race_strategy ?? "complete"))?.hint}>{(RACE_STRATEGIES.find((o) => o.value === (r.race_strategy ?? "complete"))?.label ?? "").split(" (")[0]}</Badge>}
+                            {r.timeout_seconds ? (
+                              <Badge variant="warning">
+                                <Timer className="h-3 w-3" /> timeout {r.timeout_seconds}s
+                              </Badge>
+                            ) : null}
+                            {wakes && (
+                              <Badge variant="warning">
+                                <Zap className="h-3 w-3" /> wake on demand
+                              </Badge>
+                            )}
+                            {!r.is_enabled && <Badge variant="muted">disabled</Badge>}
+                            {!nested && (
+                              <Badge variant="muted" className="whitespace-nowrap" title="Workspace this rule is filed under (change it on the Visual builder)">
+                                <GitBranch className="h-3 w-3" /> {workspaceOf(r)}
+                              </Badge>
+                            )}
+                            <RuleScope flow={flow} byId={byId} />
+                          </div>
+                          <RuleSentence sentence={sentence} className="mt-1 text-muted-foreground" />
+                        </div>
+                        {canManage ? (
+                          <div className="flex items-center gap-2">
+                            <Switch checked={r.is_enabled} onCheckedChange={(v) => void toggleEnabled(r, v)} aria-label={`Toggle ${r.public_model_name}`} />
+                            <Button variant="ghost" size="icon-sm" aria-label="Edit rule" onClick={() => editRule(flow)}>
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button variant="ghost" size="icon-sm" aria-label="Delete rule" className="text-red-500 hover:text-red-500" onClick={() => setDeleting({ flow: flows.find((f) => f.key === flow.key) ?? flow, all: false })}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        ) : (
+                          <LockedBadge />
+                        )}
+                      </Card>
+                    </motion.div>
+                  );
+                  };
+  /** Saved rules by (workspace, name), in the order of their first rule: a name with several rules is one card. */
+  const ruleGroups = (list: Route[]): Route[][] => {
+    const groups = new Map<string, Route[]>();
+    for (const r of list) {
+      const id = `${workspaceOf(r)}\u0000${r.public_model_name}`;
+      groups.set(id, [...(groups.get(id) ?? []), r]);
+    }
+    // within a name: the rule for every other request type first, then by id
+    return [...groups.values()].map((rules) => [...rules].sort((a, b) => Number(Boolean(a.applies_to?.length)) - Number(Boolean(b.applies_to?.length)) || a.id - b.id));
+  };
   /** Rules in the order the engine evaluates them: exact model names first, a custom "*" catch-all after them. */
   const byPriority = (list: Route[]) => [...list].sort((a, b) => Number(a.public_model_name === CATCH_ALL) - Number(b.public_model_name === CATCH_ALL));
   /** The form edits direct and race rules; Group and Load Balancer rules are edited on the canvas. */
@@ -387,12 +573,25 @@ export default function RoutesPage() {
       });
 
   return (
-    <div className="grid gap-6">
+    <div className="grid grid-cols-1 gap-6">
       <EndpointBanner exampleModel={allModels[0]} compact />
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Model Routes</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-semibold tracking-tight">Model Routes</h1>
+            {strict && strictFold && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-500/50 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+                title="Show the strict-mode banner again"
+                onClick={() => setStrictFold(null)}
+                data-testid="strict-mode-badge"
+              >
+                <ShieldAlert className="h-3 w-3" aria-hidden /> Strict mode · {plural(unrouted.length, "model")} unreachable
+              </button>
+            )}
+          </div>
           <p className="text-sm text-muted-foreground">Custom rules for specific model names: fallbacks, wake-on-demand and server races. Everything else is routed automatically.</p>
         </div>
         {canManage ? (
@@ -423,21 +622,42 @@ export default function RoutesPage() {
             </p>
           </div>
         </div>
-      ) : (
-        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border-2 border-amber-500/60 bg-amber-500/10 p-4" data-testid="strict-routing-banner">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/20 text-amber-600 dark:text-amber-400">
-            <ShieldAlert className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 flex-1 text-sm">
-            <p className="font-medium">{STRICT_ROUTING_BANNER}</p>
-            <p className="mt-1 text-xs text-muted-foreground">{routes.filter((r) => r.is_enabled).length} enabled rule{routes.filter((r) => r.is_enabled).length === 1 ? "" : "s"} · {discoveredCount} discovered model{discoveredCount === 1 ? "" : "s"} without a rule are not reachable</p>
-          </div>
-          {admin ? (
-            <Button onClick={() => void setSmartAutoRouting(true)} className="bg-amber-500 text-white hover:bg-amber-400">
-              <Plus className="h-4 w-4" /> Restore Default Auto-Routing Rule
+      ) : strictFold ? null : (
+        <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-2" data-testid="strict-routing-banner">
+          <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
+          <p className="min-w-0 flex-1 text-sm">
+            <span className="font-medium">{STRICT_ROUTING_SUMMARY}</span>{" "}
+            <span className="whitespace-nowrap text-xs text-muted-foreground" data-testid="strict-routing-counts">
+              {plural(enabledRules, "enabled rule")} · {plural(unrouted.length, "model")} unreachable
+            </span>
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="ghost" size="sm" aria-expanded={strictDetails} aria-controls={strictDetails ? "strict-routing-details" : undefined} onClick={() => setStrictDetails((d) => !d)}>
+              Details <ChevronDown className={`h-3.5 w-3.5 transition-transform ${strictDetails ? "rotate-180" : ""}`} />
             </Button>
-          ) : (
-            <span className="text-xs text-muted-foreground">Ask an admin to restore it.</span>
+            {admin ? (
+              <Button size="sm" onClick={() => void setSmartAutoRouting(true)} className="bg-amber-500 text-white hover:bg-amber-400">
+                <Plus className="h-4 w-4" /> Restore Default Auto-Routing Rule
+              </Button>
+            ) : (
+              <span className="text-xs text-muted-foreground">Ask an admin to restore it.</span>
+            )}
+            <Button variant="outline" size="sm" title="Fold this banner into a badge next to the heading" onClick={() => setStrictFold({ unreachable: unrouted.length })}>
+              {admin ? "Keep strict mode" : "Collapse"}
+            </Button>
+          </div>
+          {strictDetails && (
+            <div id="strict-routing-details" className="grid basis-full gap-1 border-t border-amber-500/30 pt-2 text-xs" data-testid="strict-routing-details">
+              <p className="text-sm">{STRICT_ROUTING_BANNER}</p>
+              {unrouted.length ? (
+                <p className="text-muted-foreground">
+                  Unreachable: <span className="break-words font-mono text-foreground">{unrouted.slice(0, UNROUTED_SHOWN).join(", ")}</span>
+                  {unrouted.length > UNROUTED_SHOWN && ` and ${unrouted.length - UNROUTED_SHOWN} more`}
+                </p>
+              ) : (
+                <p className="text-muted-foreground">Every model your servers serve has a rule (or a * rule catches them).</p>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -470,7 +690,8 @@ export default function RoutesPage() {
                 onActivate={setActiveKey}
                 onSave={saveFlow}
                 onDiscard={discardFlow}
-                onDelete={(f) => setDeleting(f)}
+                onDelete={(f, scope) => setDeleting({ flow: f, all: scope === "trigger" })}
+                onSaveCards={saveCards}
                 onOpenBuilder={(workspace) => openBuilder(workspace === DEFAULT_WORKSPACE ? null : newFlow({ workspace }))}
                 onWorkspaceChange={trackWorkspace}
                 onDeleteWorkspace={deleteWorkspace}
@@ -522,56 +743,27 @@ export default function RoutesPage() {
               </div>
               <AnimatePresence initial={false}>
                 {draftCards(shownWorkspace)}
-                {byPriority(flowsInWorkspace(routes, shownWorkspace)).map((r) => {
-                  const flow = flowFromRoute(r);
-                  const changed = dirtyKeys.has(`route-${r.id}`);
-                  const sentence = describeFlow(flow, byId);
-                  const wakes = flow.kind === "direct" ? Boolean(flow.primary?.wake) || Boolean(flow.fallback?.wake) : flow.kind === "group" ? Boolean(flow.group?.members.some((s) => s.wake)) || Boolean(flow.fallback?.wake) : flow.race.some((s) => s.wake) || Boolean(flow.fallback?.wake);
-                  return (
-                    <motion.div key={r.id} layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
-                      <Card className={`flex flex-wrap items-center gap-4 p-4 ${r.is_enabled ? "" : "opacity-60"}`} data-testid="rule-card">
-                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${flow.kind === "race" ? "bg-violet-500/15 text-violet-500" : flow.kind === "group" ? "bg-purple-500/15 text-purple-500" : flow.kind === "balancer" ? "bg-teal-500/15 text-teal-500" : "bg-emerald-500/15 text-emerald-500"}`}>{flow.kind === "race" ? <Trophy className="h-4 w-4" /> : flow.kind === "group" ? <Boxes className="h-4 w-4" /> : flow.kind === "balancer" ? <Scale className="h-4 w-4" /> : <Waypoints className="h-4 w-4" />}</div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="break-all font-mono text-sm font-semibold">{r.public_model_name}</span>
-                            <Badge variant={flow.kind === "race" || flow.kind === "group" ? "violet" : "success"}>{flow.kind === "race" ? "race" : flow.kind === "group" ? `group · ${flow.group?.members.length ?? 0} servers` : flow.kind === "balancer" ? `load balancer · ${flow.race.length} backend${flow.race.length === 1 ? "" : "s"}` : flow.fallback ? "direct + fallback" : "direct"}</Badge>
-                            {r.public_model_name === CATCH_ALL && <Badge variant="muted" title="Applies to every model without a rule of its own, before Smart Auto-Routing">catch-all · after exact rules</Badge>}
-                            {changed && <Badge variant="warning">unsaved changes on the canvas</Badge>}
-                            {flow.kind === "race" && <Badge variant="violet" title={RACE_STRATEGIES.find((o) => o.value === (r.race_strategy ?? "complete"))?.hint}>{(RACE_STRATEGIES.find((o) => o.value === (r.race_strategy ?? "complete"))?.label ?? "").split(" (")[0]}</Badge>}
-                            {r.timeout_seconds ? (
-                              <Badge variant="warning">
-                                <Timer className="h-3 w-3" /> timeout {r.timeout_seconds}s
-                              </Badge>
-                            ) : null}
-                            {wakes && (
-                              <Badge variant="warning">
-                                <Zap className="h-3 w-3" /> wake on demand
-                              </Badge>
-                            )}
-                            {!r.is_enabled && <Badge variant="muted">disabled</Badge>}
-                            <Badge variant="muted" className="whitespace-nowrap" title="Workspace this rule is filed under (change it on the Visual builder)">
-                              <GitBranch className="h-3 w-3" /> {workspaceOf(r)}
-                            </Badge>
-                          </div>
-                          <RuleSentence sentence={sentence} className="mt-1 text-muted-foreground" />
+                {ruleGroups(byPriority(flowsInWorkspace(routes, shownWorkspace))).map((group) =>
+                  group.length === 1 ? (
+                    renderRule(group[0])
+                  ) : (
+                    <motion.div key={`name-${group[0].id}`} layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+                      <Card className="overflow-hidden" data-testid="rule-name-card">
+                        <div className="flex flex-wrap items-center gap-2 px-4 pt-3">
+                          <span className="break-all font-mono text-sm font-semibold">{group[0].public_model_name}</span>
+                          <Badge variant="info" title="One rule per request type: each request goes to the rule that handles its type, else the one for every other type">
+                            {group.length} rules · one per request type
+                          </Badge>
+                          {group[0].public_model_name === CATCH_ALL && <Badge variant="muted" title="Applies to every model without a rule of its own, before Smart Auto-Routing">catch-all · after exact rules</Badge>}
+                          <Badge variant="muted" className="whitespace-nowrap" title="Workspace these rules are filed under (change it on the Visual builder)">
+                            <GitBranch className="h-3 w-3" /> {workspaceOf(group[0])}
+                          </Badge>
                         </div>
-                        {canManage ? (
-                          <div className="flex items-center gap-2">
-                            <Switch checked={r.is_enabled} onCheckedChange={(v) => void toggleEnabled(r, v)} aria-label={`Toggle ${r.public_model_name}`} />
-                            <Button variant="ghost" size="icon-sm" aria-label="Edit rule" onClick={() => editRule(flow)}>
-                              <Pencil className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button variant="ghost" size="icon-sm" aria-label="Delete rule" className="text-red-500 hover:text-red-500" onClick={() => setDeleting(flow)}>
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        ) : (
-                          <LockedBadge />
-                        )}
+                        <div className="mt-2 grid">{group.map((r) => renderRule(r, true))}</div>
                       </Card>
                     </motion.div>
-                  );
-                })}
+                  ),
+                )}
               </AnimatePresence>
               {/* the default rule is evaluated last, after every custom rule: listed last too */}
               {autoOn && (shownWorkspace === null || shownWorkspace === DEFAULT_WORKSPACE) && autoCard}
@@ -609,11 +801,17 @@ export default function RoutesPage() {
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(o) => !o && setDeleting(null)}
-        title={`Delete the rule for ${deleting?.model ?? ""}?`}
-        description="Requests for this model fall back to smart auto-routing (or 404 if no server hosts it)."
+        title={deletingCards.length > 1 ? `Delete the ${deletingCards.length} rules for ${deleting?.flow.model ?? ""}?` : `Delete the rule for ${deleting?.flow.model ?? ""}${deleting?.flow.appliesTo?.length ? ` (${scopeLabel(deleting.flow.appliesTo)})` : ""}?`}
+        description={
+          deletingCards.length > 1
+            ? `Every card of this trigger goes: ${deletingCards.map((c) => scopeLabel(c.appliesTo)).join("; ")}. Requests for this model fall back to smart auto-routing (or 404 if no server hosts it).`
+            : cardsOf(flows, deleting?.flow ?? newFlow()).length > 1
+              ? "Its request types go to the other rules of this name if one handles every other request type, else to smart auto-routing."
+              : "Requests for this model fall back to smart auto-routing (or 404 if no server hosts it)."
+        }
         confirmLabel="Delete"
         destructive
-        onConfirm={() => remove(deleting)}
+        onConfirm={() => remove()}
       />
     </div>
   );

@@ -1,8 +1,10 @@
-/* Media endpoints in the UI: server capabilities, the media presets of the backend modal and the endpoint icons of
- * the topology and the request log. Mirrors the backend's app/services/endpoints.py and app/db/models.py. */
-import type { Backend, Capability, ProviderType } from "@/lib/api";
+/* Server capabilities and the endpoint icons of the topology and the request log. The endpoint table mirrors the
+ * backend's app/services/endpoints.py; which provider may serve what comes from the server's capability matrix
+ * (lib/providers.ts), never from a copy here. */
+import { modelNamesOf, type Backend, type Capability, type ProviderType } from "@/lib/api";
+import { providerSupport, type ProviderMatrix } from "@/lib/providers";
 
-export const CAPABILITIES: Capability[] = ["chat", "completions", "embeddings", "stt", "tts", "image", "video"];
+export const CAPABILITIES: Capability[] = ["chat", "completions", "embeddings", "classify", "stt", "tts", "image", "video"];
 /** What every server is sent unless told otherwise: an upgraded install keeps exactly these. */
 export const TEXT_CAPABILITIES: Capability[] = ["chat", "completions", "embeddings"];
 
@@ -10,28 +12,31 @@ export const CAPABILITY_META: Record<Capability, { label: string; short: string;
   chat: { label: "Chat", short: "Chat", icon: "💬", endpoints: "/v1/chat/completions" },
   completions: { label: "Completions", short: "Completions", icon: "📝", endpoints: "/v1/completions" },
   embeddings: { label: "Embeddings", short: "Embeddings", icon: "🧮", endpoints: "/v1/embeddings" },
+  classify: { label: "Classification", short: "Classify", icon: "🏷️", endpoints: "/v1/classify" },
   stt: { label: "Speech to text", short: "STT", icon: "🎤", endpoints: "/v1/audio/transcriptions, /v1/audio/translations" },
   tts: { label: "Text to speech", short: "TTS", icon: "🔊", endpoints: "/v1/audio/speech" },
   image: { label: "Images", short: "Image", icon: "🖼️", endpoints: "/v1/images/generations, /v1/images/edits" },
   video: { label: "Video (experimental)", short: "Video", icon: "🎬", endpoints: "/v1/videos" },
 };
 
-/** What a provider's transport can serve at all (the Anthropic / Gemini translators speak text only). */
-const PROVIDER_CAPABILITIES: Partial<Record<ProviderType, Capability[]>> = {
-  anthropic: TEXT_CAPABILITIES,
-  gemini: TEXT_CAPABILITIES,
-  piper: ["tts"],
-  voicebox: ["stt", "tts"],
-  whispercpp: ["stt"],
-};
-const PROVIDER_DEFAULTS: Partial<Record<ProviderType, Capability[]>> = { piper: ["tts"], voicebox: ["stt", "tts"], whispercpp: ["stt"] };
-
-export function providerCapabilities(provider: ProviderType): Capability[] {
-  return PROVIDER_CAPABILITIES[provider] ?? CAPABILITIES;
+/** What a `provider` server may be given. Until the matrix has loaded everything is offered (the server decides). */
+export function providerCapabilities(provider: ProviderType, matrix: ProviderMatrix | null): Capability[] {
+  return providerSupport(matrix, provider)?.allowed ?? CAPABILITIES;
 }
 
-export function defaultCapabilities(provider: ProviderType): Capability[] {
-  return PROVIDER_DEFAULTS[provider] ?? TEXT_CAPABILITIES;
+/** What the form ticks for a new `provider` server. */
+export function defaultCapabilities(provider: ProviderType, matrix: ProviderMatrix | null): Capability[] {
+  return providerSupport(matrix, provider)?.default ?? TEXT_CAPABILITIES;
+}
+
+/** What a `provider` server without stored capabilities (NULL) is sent. */
+export function implicitCapabilities(provider: ProviderType, matrix: ProviderMatrix | null): Capability[] {
+  return providerSupport(matrix, provider)?.implicit ?? TEXT_CAPABILITIES;
+}
+
+/** Why `provider` servers are not offered `capability` ("" while it is offered or the matrix is not loaded). */
+export function capabilityReason(provider: ProviderType, capability: Capability, matrix: ProviderMatrix | null): string {
+  return providerSupport(matrix, provider)?.reasons[capability] ?? "";
 }
 
 /** Known names, each once, in CAPABILITIES order. */
@@ -46,20 +51,42 @@ export function sameCapabilities(a: readonly string[], b: readonly string[]): bo
   return x.length === y.length && x.every((c, i) => c === y[i]);
 }
 
-/** What a server is sent: its stored capabilities, or its provider's default. */
-export function capabilitiesOf(backend: Pick<Backend, "provider_type" | "capabilities">): Capability[] {
-  return backend.capabilities?.length ? canonicalCapabilities(backend.capabilities) : defaultCapabilities(backend.provider_type);
+/** What a server is sent: its stored capabilities, or what its provider sends a server without any. */
+export function capabilitiesOf(backend: Pick<Backend, "provider_type" | "capabilities">, matrix: ProviderMatrix | null = null): Capability[] {
+  return backend.capabilities?.length ? canonicalCapabilities(backend.capabilities) : implicitCapabilities(backend.provider_type, matrix);
 }
 
-/** The value saved: null while the ticks equal the provider's default, so a server nobody customised stays NULL. */
-export function capabilitiesForSave(provider: ProviderType, ticked: readonly Capability[]): Capability[] | null {
-  return sameCapabilities(ticked, defaultCapabilities(provider)) ? null : canonicalCapabilities(ticked);
+/** The value saved: null while the ticks equal what NULL means for the provider, so a server nobody customised stays
+ * NULL (and an upgraded one keeps exactly what it was sent). */
+export function capabilitiesForSave(provider: ProviderType, ticked: readonly Capability[], matrix: ProviderMatrix | null): Capability[] | null {
+  return sameCapabilities(ticked, implicitCapabilities(provider, matrix)) ? null : canonicalCapabilities(ticked);
 }
 
-export function capabilityProblems(provider: ProviderType, ticked: readonly Capability[], providerLabel: string = provider): string[] {
+/**
+ * Why the ticks cannot be saved. Only what is added is checked against the matrix: `kept` (what the server is sent
+ * now, when its provider stays) may stay even when the matrix no longer offers it, exactly as the server decides.
+ */
+export function capabilityProblems(
+  provider: ProviderType,
+  ticked: readonly Capability[],
+  matrix: ProviderMatrix | null,
+  providerLabel: string = provider,
+  kept: readonly Capability[] = [],
+): string[] {
   if (!ticked.length) return ["Pick at least one capability (disable the server to stop sending it requests)."];
-  const unsupported = ticked.filter((c) => !providerCapabilities(provider).includes(c));
+  const allowed = providerCapabilities(provider, matrix);
+  const unsupported = ticked.filter((c) => !allowed.includes(c) && !kept.includes(c));
   return unsupported.length ? [`${providerLabel} servers cannot serve ${unsupported.map((c) => CAPABILITY_META[c].label).join(", ")}.`] : [];
+}
+
+/** Capabilities a server is sent that the matrix no longer offers its provider: they keep working, the UI marks them.
+ * A server that only has what NULL always meant for its provider is not marked (nothing was customised). */
+export function outdatedCapabilities(backend: Pick<Backend, "provider_type" | "capabilities">, matrix: ProviderMatrix | null): Capability[] {
+  const support = providerSupport(matrix, backend.provider_type);
+  if (!support) return [];
+  const caps = capabilitiesOf(backend, matrix);
+  if (sameCapabilities(caps, support.implicit)) return [];
+  return caps.filter((c) => !support.allowed.includes(c));
 }
 
 /** Capability chips a backend card shows: none for a plain LLM server (chat, completions, embeddings). */
@@ -83,6 +110,7 @@ const ENDPOINT_CAPABILITY: Record<string, Capability> = {
   chat: "chat",
   completions: "completions",
   embeddings: "embeddings",
+  classify: "classify",
   "audio.transcriptions": "stt",
   "audio.translations": "stt",
   "audio.speech": "tts",
@@ -92,6 +120,7 @@ const ENDPOINT_CAPABILITY: Record<string, Capability> = {
 };
 
 const ENDPOINT_LABEL: Record<string, string> = {
+  classify: "Classification",
   "audio.transcriptions": "Transcription",
   "audio.translations": "Translation",
   "audio.speech": "Speech",
@@ -105,7 +134,8 @@ export function endpointCapability(endpoint: string | null | undefined): Capabil
   return endpoint ? (ENDPOINT_CAPABILITY[endpoint] ?? null) : null;
 }
 
-/** The icon a media request carries on the topology and in the request log; null for chat and other text requests. */
+/** The icon a media or classification request carries on the topology and in the request log; null for chat,
+ * completions and embeddings. */
 export function endpointIcon(endpoint: string | null | undefined): string | null {
   const capability = endpointCapability(endpoint);
   return capability && !TEXT_CAPABILITIES.includes(capability) ? CAPABILITY_META[capability].icon : null;
@@ -115,50 +145,126 @@ export function endpointLabel(endpoint: string | null | undefined): string {
   return (endpoint && ENDPOINT_LABEL[endpoint]) ?? "";
 }
 
-// ---------------------------------------------------------------------------- presets
-export interface BackendPreset {
-  id: string;
-  label: string;
-  provider: ProviderType;
-  /** Suggested server name when the Name field is still empty. */
-  name: string;
-  /** A cloud API's base URL is filled in; a local server's address only shows as a placeholder. */
-  baseUrl: string;
-  placeholderUrl: string;
-  healthPath: string;
-  capabilities: Capability[];
-  manualModels: string[];
-  hint: string;
+// ---------------------------------------------------------------------------- what a rule handles
+/** "Chat, Text to speech": the request types a rule (a card) handles; "All request types" for none (NULL). */
+export function scopeLabel(scope: readonly Capability[] | null | undefined): string {
+  if (!scope?.length) return "All request types";
+  return canonicalCapabilities(scope).map((c) => CAPABILITY_META[c].label).join(", ");
 }
 
-export const MEDIA_PRESETS: BackendPreset[] = [
-  {
-    id: "speaches", label: "Speaches (speech to text + text to speech)", provider: "openai_compat", name: "speaches", baseUrl: "", placeholderUrl: "e.g. http://localhost:8000",
-    healthPath: "/health", capabilities: ["stt", "tts"], manualModels: [],
-    hint: "OpenAI-compatible faster-whisper and Kokoro / Piper server: its models are discovered from /v1/models. Also fits faster-whisper-server, openedai-speech, Kokoro-FastAPI and LocalAI.",
-  },
-  {
-    id: "piper", label: "Piper (text to speech)", provider: "piper", name: "piper", baseUrl: "", placeholderUrl: "e.g. http://localhost:5000",
-    healthPath: "/health", capabilities: ["tts"], manualModels: [],
-    hint: "piper1-gpl HTTP server (python3 -m piper_tts.http_server). Voices are discovered from /voices and routed as models: the model picks the voice (a request's `voice` is ignored); it returns WAV only.",
-  },
-  {
-    id: "voicebox", label: "Voicebox (text to speech + speech to text)", provider: "voicebox", name: "voicebox", baseUrl: "", placeholderUrl: "e.g. http://localhost:17493",
-    healthPath: "/health", capabilities: ["stt", "tts"], manualModels: [],
-    hint: "Uses Voicebox's OpenAI-compatible routes (voice = a voice profile name or id), and its native API on older builds.",
-  },
-  {
-    id: "whispercpp", label: "whisper.cpp server (speech to text)", provider: "whispercpp", name: "whisper-cpp", baseUrl: "", placeholderUrl: "e.g. http://localhost:8080",
-    healthPath: "/health", capabilities: ["stt"], manualModels: ["whisper-1"],
-    hint: "whisper.cpp has no model list: the names clients ask for (e.g. whisper-1) go under Manual models.",
-  },
-  {
-    id: "openai-media", label: "OpenAI (audio + images)", provider: "openai", name: "openai-media", baseUrl: "https://api.openai.com", placeholderUrl: "https://api.openai.com",
-    healthPath: "/v1/models", capabilities: ["stt", "tts", "image"], manualModels: [],
-    hint: "Transcription, speech and image generation on api.openai.com. Tick Chat too to also send it chat requests.",
-  },
+/** How a server fits a rule's scope: `missing` = what of the scope it cannot serve; `none` = it serves none of it (a
+ * request the rule routes always skips it). Every server fits a rule for all requests. */
+export function scopeFit(backend: Pick<Backend, "provider_type" | "capabilities"> | undefined, scope: readonly Capability[] | null | undefined): { fit: "full" | "partial" | "none"; missing: Capability[] } {
+  if (!backend || !scope?.length) return { fit: "full", missing: [] };
+  const caps = capabilitiesOf(backend);
+  const missing = canonicalCapabilities(scope).filter((c) => !caps.includes(c));
+  return { fit: missing.length === 0 ? "full" : missing.length === scope.length ? "none" : "partial", missing };
+}
+
+/** Why a server is greyed out for a scope, or why some of its requests skip it ("" when it fits). */
+export function scopeFitReason(name: string, fit: ReturnType<typeof scopeFit>): string {
+  if (fit.fit === "full") return "";
+  const what = fit.missing.map((c) => CAPABILITY_META[c].label).join(", ");
+  return fit.fit === "none" ? `${name} cannot serve ${what}` : `${what} requests will skip ${name} (it cannot serve them)`;
+}
+
+/** What a server's names are, for the model pickers: voices on a speech server, classifiers on a classifier, ... */
+export function modelKind(backend: Pick<Backend, "provider_type" | "capabilities"> | undefined): string {
+  if (!backend) return "model";
+  const caps = capabilitiesOf(backend);
+  if (caps.length === 1 && caps[0] === "tts") return "voice";
+  if (caps.length === 1 && caps[0] === "classify") return "classifier";
+  if (caps.every((c) => c === "embeddings" || c === "classify")) return caps.length === 1 ? "embedding model" : "embedding / classifier";
+  if (caps.every((c) => c === "stt")) return "speech model";
+  if (caps.every((c) => c === "image")) return "image model";
+  return "model";
+}
+
+// ---------------------------------------------------------------------------- what a trigger takes
+/** The request types a trigger's "Request types" chips offer, in order: chat and completions are one type there. */
+export type RequestType = "chat" | "embeddings" | "classify" | "stt" | "tts" | "image" | "video";
+
+export const REQUEST_TYPES: Array<{ id: RequestType; label: string; short: string; icon: string; capabilities: Capability[]; name: "model" | "voice" | "classifier" }> = [
+  { id: "chat", label: "Chat & completions", short: "Chat", icon: CAPABILITY_META.chat.icon, capabilities: ["chat", "completions"], name: "model" },
+  { id: "embeddings", label: "Embeddings", short: "Embeddings", icon: CAPABILITY_META.embeddings.icon, capabilities: ["embeddings"], name: "model" },
+  { id: "classify", label: "Classification", short: "Classify", icon: CAPABILITY_META.classify.icon, capabilities: ["classify"], name: "classifier" },
+  { id: "stt", label: "Speech to text", short: "STT", icon: CAPABILITY_META.stt.icon, capabilities: ["stt"], name: "model" },
+  { id: "tts", label: "Text to speech", short: "TTS", icon: CAPABILITY_META.tts.icon, capabilities: ["tts"], name: "voice" },
+  { id: "image", label: "Images", short: "Images", icon: CAPABILITY_META.image.icon, capabilities: ["image"], name: "model" },
+  { id: "video", label: "Video", short: "Video", icon: CAPABILITY_META.video.icon, capabilities: ["video"], name: "model" },
 ];
 
-export function presetById(id: string): BackendPreset | undefined {
-  return MEDIA_PRESETS.find((p) => p.id === id);
+/** A request type's chip for a trigger taking `scope` (null = every request type): on, off, or "mixed" (chat without
+ * completions, or the other way round). Only what `offered` names counts (a server serving chat alone shows
+ * "Chat & completions" on). */
+export function requestTypeState(scope: readonly Capability[] | null, type: RequestType, offered?: readonly Capability[]): boolean | "mixed" {
+  const caps = REQUEST_TYPES.find((t) => t.id === type)!.capabilities.filter((c) => !offered || offered.includes(c));
+  if (scope === null) return true;
+  const on = caps.filter((c) => scope.includes(c)).length;
+  return on === 0 ? false : on === caps.length ? true : "mixed";
+}
+
+/** The request types a scope takes, in chip order (null = all of them). */
+export function requestTypesOf(scope: readonly Capability[] | null): Array<(typeof REQUEST_TYPES)[number]> {
+  return REQUEST_TYPES.filter((t) => scope === null || t.capabilities.some((c) => scope.includes(c)));
+}
+
+/** Capabilities as the trigger's chips name them, in chip order: chat and completions together are "Chat &
+ * completions", either one alone keeps its own name. */
+export function requestTypeParts(capabilities: readonly Capability[]): Array<{ label: string; short: string; icon: string }> {
+  const set = canonicalCapabilities(capabilities);
+  const parts: Array<{ label: string; short: string; icon: string }> = [];
+  for (const type of REQUEST_TYPES) {
+    const mine = type.capabilities.filter((c) => set.includes(c));
+    if (mine.length === type.capabilities.length) parts.push({ label: type.label, short: type.short, icon: type.icon });
+    else parts.push(...mine.map((c) => ({ label: CAPABILITY_META[c].label, short: CAPABILITY_META[c].short, icon: CAPABILITY_META[c].icon })));
+  }
+  return parts;
+}
+
+/** "Chat & completions, Text to speech" (or "Chat · TTS" short). */
+export function requestTypesLabel(capabilities: readonly Capability[], short = false): string {
+  return requestTypeParts(capabilities)
+    .map((p) => (short ? p.short : p.label))
+    .join(short ? " · " : ", ");
+}
+
+/** Model pickers' suggestions: names grouped by request type, each tagged with what it is (model, voice, classifier). */
+export interface ModelSuggestions {
+  options: string[];
+  groups: Array<{ label: string; options: string[] }>;
+  tags: Record<string, string>;
+}
+
+type NamedBackend = Pick<Backend, "provider_type" | "capabilities" | "discovered_models" | "manual_models"> & { is_enabled?: boolean };
+
+/**
+ * The names of every enabled server that serves one of the request types of `scope` (null = every type), grouped by
+ * type in chip order: a name is listed once, under the first of those types one of its servers serves. `extra` (the
+ * names of routing rules) comes last, and only while every request type is taken.
+ */
+export function modelSuggestions(backends: readonly NamedBackend[], scope: readonly Capability[] | null, extra: readonly string[] = []): ModelSuggestions {
+  const placed = new Set<string>();
+  const groups: ModelSuggestions["groups"] = [];
+  const tags: Record<string, string> = {};
+  const enabled = backends.filter((b) => b.is_enabled !== false);
+  for (const type of requestTypesOf(scope)) {
+    const serving = enabled.filter((b) => capabilitiesOf(b).some((c) => type.capabilities.includes(c) && (scope === null || scope.includes(c))));
+    const names = [...new Set(serving.flatMap((b) => modelNamesOf(b)))].filter((n) => !placed.has(n)).sort((a, b) => a.localeCompare(b));
+    if (!names.length) continue;
+    for (const name of names) {
+      placed.add(name);
+      tags[name] = serving.some((b) => (b.discovered_models ?? []).includes(name)) ? type.name : `${type.name} · manual`;
+    }
+    groups.push({ label: type.label, options: names });
+  }
+  const rest = scope === null ? [...new Set(extra)].filter((n) => !placed.has(n)).sort((a, b) => a.localeCompare(b)) : [];
+  if (rest.length) groups.push({ label: "Routing rules", options: rest });
+  return { options: groups.flatMap((g) => g.options), groups, tags };
+}
+
+/** "Model on Server" suggestions: the server's names under the first request type of `scope` it serves; none when it
+ * serves none of them (a name can still be typed). */
+export function serverSuggestions(backend: NamedBackend | undefined, scope: readonly Capability[] | null): ModelSuggestions {
+  return backend ? modelSuggestions([{ ...backend, is_enabled: true }], scope) : { options: [], groups: [], tags: {} };
 }

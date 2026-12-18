@@ -45,7 +45,7 @@ def test_every_endpoint_names_its_capability():
 async def test_capabilities_default_to_the_provider_and_are_stored_canonically(app, admin_client, make_backend, fake_transport):
     plain, _ = await _server(make_backend, fake_transport, "plain")
     assert plain["capabilities"] == ["chat", "completions", "embeddings"] and plain["manual_models"] is None
-    tuned, _ = await _server(make_backend, fake_transport, "tuned", capabilities=["tts", "stt", "stt", "chat"], manual_models=[" whisper-1 ", "", "whisper-1", "tts-1"])
+    tuned, _ = await _server(make_backend, fake_transport, "tuned", provider_type="openai_compat", capabilities=["tts", "stt", "stt", "chat"], manual_models=[" whisper-1 ", "", "whisper-1", "tts-1"])
     assert tuned["capabilities"] == ["chat", "stt", "tts"] and tuned["manual_models"] == ["whisper-1", "tts-1"]
     async with app.state.db.session_factory() as session:
         rows = {b.name: b for b in (await session.execute(select(BackendServer))).scalars()}
@@ -75,9 +75,9 @@ async def test_invalid_capabilities_and_manual_models_are_rejected(admin_client,
 
 
 async def test_changing_the_provider_checks_the_stored_capabilities(admin_client, make_backend, fake_transport):
-    backend, _ = await _server(make_backend, fake_transport, "mixed", capabilities=["chat", "image"])
+    backend, _ = await _server(make_backend, fake_transport, "mixed", provider_type="openai_compat", capabilities=["chat", "video"])
     resp = await admin_client.put(f"/api/admin/backends/{backend['id']}", json={"provider_type": "gemini", "base_url": "http://mixed.local:8080"})
-    assert resp.status_code == 422 and "gemini servers cannot serve image" in resp.text
+    assert resp.status_code == 422 and "gemini servers cannot serve video" in resp.text
     resp = await admin_client.put(f"/api/admin/backends/{backend['id']}", json={"provider_type": "gemini", "capabilities": ["chat"]})
     assert resp.status_code == 200 and resp.json()["capabilities"] == ["chat"]
 

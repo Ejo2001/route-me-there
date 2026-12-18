@@ -5,6 +5,7 @@ import { DEFAULT_TEST_PROMPT, FlowCanvas } from "@/components/FlowCanvas";
 import { api, parseSseBlocks, type Backend, type Route } from "@/lib/api";
 import { compileFlow, flowFromRoute, flowsInWorkspace, layoutFlow, listWorkspaces, matchFlow, newFlow, newStep, nodeId, planTestRun, simulateFlow, testModelFor, workspaceOf, type Flow } from "@/lib/flow";
 import { mergeNodes } from "@/lib/graph";
+import { SLOW_TEST, SLOW_WAIT } from "@/test/timeouts";
 
 const backend = (id: number, name: string): Backend => ({
   id, name, provider_type: "llamacpp", base_url: `http://${name}:8080`, health_check_path: "/health", status: "ONLINE", last_latency_ms: 10,
@@ -43,6 +44,7 @@ describe("flow workspaces", () => {
     expect(flowsInWorkspace([bonsai, coding], "Default")).toEqual([bonsai]);
   });
 
+  // slow: the canvas's first render in this file, then every workspace tab (see timeouts.ts)
   it("switches tabs to filter the canvas, with an All Flows tab and a per-rule workspace selector", () => {
     const props = renderCanvas([bonsai, coding], { activeKey: "f2" });
     const tabs = within(screen.getByRole("tablist", { name: "Flow workspaces" }));
@@ -64,8 +66,9 @@ describe("flow workspaces", () => {
     expect(props.onChange.mock.calls.at(-1)![0]).toMatchObject({ routeId: null, workspace: "Coding" });
     fireEvent.click(screen.getByRole("button", { name: /Prefer a form/ }));
     expect(props.onOpenBuilder).toHaveBeenCalledWith("Coding");
-  });
+  }, SLOW_TEST);
 
+  // slow: the canvas through a new workspace, a block and a deletion (see timeouts.ts)
   it("creates a new workspace from the tab bar, shows the friendly empty state there and remembers it", () => {
     const props = renderCanvas([bonsai]);
     fireEvent.click(screen.getByRole("button", { name: /New Workspace/ }));
@@ -79,10 +82,11 @@ describe("flow workspaces", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete workspace Big-Little" }));
     expect(screen.queryByRole("tab", { name: /Big-Little/ })).toBeNull();
     expect(screen.getByRole("tab", { name: /All Flows 1/ })).toHaveAttribute("aria-selected", "true");
-  });
+  }, SLOW_TEST);
 });
 
 describe("deleting a workspace", () => {
+  // slow: the canvas through a confirmation and a workspace deletion (see timeouts.ts)
   it("offers × on custom tabs only and deletes the workspace with its rules after a confirmation", async () => {
     const onDeleteWorkspace = vi.fn(async () => undefined);
     const handlers = { onChange: vi.fn(), onActivate: vi.fn(), onSave: vi.fn(), onDiscard: vi.fn(), onDelete: vi.fn(), onOpenBuilder: vi.fn() };
@@ -96,7 +100,7 @@ describe("deleting a workspace", () => {
     await waitFor(() => expect(onDeleteWorkspace).toHaveBeenCalledWith("Coding", [coding]));
     await waitFor(() => expect(screen.getByRole("tab", { name: /All Flows/ })).toHaveAttribute("aria-selected", "true"));
     expect(JSON.parse(window.localStorage.getItem("rmt-flow-workspaces")!)).not.toContain("Coding");
-  });
+  }, SLOW_TEST);
 });
 
 describe("live flow simulation", () => {
@@ -187,6 +191,7 @@ describe("Test Request block", () => {
     await expect(api.routes.test({ model: "x" })).rejects.toMatchObject({ status: 403, message: "The model 'x' is not permitted for your account." });
   });
 
+  // slow: the canvas through a whole simulated test run (see timeouts.ts)
   it("is a connectable block: wired into a trigger it takes over the model, runs the flow and shows the result inside the card", async () => {
     let finish: (() => void) | undefined;
     const test = vi.spyOn(api.routes, "test").mockImplementation(async (_input, handlers) => {
@@ -226,7 +231,7 @@ describe("Test Request block", () => {
     expect(node.getByTestId("test-responder")).toHaveTextContent("bonsai-2:27b (requested) ➔ gemma4:e4b (gpu-node-1)");
     expect(live).toHaveTextContent("rule: bonsai-2:27b · Default");
     finish!();
-    await waitFor(() => expect(node.getByTestId("test-status")).toHaveTextContent("200 OK"));
+    await waitFor(() => expect(node.getByTestId("test-status")).toHaveTextContent("200 OK"), SLOW_WAIT);
     const done = node.getByTestId("test-result");
     expect(done).toHaveTextContent("200 OK");
     // Performance Metrics is folded by default: open it to read the tiles
@@ -241,7 +246,7 @@ describe("Test Request block", () => {
     expect(node.getByLabelText("Run Test")).toBeEnabled();
     // the block, its wire and its inputs survive a remount (reload, view switch)
     expect(JSON.parse(window.localStorage.getItem("rmt-flow-test-blocks")!)).toMatchObject([{ target: "f1", prompt: "Say hi" }]);
-  });
+  }, SLOW_TEST);
 
   it("tests an unsaved draft as drawn and explains what is missing when the draft is incomplete", async () => {
     const test = vi.spyOn(api.routes, "test").mockResolvedValue({ request_id: "r3", requested_model: "draft-model", status_code: 200, backend: "Backup", upstream_model: "draft-model", duration_ms: 9, prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 });

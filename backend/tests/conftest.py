@@ -55,7 +55,7 @@ def fake_hardware(monkeypatch) -> FakePsutil:
 
 
 @pytest.fixture
-def settings(tmp_path, monkeypatch) -> Settings:
+def settings(request, tmp_path, monkeypatch) -> Settings:
     data_dir = tmp_path / "data"
     monkeypatch.setenv("RMT_DATA_DIR", str(data_dir))
     monkeypatch.setenv("TLS_ENABLED", "false")
@@ -65,6 +65,10 @@ def settings(tmp_path, monkeypatch) -> Settings:
     monkeypatch.setenv("WOL_POLL_INTERVAL_SECONDS", "0.05")
     monkeypatch.setenv("FRONTEND_DIST", str(tmp_path / "no-dist"))
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    # Tests marked `external_db` run against RMT_TEST_DATABASE_URL when it is set (CI: PostgreSQL and MySQL service
+    # containers); every other test, and these without it, use a SQLite file of their own.
+    if os.environ.get("RMT_TEST_DATABASE_URL") and request.node.get_closest_marker("external_db") is not None:
+        monkeypatch.setenv("DATABASE_URL", os.environ["RMT_TEST_DATABASE_URL"])
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.delenv("RMT_SECRET_KEY", raising=False)
     reset_settings_cache()

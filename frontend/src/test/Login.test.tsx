@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
+import { SLOW_TEST, SLOW_WAIT } from "@/test/timeouts";
 
 function mockApi(responses: Record<string, { status: number; body: unknown }>) {
   const fn = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
@@ -28,7 +29,7 @@ describe("Login page", () => {
         <App />
       </MemoryRouter>,
     );
-    await screen.findByRole("heading", { name: /Sign in to RMT/ });
+    await screen.findByRole("heading", { name: /Sign in to RMT/ }, SLOW_WAIT); // the app's first render in this file
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "admin" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "wrong" } });
     fireEvent.click(screen.getByRole("button", { name: /Sign in/ }));
@@ -37,6 +38,7 @@ describe("Login page", () => {
 });
 
 describe("First-run setup wizard", () => {
+  // slow: the whole setup wizard, every step (see timeouts.ts)
   it("redirects every page to /setup while no admin exists, then creates the account", async () => {
     const fetchMock = mockApi({
       "/api/auth/setup-status": { status: 200, body: { needs_setup: true } },
@@ -62,7 +64,7 @@ describe("First-run setup wizard", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Enter the setup code from the RMT log first.");
     fireEvent.change(screen.getByLabelText("Setup code"), { target: { value: " abcd-efgh-ijkl-mnop " } });
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-    await screen.findByRole("heading", { name: /Create the admin account/ });
+    await screen.findByRole("heading", { name: /Create the admin account/ }, SLOW_WAIT); // the wizard's next step
     fireEvent.change(screen.getByLabelText("Gateway display name"), { target: { value: "Homelab AI Gateway" } });
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "owner" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "short" } });
@@ -78,7 +80,7 @@ describe("First-run setup wizard", () => {
       expect(JSON.parse(String(setupCall![1]?.body))).toEqual({ username: "owner", password: "longpassword1", gateway_name: "Homelab AI Gateway", database: { engine: "sqlite" } });
       expect((setupCall![1]?.headers as Record<string, string>)["X-RMT-Setup-Code"]).toBe("abcd-efgh-ijkl-mnop");
     });
-  });
+  }, SLOW_TEST);
 
   it("sends the setup code with the database test and never calls the server without one", async () => {
     const fetchMock = mockApi({

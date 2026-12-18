@@ -18,7 +18,8 @@ backend/  FastAPI (async) + SQLAlchemy 2.0 async + httpx         frontend/  Reac
    app/services/ports.py InferenceApp: /v1-only ASGI wrapper        src/lib/api.ts        typed client + endpointUrls()
    app/services/alias.py /api/<slug>/v1 alias + admin-port guard    src/lib/events.ts     pure realtime reducer (in-flight streams)
    app/api/v1_proxy.py  authorize_request: keys, quotas, ACLs       src/lib/flow.ts       pure flow model + layout + compile
-   app/api/v1_media.py  /v1/audio/*, /v1/images/*, /v1/videos       src/lib/media.ts      capabilities, presets, endpoint icons
+   app/api/v1_media.py  /v1/audio/*, /v1/images/*, /v1/videos       src/lib/media.ts      capabilities, scopes, endpoint icons
+   app/db/provider_matrix.py  capability matrix per provider        src/lib/providers.ts  the matrix, read from the API
    app/services/router_engine.py  routing / fallback / race         src/components/FlowCanvas.tsx   visual builder
    app/services/proxy_stream.py   httpx transport (passthrough)     src/components/TopologyGraph.tsx live topology
    app/services/translators.py    Anthropic / Gemini / Ollama       src/components/EndpointBanner.tsx URLs + Quick Connect
@@ -50,7 +51,7 @@ disabled (`API_PORT=0`, `API_ENABLED=false`, or same port as the admin listener)
 ### Request path (`/v1/*`)
 `v1_proxy.authenticate_api_key` → `ClientIdentity` (API key + owning user, or anonymous when
 `require_api_keys` is off) → key validity / expiry / max uses / rpm (in-memory sliding window) / rpd & token quotas
-(SQL aggregates over `request_logs`) / user quotas → model ACL (`403 model_not_permitted`) → `ProxyRequest` (carries
+(SQL aggregates over `request_logs`) / user quotas (`enforce_user_quotas`, shared with the live test) → model ACL (`403 model_not_permitted`) → `ProxyRequest` (carries
 `request_id`, key/user tags and `allowed_backend_ids`) → `RouterEngine.handle`:
 explicit rule (PRIMARY_FALLBACK, RACE_FASTEST, LOAD_BALANCE or BALANCER) → user `*` catch-all rule → auto-pool over
 `BackendServer.discovered_models` (always last, never preempts a user rule) → 404. **Load / busy servers:**
@@ -125,12 +126,27 @@ then follows `REQUEST_COMPLETED`. With
 handed the upstream name. `X-RMT-Upstream-Model` / `X-RMT-Requested-Model` headers are always sent.
 
 **Live test request.** `POST /api/admin/routes/test` (`admin_routes.test_route`, any logged-in account, its ACLs
-apply) runs one real streamed chat request through `RouterEngine.handle` and answers with SSE: `route` (every bus
+apply, and so do its own rate limits and token quotas: `_check_test_quotas` runs `v1_proxy.enforce_user_quotas`, the
+account half of `/v1`'s `_enforce_quotas` (the same `api_key_limiter` bucket `user:<id>` and the same `request_logs`
+counts), first in both handlers, `/test/transcribe` before it reads the upload; `ApiKeyRejected` becomes an
+`HTTPException` 429 with `Retry-After`; admins have none; the test's requests are logged for the account like `/v1`'s,
+so both draw on one count; the session's transaction ends there, nothing is held while the answer streams) runs one
+real streamed chat request through `RouterEngine.handle` and answers with SSE: `route` (every bus
 event of that `request_id`), `delta` (answer text), `reasoning` (`reasoning_content` / `reasoning` / `thinking` of
 reasoning models) and a final `result`. No `max_tokens` is sent unless the caller sets one: a small cap ended
 reasoning models before they wrote any answer. The block shows reasoning (and inline `<think>` blocks,
 `splitThinking`) in a collapsible "Reasoning / Thought" section above the "Answer". An optional `route` body (a `RouteCreate`) makes
-the request follow that unsaved rule instead of the stored ones.
+the request follow that unsaved rule instead of the stored ones. **Modes** (`RouteTestRequest.mode`, `TEST_MODES`):
+`chat` | `classify` (`result.classification`) | `tts` (`result.audio`, base64) | `image` (`result.image`, base64 only,
+type by magic bytes, a URL answer is `url_withheld` and never fetched); speech to text is the multipart
+`POST /api/admin/routes/test/transcribe` (`spool_upload` under `MAX_UPLOAD_MB`, `MultipartUpload.drop("route")`
+before routing, `result.transcript`). All share `_run_test` / `_check_test_access`; non-chat modes set
+`ProxyRequest.store_content = False` (never in the request log). UI: `FlowCanvas` `TestInputs` (Request Type select,
+`TEST_KINDS` incl. `embeddings` and `video`, which only explain why they cannot be tested; `TestRun.mode` undefined =
+`testKindFor(selection)`, the wired trigger's first request type, `modeOnWiring` drops a picked kind the trigger
+does not take; a hint when the kind is outside the selection), `MediaResult` (`ClassificationBars`, `<audio>` from an object URL, `<img>`
+only from a data URL of PNG / JPEG / GIF / WebP), `api.routes.test` / `testTranscribe`; the test block stores mode,
+voice, b64 and language, never the file.
 
 ### Versioning
 `backend/pyproject.toml` is the only place the version is written; `scripts/bump_version.py <semver>` changes it and
@@ -217,11 +233,48 @@ audio, `tts`; `input` required, `speed` 0.25–4.0 checked before routing, `inva
 `/v1` path so the inference port and the alias serve them. `services/endpoints.py` is the single table (name, path,
 capability, body kind); `ProxyRequest.endpoint` carries the name (`audio.speech`, ...), stored in the existing
 `RequestLog.endpoint` column (NOT NULL since 0001, old rows hold chat / completions / embeddings).
-**Capabilities** (migration 0017, `BackendServer.capabilities`, `JSON(none_as_null=True)`): NULL =
-`default_capabilities(provider)` = chat / completions / embeddings (media providers: piper tts, whispercpp stt,
-voicebox stt+tts); `supports(cap)`, `effective_capabilities`; the API keeps a list ⊆ `provider_capabilities` (anthropic
-/ gemini text only; 422 otherwise, also when a provider change no longer fits), stores it canonical, and returns the
-effective list (`BackendOut.capabilities`, `validation_alias="effective_capabilities"`). `manual_models` (JSON NULL):
+**Classification** (`POST /v1/classify`, `v1_proxy.classify`, `check_classify`: `input` a text or 1-2048 texts, else
+400 `invalid_request`): capability `classify`, vLLM's shape (see docs/ARCHITECTURE.md §1.13). Endpoint sets in
+`services/endpoints.py`: `TEXT_ENDPOINTS` (chat / completions / embeddings), `MEDIA_ENDPOINTS`, `ADAPTER_ENDPOINTS` =
+media + classify (sent by `media_transport.start_media_upstream`, `uses_adapter`: `_attempt`, races balance them,
+`target_settings` gives them headers + extra body only), `TOKEN_ENDPOINTS` = text + classify (`_record` estimates prompt
+tokens; no completion estimate for classify). Classify is NOT media: `_build_response` handles its JSON like a non-streamed
+chat answer (model emulation, usage, `extract_response_text` = the labels as JSON), `CONTENT_ENDPOINTS` includes it
+(input / labels stored only with `log_chat_content`, never when `ProxyRequest.store_content` is False). Adapters:
+`MediaAdapter` default → `/v1/classify` (`response="json"`, `MAX_CLASSIFY_RESPONSE_BYTES`; Infinity v3, custom),
+`VllmAdapter` → `/classify` with `UpstreamCall.root` (base URL without its `/v1`), `TeiAdapter` → `/predict` (batch of
+single texts) with `UpstreamCall.map_json(data, headers, ServerLink)` mapping TEI's label/score lists (probs in
+`/info` id2label order, cached `LABELS_TTL_SECONDS`, `labels` alongside, usage from `x-compute-tokens`) and
+discovery from `/info`. Provider types `tei` / `infinity` (health `/health`). The kiosk drops every non-text
+`endpoint` (media and classify) when it hides model names. Tests: `test_classify.py` (fakes: kind `openai` answers
+`/classify` vLLM-style, kind `tei`).
+**Capabilities** (migration 0017, `BackendServer.capabilities`, `JSON(none_as_null=True)`). **The capability matrix**
+`app/db/provider_matrix.py` (`PROVIDER_MATRIX`, one `ProviderSupport` per provider type, each citing its `source` and
+`checked` date; it imports nothing from `models`, which asserts every `ProviderType` has a row) is the only place that
+says what a provider serves: `allowed` (= `provider_capabilities`, what may be ticked: the software serves it AND RMT
+has a transport for it), `default` (= `new_backend_capabilities`, ticked for a new server in the form) and `implicit`
+(= `default_capabilities`, what NULL means: chat / completions / embeddings, media providers piper tts, whispercpp
+stt, voicebox stt+tts; **never change it for an existing type**, `test_provider_matrix.IMPLICIT_1_2_0`), plus a
+`reasons` text per capability it does not allow. `GET /api/admin/backends/providers` (any account, read-only,
+`matrix_payload`) serves it; the UI reads it there (`lib/providers.ts` `useProviderMatrix`, one request per page load,
+`null` until loaded = nothing refused in the browser) and keeps no copy; its tests start primed from
+`frontend/src/test/fixtures/provider-matrix.json`, which `test_the_frontend_test_fixture_is_the_matrix` compares
+(`RMT_UPDATE_FIXTURES=1` rewrites it). **Only new saves are validated, and within 1.x the API never refuses what
+1.2.0 accepted** (no breaking API changes): `capabilities_problem` (a 422) refuses only what neither `allowed` nor
+`provider_matrix.ACCEPTED_IN_1_2_0` accepts (`accepted_capabilities`: 1.2.0 refused media for Anthropic / Gemini and
+anything a media server does not do; the `classify` capability and the `tei` / `infinity` types, newer, follow the
+matrix only). Anything else the matrix does not offer is saved with a warning: `capability_warnings` (one message per
+capability, "... saved because RMT 1.x accepts it, RMT 2.0 will refuse it") goes into the create / update response as
+`BackendOut.capability_warnings` (left out when empty, never on GET) and into the log (`rmt.backends`, via
+`admin_backends._with_warnings`); CHANGELOG Deprecated says 2.0 refuses it. A GET of any backend posted back as a new
+one is accepted (`tests/test_capability_compat.py`, every provider type). Create checks the whole list; an update
+checks and warns only about capabilities it *adds* to what the server is sent now
+(`kept=effective_capabilities` while the provider stays; a provider change is checked in full), so a stored capability
+the matrix no longer offers is kept, read and routed as before, and saved back from the form without a warning
+(Backends card: amber "no longer offered" badge, `lib/media.outdatedCapabilities`; BackendModal keeps it tickable with
+a "Kept from an earlier setup" note; the form itself offers only `allowed` for new ticks). `supports(cap)`, `effective_capabilities`;
+the API stores the list canonical and returns the effective list (`BackendOut.capabilities`,
+`validation_alias="effective_capabilities"`). `manual_models` (JSON NULL):
 hand-listed names, in `hosts_model` / `model_names`, `/v1/models`, `/api/admin/backends/models/all`, the kiosk's model
 sets and the UI pickers (`lib/api.modelNamesOf`). **Engine:** `handle` resolves `capability_of(endpoint)`; an explicit
 rule (or route override) whose servers all lack it (`_incapable_targets`; a rule without any server is left to the old
@@ -260,7 +313,14 @@ Dec 2026): `piper` speech → `/synthesize` (`text`, `voice` = always the routed
 model ACL and rules pick the voice; `length_scale = 1/speed`; WAV only:
 `wav_only` 400 before sending), voices from `/voices`; `voicebox` OpenAI routes, native `/generate/stream`
 (`profile_id` = voice) and `/transcribe` (`format`) on 404/405/501, discovery `/v1/models` ([] on 404); `whispercpp`
-`/inference` (`model` dropped, `translate`, `language=auto` unless given), no discovery (manual list). Health path
+`/inference` (`model` dropped, `translate`, `language=auto` unless given), no discovery (manual list); `gemini`
+(`GeminiMediaAdapter`): `images.generations` → Google's OpenAI-compatible `/v1beta/openai/images/generations`
+(`UpstreamCall.bearer`: that route takes `Authorization: Bearer`, the native API `x-goog-api-key`), `audio.speech` →
+native `/v1beta/models/{m}:generateContent` (`responseModalities: ["AUDIO"]`, `prebuiltVoiceConfig.voiceName` from
+`gemini_voice`: Gemini voices by name in any case, none / OpenAI voice names → `Kore`, anything else as given) read
+with `response="transform"` (JSON read whole up to `max_json_bytes`, `transform(server, data)` → Content-Type + bytes:
+L16 wrapped by `wav_file`, a WAV answer passed whole, `pcm` = raw samples; wav / pcm only, no speed), `images.edits`
+→ a non-retriable 404 so a rule's fallback / next member answers; `contents` is in `PROTECTED_BODY_KEYS`. Health path
 `/health` for all three (`DEFAULT_HEALTH_PATHS`); `discover_backend_models` asks the adapter first. **Video jobs**
 (migration 0018, `MediaJob`): `POST /v1/videos` routes like any media request but the adapter reads the job JSON
 (`response="json"`), `RoutedResponse.backend_id` / `upstream_model` / `route_id` / `target_slot` (`_attempt(slot=...)`
@@ -276,8 +336,19 @@ key's jobs: admins only); everyone else and expired jobs get the same 404; model
 disabled server 503, an upstream 3xx 502 (never followed or forwarded). `MediaJobJanitor` (started with the health loop, rebound by `swap_database`) purges every 10 min.
 **Events:** `RouterEngine._event` adds `endpoint` to every request event; `KioskPrivacy` drops a media `endpoint`
 when models are hidden. **UI:** `lib/media.ts` (capabilities, `capabilitiesForSave` = null while equal to the
-provider default, presets, `endpointIcon`), `BackendModal` (Preset select when adding, Capabilities fieldset,
-Manual models field), Backends cards (`capabilityBadges`: none for plain LLM servers), `InFlightStream.endpoint` → icon
+provider default, `endpointIcon`), `BackendModal` (the provider fills in the address placeholder, the health path
+(locked to the provider default; the lock button unlocks it and sets `health_check_path_custom`, migration 0020, which
+`health_worker.health_url` honours for every provider incl. Ollama / Gemini; *Reset to provider default* clears it),
+its default capabilities and a hint (`PROVIDER_META.hint`). Two tabs, adding and editing alike (`BACKEND_TABS`:
+*Connection*, *Capabilities & models*, only the shown one mounted), one submit button (*Add backend* / *Save changes*;
+the guard `test/form-buttons.test.ts` fails on any button that flips its type in place or lacks one in a form);
+saving checks both (`tabProblems`: `connectionProblems` / `capabilityTabProblems` as `FormProblem`s whose `field` is
+the input's id), opens the first tab with a problem at that field and marks every such tab, live from then on;
+`baseUrlPathWarning`). The provider picker is `ProviderPicker` (no Radix Select: a
+select-only combobox opening a filter combobox over a grouped listbox, `PROVIDER_GROUPS`, collapsible groups, capability
+icons as option descriptions). *Capabilities & models*: Capabilities fieldset, then `BackendModels` (discovered models through
+test-config with the form's settings, cached per settings; `discovery_error`; a stored key only for the saved address
+and provider) and its *Custom models* rows (`manual_models`)), Backends cards (`capabilityBadges`: none for plain LLM servers), `InFlightStream.endpoint` → icon
 on the topology's legs and backend lines (gated by `showModels`), request log badge. Tests: `test_capabilities.py`,
 `test_multipart.py`, `test_media_audio.py`, `test_media_adapters.py`, `test_media_images.py`, `test_media_video.py`,
 `test_upgrade_no_regression.py` (a real Alembic 0016 database seeded like a 1.1.0 install must route exactly like
@@ -515,7 +586,69 @@ keeps dragged nodes in place and can never drop the gateway. The topology's came
 
 ### Visual builder
 `FlowCanvas` receives every flow and filters by the selected **workspace** tab (`ModelRoute.workspace`,
-`lib/flow.ts`: `workspaceOf`, `listWorkspaces`, `flowsInWorkspace`). Every save (canvas and `RuleBuilderModal`)
+`lib/flow.ts`: `workspaceOf`, `listWorkspaces`, `flowsInWorkspace`). **Handles / several rules per name**
+(`ModelRoute.applies_to`, migration 0019, JSON NULL = every (other) request type; `scope_key` + unique
+`uq_model_routes_name_scope`, migration 0021): `RouterEngine._select_route(session, name, capability)` →
+`pick_rule` (the rule naming the type, else the one without `applies_to`); `_refuse_left_out` turns the final 404 into
+`400 capability_not_supported` naming every scope of the name; a draft (`route_override`) out of scope is that 400.
+API: `RouteBase.applies_to` (canonical, every capability → NULL, `[]` → 422), kept when left out of an update
+(`_apply`), `RouteOut` drops the key while NULL (`model_serializer`), so `test_upgrade_no_regression` sees 1.2.0's
+JSON; `_scope_problem` / `_check_scope` (409; NULL/NULL keeps "public_model_name already exists"), writes serialised
+by `_rules_write` + `_lock_rules` (gateway settings row FOR UPDATE); `PUT /api/admin/routes/group`
+(`RouteGroupSave`: one transaction, placeholder scope keys `~<id>` so scopes can swap). UI: a **card** is a flow;
+`Flow.trigger` = the flow whose trigger it hangs off (`cardsOf`, `hostKeyOf`; saved rules grouped by `groupCards` per
+(workspace, name), host = the NULL-scope rule else the oldest), `cardHandles` / `cardsProblems` / `compileCards`,
+`wireCard` (a trigger with a card wired into another block → a new card, `branchFrom` starts it on [] and
+`withServers` gives it its types), `looseCard`. `Flow.appliesTo` (undefined = never set: `compileFlow` sends no
+`applies_to`, so 1.2.0 payloads stay byte-identical; null = cleared, sent as null; both "open" = every type no other
+card's list names; [] = nothing, a problem once the card has a server (`NO_TYPE`); `RoutesPage.changeFlow` runs
+`restoreUnscoped(flow, saved, byId)`: a null goes back to undefined on a rule saved without a scope or a new one, and
+to the saved list when that is what its servers serve). **Request types follow the wired servers** (nothing new is
+stored; everything is derived from the lists and `cardCapabilities`): `cardTypes` = what a card routes (open: what
+its servers serve minus the other cards' lists; a list: list ∩ served, the rest `stale`); `triggerTypes(cards, byId)`
+= `{wired, offered (union of served), enabled (union of what the cards route), off, stale}`; `triggerScope(cards,
+byId)` = enabled, null while no server is wired (pickers, test blocks). `RequestTypesChips` shows only offered
+`REQUEST_TYPES` ("Chat & completions" = chat + completions; `requestTypeState(scope, type, offered)` judges only the
+offered half, can be "mixed"), a hint without a server, and one amber `trigger-types-stale` item with *Remove*
+(`removeStale`) for stored types a card's servers cannot serve (never rewritten until then). Pure planners, all ending
+in `settle` (with a type off an open card gets a list, marked `reopen`; with none off the only card whose list is what
+its servers serve, or a `reopen` card whose list is what it would handle open, is open again; no other card is made
+open, since an open rule is also sent the types nobody serves): `setTypesEnabled(cards, caps, on, byId)` (off: every
+card serving it lets go; on: the most specialised serving card takes it, `specialist` = fewest served types, first
+on a tie; `emptied[].saved` = a saved card whose own list named it left with nothing → the canvas's switch-off
+`ConfirmDialog`, else applied at once), `moveType` (a Handles chip: take the type, or hand it to the most specialised
+other card serving it; never to a card that cannot), `followServers(before, after, byId)` / `withServers` (after
+wiring, unwiring or other servers: what was off stays off unless a card now serves it newly, a list drops what its
+servers stopped serving, each type keeps its card unless one that just got it is more specialised, unowned types go to
+the specialist; no-op when no card's servers changed). The canvas's `change(flow, follow = true)` runs `withServers`
+for every edit of a card (server picked, members, unwiring, `connect` / `connectAcrossWhy` / `linkBlockWhy` results)
+and stores the other cards' changes in the same undo step; `wireCard` results are applied with `follow = false`.
+`cardHandles` = `{serves, handles, shared (served by another card too: the only chips), owner, stale, conflict,
+single}`; `HandlesChips` on every card block (read-only list + chips for `shared`, disabled while the trigger has the
+type off). `cableSummary(cards, byId)` = one line per card ("Text to speech for en_US-lessac → piper"): the readout's
+`readout-cables` and the title of the cable chip (`requestTypeParts` short names of what goes down the wire, on the
+trigger's wires). Model pickers: `lib/media` `modelSuggestions(backends, scope, extra)` (enabled servers of the
+types the trigger routes, grouped per type in chip order, each name once, tags model / voice / classifier + " · manual",
+rule names in "Routing rules" only while no server is wired, scope null) for *When a client asks for*, `serverSuggestions(backend,
+flow.cardRequestTypes)` for every *Model on Server* (`Shared.handled`: the card's list, else what no other card of its
+trigger handles, null = every type); `ModelCombobox` `groups` (`role="group"` + presentation heading, keyboard over
+the flat list). `lib/media` `scopeLabel` / `scopeFit` / `scopeFitReason`,
+`flow.scopeWarnings`, `ServerItem` (capability icons, greyed when the server serves none of the scope, never the
+server already picked), `ScopeWarning` on server blocks, group members and load balancer members, rule cards
+(`RuleScope` "Handles: …", one card per name with a row per rule), `RuleBuilderModal`'s `HandlesField`, *Save cards*
+(`onSaveCards` → RoutesPage `saveCards` → the group endpoint), and the Advanced Settings drawer's `capabilities` prop
+(`flow.targetRequestTypes`: what the card is sent that the target's server serves; see **Advanced Settings** below). `describeFlow` reads "If a Text to speech request asks for …"
+for a scoped rule (naming what its servers serve of its list). **Wiring:** `connect` / `connectAcrossWhy` / `linkBlockWhy` return `{flow, refused?, note?}`
+(`connectBlocks` / `connectAcross` / `linkBlock` wrap them); every refusal has a reason the canvas shows in the
+readout (`notice`); nothing becomes a race or a load balancer implicitly (*Race with…* / *Load-balance with…* on a
+card, `convertCard`). While a wire is dragged from another block, `InputHandle` keeps the block's `in` dot visible
+(bigger, glowing, `data-connect-target`) and adds an invisible `in-area` target port behind it that covers the block
+(easy connect; `onConnect` ignores `targetHandle`); the trigger's `test` dot glows for a Test Request wire
+(`useWireFrom`, `useConnection`). **Placement:** drops and clicks go through `freeSpot` after pinning every block on screen; in an
+arranged flow the layout moves a never-placed block off placed ones (`blockBox`, `CARD_EXTRA_H`, `TRIGGER_EXTRA_H` for the Request types chips). **Undo:** a stack of
+`UndoStep`s (flows, positions, test blocks) recorded by the tracked `onChange` / `onDiscard` / `storePositions` /
+`trackTests`, one step per event handler (typing in one block coalesces), Ctrl/Cmd+Z outside text fields and the
+toolbar's Undo; cleared on save or when saved rule ids change. Every save (canvas and `RuleBuilderModal`)
 sends `workspace` explicitly; the page-level "New Routing Rule" button and the form use the open tab
 (`onWorkspaceChange`), the form has its own Workspace select, and the Rule cards view has the same tab filter.
 **Palette blocks are independent**: Route to Server / Race Servers / Timeout Switch are dropped as a `standalone` flow
@@ -532,8 +665,14 @@ Timeout ➔ server 2); a primary with a wired fallback also has an inline `Timeo
 `timeout_seconds`; how it was drawn is remembered per rule (`rememberTimeoutStyle`, `flowFromRoute(route, style)`).
 The race block (and the form) has a **Win Condition** select (`Flow.raceStrategy` ➔ `race_strategy`). The
 **Smart Auto-Routing** default rule is a card on the Default / All Flows canvas (`AUTO_NODE_ID`) and in Rule cards;
-deleting it switches `smart_auto_routing_enabled` off and the page banner offers "+ Restore Default Auto-Routing
-Rule" (admins only); it is listed (cards) and placed (canvas) below every rule, badged "lowest priority · runs
+deleting it switches `smart_auto_routing_enabled` off and the page shows the compact amber **strict-mode banner**:
+one line (`STRICT_ROUTING_SUMMARY`) with the counts (enabled rules, `lib/api.unroutedModels` = models the enabled
+servers serve that no enabled rule names, none while an enabled `*` rule exists), **Details** (the full
+`STRICT_ROUTING_BANNER` and the first 20 names), "+ Restore Default Auto-Routing Rule" (admins only) and **Keep strict
+mode** (standard accounts: Collapse), which folds it into a badge next to the heading ("Strict mode · N models
+unreachable", click = open again). The fold is per browser (`rmt-strict-banner` = `{collapsed, unreachable}`, every
+access in try/catch): once loaded, a count above the stored one opens the banner again (once; folding again stores
+the new count) and a lower count lowers the stored one; deleting or restoring the rule clears it. The default rule is listed (cards) and placed (canvas) below every rule, badged "lowest priority · runs
 last", and cards list exact rules before a custom `*` rule. Rule cards also list unsaved canvas drafts of every
 workspace (`draft-card`, with Save), and the page offers **Save all (N)** for every complete unsaved rule. The 6th
 palette block, **Group (Backup Servers)** (`Flow.group`, `kind: "group"` once the trigger is wired into
@@ -550,9 +689,18 @@ to any number of Route to Server blocks (`balancer:out`, `balancer->backend`, me
 no model list and no backup port, and compiles to `BALANCER` with the members as `race_targets`.
 **Advanced Settings** (see §2 **Advanced Settings (per target)**): `FlowStep.settings` (group members too) round-trips
 through `flowFromRoute` / `compileFlow` (always emitted, `null` = none, so clearing reaches the server; problems from
-`lib/advanced.settingsProblems` block saving and `isDirty` sees changes). A gear (`TuneButton`, `Frame`'s `actions`
-slot; aria-label "Advanced settings", group rows "Advanced settings for group server N") opens
-`AdvancedSettingsDrawer` (state in `CanvasInner`, `Shared.onTune`); `data-testid="settings-dot"` marks tuned targets.
+`lib/advanced.settingsProblems` block saving and `isDirty` sees changes). A labelled button (`AdvancedSettingsButton`,
+styled like *Race with…*: its own row on every server block, a third row on group members; aria-label "Advanced
+settings", group rows "Advanced settings for group server N") opens `AdvancedSettingsDrawer` (state in `CanvasInner`,
+`Shared.onTune`); `data-testid="settings-summary"` next to it is `advanced.settingsSummary` ("Thinking off · temp 0.2 ·
+2 headers", header count only). The drawer shows only what the target's requests get (`advanced.PARTS_BY_TYPE`,
+mirroring `target_settings.resolve`; `capabilities` from `flow.targetRequestTypes`, undefined = every section):
+Parameters / Thinking only with chat or completions (else `media-target-note` with a `<details>` *Why?*; with media
+too, a `chat-only-note` per section), headers unless embeddings only, the extra body unless speech to text / embeddings
+only; hidden sections that hold values are listed in `hidden-settings` with *Clear them*. `advanced.appliedSentence` is
+the subtitle, `extraBodyPlaceholder` the placeholder (provider thinking switch for chat, `b64_json` for images; never a
+value), parameter rows are one `param-row` line each (`ParamSpec.range`, short `MODE_LABELS` + `MODE_HINTS`). The
+button row made server blocks taller: `NODE_H` 310, `RACE_STEP_H` 330, `GROUP_MEMBER_H` 126.
 Race, balancer and group members offer *Copy to all members* (`copySettingsToMembers`; masked headers carry their
 `ref`). `settings` is a `SHARED_FIELDS` entry (compared as JSON). `RoutesPage` writes drafts through
 `scrubFlowSecrets`: typed header values never reach localStorage. The topology keeps `InFlightStream.tuned` per
@@ -600,8 +748,24 @@ each rule still stores its own backend. Links of saved rules persist in localSto
 same server).
 
 **Kiosk lock screen**: one centered `max-w-md` card, stacked title ➔ 10 passcode dots (their own row; the real
-input is `sr-only` so typing and paste still work) ➔ 3x4 keypad (`1-9`, `⌫`, `0`, `OK`); no admin shortcut. The building blocks palette and the canvas share one height
-(`calc(100vh-16rem)`, min 520px) and the palette scrolls inside its column.
+input is `sr-only` so typing and paste still work) ➔ 3x4 keypad (`1-9`, `⌫`, `0`, `OK`); no admin shortcut.
+
+**Responsive shell.** The Navbar never wraps a label: `useNavMode` picks `full` → `short` (Routes, Keys & Logs,
+Users) → `icons` (full name as `aria-label` and in a tooltip) → `menu` (a disclosure button, its panel absolute under
+the sticky header; closes on a link, a route change, Escape, a pointer-down outside) with `fitNavMode(available,
+needs)`: the nav slot's width (`flex-1`, so independent of the mode) against the natural widths of hidden rows
+(`data-nav-measure`, built with the links' own classes, labels as CSS `content: attr(data-label)` so no text is in
+the DOM twice), measured in a layout effect and again by one `ResizeObserver` (window, zoom, fonts: no webfont is
+shipped, so widths differ per OS). Logo (shrinks a little at phone width, never away), Live, theme toggle and the
+user block keep their size in every mode. jsdom measures 0, so tests see `full` unless they stub
+`getBoundingClientRect` (`src/test/Navbar.test.tsx`). **Builder:** the palette is always beside the canvas
+(`grid-cols-[auto_minmax(0,1fr)]`): expanded (280 px) or a rail of icons (same `Add …` buttons, hint in the title);
+a rail below 1280 px (`PALETTE_RAIL_QUERY`, `hooks/useMediaQuery.ts`) unless the browser remembers a choice
+(`rmt-flow-palette`). Palette and canvas share one height (`calc(100vh-16rem)`, min 520px) and the palette scrolls
+inside its column. `hooks/useWidthChange.ts` fits the view (`fitView`, camera only, positions are never stored)
+whenever the canvas's whole-pixel width changes; the readout's buttons wrap instead of clipping. Page roots are
+`grid grid-cols-1` (an implicit `auto` column grows to the widest table and scrolls the page sideways) and dialogs
+cap their height and scroll (`components/ui/dialog.tsx`); `src/test/layout-guards.test.ts` checks both in the sources.
 
 ### Avatars
 Users and backend servers have an optional picture (`User.avatar_path` / `BackendServer.avatar_path`, migration 0013):
@@ -683,6 +847,10 @@ the Dockerfile copies must still get through).
   email parser, independent of RMT's own).
   Frontend logic that can be pure (`lib/flow.ts`, `lib/events.ts`, `lib/api.ts` helpers) is pure and unit-tested;
   React Flow does not lay nodes out in jsdom, so test palettes/toolbars/readouts, not node internals.
+  `npm test` runs one worker per CPU thread, where a test runs up to ~6x slower than alone: a heavy screen that is only
+  on the way (the dashboard behind a redirect) is a `vi.mock` stand-in (`src/test/redirect.test.tsx`); a test whose
+  subject is a heavy screen and outgrows vitest's 5 s / Testing Library's 1 s takes `SLOW_TEST` / `SLOW_WAIT` from
+  `src/test/timeouts.ts` with a comment naming what is slow. Everything else keeps the defaults.
 - **Schema changes**: edit `app/db/models.py`, add an idempotent `apply_NNNN(conn)` step to `app/db/schema_sync.py`
   (run at startup after `create_all`, so existing databases gain the columns without Alembic) and an Alembic revision
   in `backend/alembic/versions/` that calls it, extend `app/api/schemas.py` and the TypeScript types in

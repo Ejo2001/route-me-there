@@ -8,7 +8,7 @@ vi.mock("@xyflow/react", async (importOriginal) => {
   return { ...actual, useReactFlow: () => ({ ...actual.useReactFlow(), fitBounds }) };
 });
 
-const { apexSlant, ARM_TAG_PAD, ARM_WIRE_PAD, armExtents, armPath, BACKEND_CARD_WIDTH, CAMERA_EASE, COL, FIT_BOUNDS, fitPadding, HOP_STRETCH_PER_LANE, KIOSK_REFIT_EVERY_MS, KIOSK_SAFE_ZONE, MAX_HOP_STRETCH, MIN_ZOOM, TopologyGraph } = await import("@/components/TopologyGraph");
+const { anonymousCardHeight, apexSlant, ARM_TAG_PAD, ARM_WIRE_PAD, armExtents, armPath, BACKEND_CARD_WIDTH, CAMERA_EASE, CARD_GAP, COL, FIT_BOUNDS, fitPadding, HOP_STRETCH_PER_LANE, INGRESS_CARD_HEIGHT, KIOSK_REFIT_EVERY_MS, KIOSK_SAFE_ZONE, MAX_HOP_STRETCH, MIN_ZOOM, TopologyGraph } = await import("@/components/TopologyGraph");
 const { getViewportForBounds } = await import("@xyflow/react");
 const { armLift } = await import("@/lib/events");
 type InFlightStream = import("@/lib/events").InFlightStream;
@@ -99,8 +99,11 @@ describe("topology camera (dashboard and kiosk)", () => {
     // the safe zones are padding only: the frame itself is the exact content, not grown by them
     expect(rect.x).toBe(COL.clients);
     expect(rect.x + rect.width).toBe(COL.backends + BACKEND_CARD_WIDTH);
-    // the 520px server card centred on the 470px client column, edge to edge
-    expect(rect).toMatchObject({ y: -25, height: 520 });
+    // the client column (both titles wrap onto two lines: 344 + 40 + 142) is taller than the 520px server card
+    // centred on it, so it is the frame's height, edge to edge
+    const column = INGRESS_CARD_HEIGHT + CARD_GAP + anonymousCardHeight(false);
+    expect(column).toBeGreaterThan(520);
+    expect(rect).toMatchObject({ y: 0, height: column });
   });
 
   it("moves to the new frame over 800 ms when what it shows changes, and re-frames every 10 s", async () => {

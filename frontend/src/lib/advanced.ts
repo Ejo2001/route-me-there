@@ -5,7 +5,7 @@
  * backend/app/services/target_settings.py; the server validates again on save. Framework-free so it is unit tested
  * directly.
  */
-import type { CustomHeader, ParamName, ParamSetting, ProviderType, SettingMode, TargetSettings, ThinkingLevel } from "./api";
+import type { Capability, CustomHeader, ParamName, ParamSetting, ProviderType, SettingMode, TargetSettings, ThinkingLevel } from "./api";
 
 /** What the API shows instead of a stored header value; sending it back keeps the stored value. */
 export const MASK = "•".repeat(8);
@@ -34,21 +34,23 @@ export interface ParamSpec {
   /** min itself is not allowed (repetition_penalty > 0). */
   aboveMin?: boolean;
   step?: number;
+  /** Shown under the name in the drawer's row; `hint` is the full sentence (tooltip, problems). */
+  range: string;
   hint: string;
   placeholder: string;
 }
 
 export const PARAM_SPECS: ParamSpec[] = [
-  { name: "temperature", label: "Temperature", kind: "float", min: 0, max: 2, step: 0.05, hint: "0 to 2. Lower is more focused, higher more varied.", placeholder: "0.7" },
-  { name: "top_p", label: "Top P", kind: "float", min: 0, max: 1, step: 0.05, hint: "0 to 1 (nucleus sampling).", placeholder: "0.9" },
-  { name: "top_k", label: "Top K", kind: "int", min: 0, step: 1, hint: "A whole number, 0 or more.", placeholder: "40" },
-  { name: "min_p", label: "Min P", kind: "float", min: 0, max: 1, step: 0.01, hint: "0 to 1.", placeholder: "0.05" },
-  { name: "max_tokens", label: "Max tokens", kind: "int", min: 1, max: 2147483647, step: 1, hint: "A whole number, 1 or more (sent as max_completion_tokens to OpenAI).", placeholder: "1024" },
-  { name: "presence_penalty", label: "Presence penalty", kind: "float", min: -2, max: 2, step: 0.1, hint: "-2 to 2.", placeholder: "0" },
-  { name: "frequency_penalty", label: "Frequency penalty", kind: "float", min: -2, max: 2, step: 0.1, hint: "-2 to 2.", placeholder: "0" },
-  { name: "repetition_penalty", label: "Repetition penalty", kind: "float", min: 0, aboveMin: true, step: 0.05, hint: "More than 0 (1 = no penalty).", placeholder: "1.1" },
-  { name: "seed", label: "Seed", kind: "int", step: 1, hint: "A whole number.", placeholder: "42" },
-  { name: "stop", label: "Stop sequences", kind: "stop", hint: `Up to ${MAX_STOP_SEQUENCES}, one per line.`, placeholder: "</s>" },
+  { name: "temperature", label: "Temperature", kind: "float", min: 0, max: 2, step: 0.05, range: "0 to 2", hint: "0 to 2. Lower is more focused, higher more varied.", placeholder: "0.7" },
+  { name: "top_p", label: "Top P", kind: "float", min: 0, max: 1, step: 0.05, range: "0 to 1", hint: "0 to 1 (nucleus sampling).", placeholder: "0.9" },
+  { name: "top_k", label: "Top K", kind: "int", min: 0, step: 1, range: "whole, 0 or more", hint: "A whole number, 0 or more.", placeholder: "40" },
+  { name: "min_p", label: "Min P", kind: "float", min: 0, max: 1, step: 0.01, range: "0 to 1", hint: "0 to 1.", placeholder: "0.05" },
+  { name: "max_tokens", label: "Max tokens", kind: "int", min: 1, max: 2147483647, step: 1, range: "whole, 1 or more", hint: "A whole number, 1 or more (sent as max_completion_tokens to OpenAI).", placeholder: "1024" },
+  { name: "presence_penalty", label: "Presence penalty", kind: "float", min: -2, max: 2, step: 0.1, range: "-2 to 2", hint: "-2 to 2.", placeholder: "0" },
+  { name: "frequency_penalty", label: "Frequency penalty", kind: "float", min: -2, max: 2, step: 0.1, range: "-2 to 2", hint: "-2 to 2.", placeholder: "0" },
+  { name: "repetition_penalty", label: "Repetition penalty", kind: "float", min: 0, aboveMin: true, step: 0.05, range: "more than 0 (1 = none)", hint: "More than 0 (1 = no penalty).", placeholder: "1.1" },
+  { name: "seed", label: "Seed", kind: "int", step: 1, range: "whole number", hint: "A whole number.", placeholder: "42" },
+  { name: "stop", label: "Stop sequences", kind: "stop", range: `up to ${MAX_STOP_SEQUENCES}, one per line`, hint: `Up to ${MAX_STOP_SEQUENCES}, one per line.`, placeholder: "</s>" },
 ];
 export const PARAM_NAMES = PARAM_SPECS.map((s) => s.name);
 
@@ -60,8 +62,12 @@ export const THINKING_LEVELS: Array<{ value: ThinkingLevel; label: string }> = [
 ];
 
 export const MODE_LABELS: Record<SettingMode, string> = {
-  override: "Override (always)",
-  default: "Default (only if the client didn't send it)",
+  override: "Override",
+  default: "Default",
+};
+export const MODE_HINTS: Record<SettingMode, string> = {
+  override: "Override: always replaces what the client sent",
+  default: "Default: only fills it in when the client sent nothing",
 };
 
 // ------------------------------------------------------------------ validation
@@ -170,15 +176,27 @@ export function normalizeSettings(settings: TargetSettings | null | undefined): 
 
 export const hasSettings = (settings: TargetSettings | null | undefined): boolean => normalizeSettings(settings) !== null;
 
-/** A short summary for tooltips: "temperature, thinking off, 2 headers". Never shows a header name or value. */
+const SHORT_NAMES: Record<ParamName, string> = {
+  temperature: "temp", top_p: "top-p", top_k: "top-k", min_p: "min-p", max_tokens: "max tokens", presence_penalty: "presence",
+  frequency_penalty: "frequency", repetition_penalty: "repetition", seed: "seed", stop: "stop",
+};
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** One setting as the card's summary shows it: "Thinking off", "temp 0.2", "2 stop sequences". */
+export function paramSummary(p: ParamSetting): string {
+  return p.name === "stop" ? plural(Array.isArray(p.value) ? p.value.length : 1, "stop sequence") : `${SHORT_NAMES[p.name]} ${p.value}`;
+}
+
+/** The compact summary a card shows: "Thinking off · temp 0.2 · 2 headers". Never shows a header name or value. */
 export function settingsSummary(settings: TargetSettings | null | undefined): string {
   const s = normalizeSettings(settings);
   if (!s) return "No advanced settings";
-  const parts: string[] = (s.params ?? []).map((p) => p.name);
-  if (s.thinking) parts.push(`thinking ${s.thinking.level}`);
+  const parts: string[] = [];
+  if (s.thinking) parts.push(`Thinking ${s.thinking.level}`);
+  parts.push(...(s.params ?? []).map(paramSummary));
   if (s.extra_body) parts.push("extra body");
-  if (s.headers?.length) parts.push(`${s.headers.length} header${s.headers.length === 1 ? "" : "s"}`);
-  return parts.join(", ");
+  if (s.headers?.length) parts.push(plural(s.headers.length, "header"));
+  return parts.join(" · ");
 }
 
 /** Typed header values that are not stored yet become "" (re-entered after a reload): drafts in localStorage never hold one. */
@@ -260,6 +278,8 @@ const THINKING_NOTES: Record<ProviderType, string> = {
   piper: MEDIA_NOTE,
   voicebox: MEDIA_NOTE,
   whispercpp: MEDIA_NOTE,
+  tei: "Embedding / classifier server: only custom headers and the extra body apply; parameters and thinking are for chat.",
+  infinity: "Embedding / classifier server: only custom headers and the extra body apply; parameters and thinking are for chat.",
 };
 /** Parameters the provider cannot take: RMT does not send them. */
 const UNSUPPORTED: Partial<Record<ProviderType, ParamName[]>> = {
@@ -271,4 +291,110 @@ const UNSUPPORTED: Partial<Record<ProviderType, ParamName[]>> = {
 export function providerNotes(provider: ProviderType | undefined): { thinking: string; unsupported: ParamName[] } {
   if (!provider) return { thinking: "Pick a server to see how its thinking switch is sent.", unsupported: [] };
   return { thinking: THINKING_NOTES[provider], unsupported: UNSUPPORTED[provider] ?? [] };
+}
+
+// ------------------------------------------------------------------ what each request type gets
+/** A part of a target's settings, as the drawer shows them (one section each). */
+export type SettingsPart = "params" | "thinking" | "headers" | "extraBody";
+const ALL_PARTS: SettingsPart[] = ["params", "thinking", "headers", "extraBody"];
+
+/**
+ * The parts that reach a request of each type. Mirrors target_settings.resolve and media_transport on the server:
+ * parameters go to chat and completions, thinking to chat only; classification and media get the custom headers and,
+ * for a JSON body, the extra body (speech to text is always an upload); embeddings pass untouched.
+ */
+export const PARTS_BY_TYPE: Record<Capability, SettingsPart[]> = {
+  chat: ["params", "thinking", "headers", "extraBody"],
+  completions: ["params", "headers", "extraBody"],
+  embeddings: [],
+  classify: ["headers", "extraBody"],
+  stt: ["headers"],
+  tts: ["headers", "extraBody"],
+  image: ["headers", "extraBody"],
+  video: ["headers", "extraBody"],
+};
+
+/** The parts some request of `capabilities` gets (undefined = not known yet, e.g. no server picked: every part). */
+export function partsFor(capabilities: readonly Capability[] | undefined): Set<SettingsPart> {
+  return new Set(capabilities ? capabilities.flatMap((c) => PARTS_BY_TYPE[c]) : ALL_PARTS);
+}
+
+/** Chat or completions among `capabilities` (undefined = not known yet, so yes). */
+export const takesChat = (capabilities: readonly Capability[] | undefined): boolean => !capabilities || capabilities.some((c) => c === "chat" || c === "completions");
+
+/** Request types as the drawer's sentences name them. */
+export const TYPE_NOUNS: Record<Capability, string> = {
+  chat: "chat", completions: "completions", embeddings: "embeddings", classify: "classification", stt: "speech-to-text", tts: "text-to-speech", image: "image", video: "video",
+};
+const PART_NOUNS: Record<SettingsPart, string> = { params: "parameters", thinking: "thinking", headers: "custom headers", extraBody: "extra body" };
+
+/** "a", "a and b", "a, b and c". */
+export const listWords = (items: readonly string[]): string => (items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`);
+const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/**
+ * The drawer's subtitle: what RMT adds to the requests of `capabilities` it sends this target, e.g. "Applied to the
+ * text-to-speech requests RMT sends to this target: custom headers and extra body." Request types that get the same
+ * parts share a clause; chat and completions are one ("thinking (chat only)"). undefined = not known yet.
+ */
+export function appliedSentence(capabilities: readonly Capability[] | undefined): string {
+  if (!capabilities?.length)
+    return "Applied only to the requests RMT sends to this target: parameters and thinking to chat and completions, custom headers and the extra body to the other request types too (embeddings pass unchanged).";
+  const groups: Array<{ types: Capability[]; parts: string[] }> = [];
+  const chat: Capability[] = capabilities.filter((c) => c === "chat" || c === "completions");
+  if (chat.length) groups.push({ types: chat, parts: chat.length === 2 ? ["parameters", "thinking (chat only)", "custom headers", "extra body"] : PARTS_BY_TYPE[chat[0]].map((p) => PART_NOUNS[p]) });
+  for (const c of capabilities) {
+    if (chat.includes(c) || !PARTS_BY_TYPE[c].length) continue;
+    const parts = c === "stt" ? ["custom headers (uploads take no extra body)"] : PARTS_BY_TYPE[c].map((p) => PART_NOUNS[p]);
+    const same = groups.find((g) => !chat.includes(g.types[0]) && g.parts.join() === parts.join());
+    if (same) same.types.push(c);
+    else groups.push({ types: [c], parts });
+  }
+  const nouns = (types: readonly Capability[]) => listWords(types.map((t) => TYPE_NOUNS[t]));
+  const untouched = capabilities.filter((c) => !PARTS_BY_TYPE[c].length);
+  if (!groups.length) return `This target is sent ${nouns(untouched)} requests here, and they pass unchanged: none of these settings are applied.`;
+  const sentences = [
+    groups.length === 1
+      ? `Applied to the ${nouns(groups[0].types)} requests RMT sends to this target: ${listWords(groups[0].parts)}.`
+      : `Applied to the requests RMT sends to this target: ${groups.map((g) => `${nouns(g.types)} ${g.types.length === 1 ? "gets" : "get"} ${listWords(g.parts)}`).join("; ")}.`,
+  ];
+  const uploads = capabilities.flatMap((c) => (c === "image" ? ["an image edit"] : c === "video" ? ["a video from a file"] : []));
+  if (uploads.length) sentences.push(`${capitalize(uploads.join(" or "))} is an upload: it gets the custom headers only.`);
+  if (untouched.length) sentences.push(`${capitalize(nouns(untouched))} requests pass unchanged.`);
+  return sentences.join(" ");
+}
+
+/** The b64_json extra body an image target can use, so clients get images inline rather than URLs. */
+export const B64_EXTRA_BODY = '{\n  "response_format": "b64_json"\n}';
+const TEMPLATE_THINKING_OFF = '{\n  "chat_template_kwargs": { "enable_thinking": false }\n}';
+const EFFORT_NONE = '{\n  "reasoning_effort": "none"\n}';
+/** How each provider's thinking switch looks in its final request (translators.py), for the extra body's example. */
+const THINKING_OFF_BODY: Partial<Record<ProviderType, string>> = {
+  ollama: EFFORT_NONE,
+  openai: EFFORT_NONE,
+  anthropic: '{\n  "thinking": { "type": "disabled" }\n}',
+  gemini: '{\n  "generationConfig": { "thinkingConfig": { "thinkingLevel": "MINIMAL" } }\n}',
+};
+
+/**
+ * The extra body's placeholder for a target sent `capabilities` (never a value): a chat target sees its provider's
+ * raw thinking switch, an image target the b64_json answer, other JSON request types a neutral example, and a target
+ * whose requests never take an extra body (speech to text, embeddings) none.
+ */
+export function extraBodyPlaceholder(capabilities: readonly Capability[] | undefined, provider: ProviderType | undefined): string {
+  if (takesChat(capabilities)) return (provider && THINKING_OFF_BODY[provider]) || TEMPLATE_THINKING_OFF;
+  if (capabilities!.includes("image")) return B64_EXTRA_BODY;
+  return partsFor(capabilities).has("extraBody") ? '{\n  "field": "value"\n}' : "";
+}
+
+/** What `settings` hold in `parts`, the way the card's summary says it ("temp 0.2", "thinking off", "extra body"). */
+export function partsSummary(settings: TargetSettings | null | undefined, parts: ReadonlySet<SettingsPart>): string[] {
+  const s = normalizeSettings(settings);
+  if (!s) return [];
+  const out: string[] = [];
+  if (parts.has("params")) out.push(...(s.params ?? []).map(paramSummary));
+  if (parts.has("thinking") && s.thinking) out.push(`thinking ${s.thinking.level}`);
+  if (parts.has("extraBody") && s.extra_body) out.push("extra body");
+  if (parts.has("headers") && s.headers?.length) out.push(plural(s.headers.length, "header"));
+  return out;
 }

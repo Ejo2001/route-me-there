@@ -118,7 +118,7 @@ export default function Dashboard() {
   const selectedUser = userFilter === ALL_USERS ? null : Number(userFilter);
 
   return (
-    <div className="grid gap-5">
+    <div className="grid grid-cols-1 gap-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{admin ? "Live topology" : "My live traffic"}</h1>

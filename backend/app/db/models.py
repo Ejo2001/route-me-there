@@ -11,12 +11,15 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
+
+from app.db.provider_matrix import CAPABILITIES, PROVIDER_MATRIX, TEXT as DEFAULT_CAPABILITIES, scope_key
 
 
 def utcnow() -> datetime:
@@ -40,6 +43,9 @@ class ProviderType(str, enum.Enum):
     PIPER = "piper"  # OHF-Voice/piper1-gpl HTTP server: text to speech
     VOICEBOX = "voicebox"  # jamiepine/voicebox: text to speech and speech to text
     WHISPERCPP = "whispercpp"  # whisper.cpp server: speech to text
+    # Embedding / classifier servers.
+    TEI = "tei"  # Hugging Face text-embeddings-inference: embeddings, sequence classification (/predict)
+    INFINITY = "infinity"  # michaelfeil/infinity v3: embeddings, classification (/v1/classify)
 
 
 class BackendStatus(str, enum.Enum):
@@ -69,32 +75,28 @@ class OfflinePolicy(str, enum.Enum):
 
 
 # What a backend server may be sent. A server stores the ones it serves in `BackendServer.capabilities`; NULL means
-# what its provider serves by default (`PROVIDER_DEFAULT_CAPABILITIES`), which for every provider RMT had before the
-# media endpoints is exactly the three text endpoints, so an upgraded server is sent what it always was.
-CAPABILITIES = ("chat", "completions", "embeddings", "stt", "tts", "image", "video")
-DEFAULT_CAPABILITIES = ("chat", "completions", "embeddings")
-# What each provider's transport can serve at all: the Anthropic / Gemini translators speak text only.
-PROVIDER_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {
-    ProviderType.ANTHROPIC: DEFAULT_CAPABILITIES,
-    ProviderType.GEMINI: DEFAULT_CAPABILITIES,
-    ProviderType.PIPER: ("tts",),
-    ProviderType.VOICEBOX: ("stt", "tts"),
-    ProviderType.WHISPERCPP: ("stt",),
-}
-# A media server is sent what it serves; every other provider defaults to the text endpoints.
-PROVIDER_DEFAULT_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {
-    ProviderType.PIPER: ("tts",),
-    ProviderType.VOICEBOX: ("stt", "tts"),
-    ProviderType.WHISPERCPP: ("stt",),
-}
+# what its provider implicitly serves (`provider_matrix`: chat / completions / embeddings for every LLM provider RMT had
+# before the media endpoints, so an upgraded server is sent what it always was). Which ones a provider may be given at
+# all, and which a new server starts with, is the capability matrix in `app/db/provider_matrix.py`.
+assert {p.value for p in ProviderType} == set(PROVIDER_MATRIX), "every provider type needs a row in the capability matrix"
+# What each provider may be given (new saves are checked against it) and what NULL means for it.
+PROVIDER_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {p: PROVIDER_MATRIX[p.value].allowed for p in ProviderType}
+PROVIDER_DEFAULT_CAPABILITIES: dict[ProviderType, tuple[str, ...]] = {p: PROVIDER_MATRIX[p.value].implicit for p in ProviderType}
 
 
 def provider_capabilities(provider: ProviderType) -> tuple[str, ...]:
-    return PROVIDER_CAPABILITIES.get(provider, CAPABILITIES)
+    """What a `provider` server may be given (the matrix's `allowed`)."""
+    return PROVIDER_CAPABILITIES[provider]
 
 
 def default_capabilities(provider: ProviderType) -> tuple[str, ...]:
-    return PROVIDER_DEFAULT_CAPABILITIES.get(provider, DEFAULT_CAPABILITIES)
+    """What a `provider` server with NULL capabilities is sent (the matrix's `implicit`; unchanged since 1.2.0)."""
+    return PROVIDER_DEFAULT_CAPABILITIES[provider]
+
+
+def new_backend_capabilities(provider: ProviderType) -> tuple[str, ...]:
+    """What the backend form ticks for a new `provider` server (the matrix's `default`)."""
+    return PROVIDER_MATRIX[provider.value].default
 
 
 def _enum(enum_cls, name: str):
@@ -270,6 +272,10 @@ class BackendServer(Base):
     # Model / voice names the admin lists by hand, for servers without a model list (whisper.cpp) or to add names
     # the list misses. Routed and listed on /v1/models like discovered ones. NULL = none.
     manual_models: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # The health check path was set by hand (the unlocked field of the backend form, migration 0020): it is probed for
+    # every provider, Ollama and Gemini too. NULL = as before 0020: Ollama and Gemini are checked at their fixed URL,
+    # every other provider at `health_check_path`. Only True is ever stored.
+    health_check_path_custom: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -300,10 +306,17 @@ RACE_STRATEGIES = ("complete", "token", "ping")
 
 
 class ModelRoute(Base):
+    """A routing rule: the requests for one public model name (and, with `applies_to`, of some request types only).
+
+    Several rules may share a name as long as their `applies_to` scopes do not overlap; at most one of them leaves it
+    NULL ("every request type no other rule of the name handles"). Unique per (name, scope_key) in the database
+    (migration 0021); overlaps between different scopes are refused by the API, which serialises rule writes."""
+
     __tablename__ = "model_routes"
+    __table_args__ = (Index("uq_model_routes_name_scope", "public_model_name", "scope_key", unique=True),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    public_model_name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    public_model_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     routing_mode: Mapped[RoutingMode] = mapped_column(
         _enum(RoutingMode, "routing_mode"), default=RoutingMode.PRIMARY_FALLBACK, nullable=False
     )
@@ -336,6 +349,12 @@ class ModelRoute(Base):
     # parameters, thinking level, extra body and encrypted custom headers. NULL = the request passes as the client sent it.
     primary_params: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     fallback_params: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # "Applies to" (migration 0019): the capabilities (endpoint kinds) this rule routes, e.g. ["tts"]. A request of any
+    # other kind does not match it and goes on to the "*" rule / smart auto-routing. NULL = every endpoint (as before).
+    applies_to: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # `applies_to` as one canonical string ("" = NULL), kept in step by `_sync_scope_key` (migration 0021): the
+    # database refuses two rules of one name with the same scope, the "All other request types" one included.
+    scope_key: Mapped[str] = mapped_column(String(160), default="", server_default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -347,6 +366,14 @@ class ModelRoute(Base):
     fallback_backend: Mapped[BackendServer | None] = relationship(
         "BackendServer", foreign_keys=[fallback_backend_id], lazy="selectin"
     )
+    def applies_to_capability(self, capability: str) -> bool:
+        return self.applies_to is None or capability in self.applies_to
+
+    @validates("applies_to")
+    def _sync_scope_key(self, _key: str, value: list[str] | None) -> list[str] | None:
+        self.scope_key = scope_key(value)
+        return value
+
     race_targets: Mapped[list["ModelRouteRaceTarget"]] = relationship(
         "ModelRouteRaceTarget",
         back_populates="route",

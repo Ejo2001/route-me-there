@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendModal, concurrencyLimit, droppedSecrets, EMPTY, hasCustomWol, healthPathLocked, validateBackend } from "@/components/BackendModal";
 import type { Backend } from "@/lib/api";
+import { SLOW_TEST } from "@/test/timeouts";
 
 const existing: Backend = {
   id: 7, name: "ollama-box", provider_type: "ollama", base_url: "http://10.0.0.5:11434", health_check_path: "/api/tags", status: "OFFLINE", last_latency_ms: null,
@@ -10,14 +11,15 @@ const existing: Backend = {
 };
 
 describe("health path locking", () => {
-  it("is locked for presets and open for the custom provider", () => {
+  it("is locked to the provider default and open for the custom provider", () => {
     expect(healthPathLocked("llamacpp", false)).toBe(true);
     expect(healthPathLocked("anthropic", false)).toBe(true);
     expect(healthPathLocked("openai_compat", false)).toBe(false);
     expect(healthPathLocked("vllm", true)).toBe(false);
   });
 
-  it("locks the health path input for a preset provider and shows the WoL tip", () => {
+  // slow: the whole backend dialog through several providers (see timeouts.ts)
+  it("locks the health path input to the provider default and shows the WoL tip", () => {
     render(<BackendModal open onOpenChange={() => {}} backend={existing} onSaved={() => {}} />);
     const input = screen.getByLabelText("Health check path") as HTMLInputElement;
     expect(input).toBeDisabled();
@@ -31,13 +33,16 @@ describe("health path locking", () => {
     expect(screen.queryByLabelText("Sleep-safe check (s)")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
     expect(screen.getByLabelText("Sleep-safe check (s)")).toHaveValue("60");
-    fireEvent.click(screen.getByRole("button", { name: "Override default health path" }));
+    expect(screen.getByText("Ollama default")).toBeInTheDocument();
+    expect(screen.queryByText("Preset")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Unlock health check path" }));
     expect(screen.getByLabelText("Health check path")).not.toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Restore default health path" }));
+    expect(screen.getByText(/Custom path: probed instead of the Ollama default/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reset to provider default" }));
     expect(screen.getByLabelText("Health check path")).toBeDisabled();
-  });
+  }, SLOW_TEST);
 
-  it("starts with the llama.cpp preset and an editable path only for Custom", () => {
+  it("starts with llama.cpp's defaults and an editable path only for Custom", () => {
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={() => {}} />);
     const input = screen.getByLabelText("Health check path") as HTMLInputElement;
     expect(input.value).toBe("/health");
@@ -91,6 +96,7 @@ describe("Wake-on-LAN: one toggle, details under Advanced", () => {
 
   it("keeps the custom fields collapsed until Advanced is clicked and saves the defaults", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ...JSON.parse(String(init?.body)), id: 1 }), { status: 201, headers: { "Content-Type": "application/json" } }));
+    // saved straight from the Connection tab: the save is the only request (no model discovery)
     vi.stubGlobal("fetch", fetchMock);
     const onSaved = vi.fn();
     render(<BackendModal open onOpenChange={() => {}} backend={null} onSaved={onSaved} />);
@@ -110,6 +116,7 @@ describe("Wake-on-LAN: one toggle, details under Advanced", () => {
     expect(screen.queryByLabelText("MAC address")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Add backend" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ wol_enabled: true, mac_address: null, broadcast_ip: "255.255.255.255", wol_port: 9 });
   });
 

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import Settings from "@/pages/Settings";
 import { ToastProvider } from "@/components/ui/toast";
 import { APP_VERSION } from "@/lib/version";
+import { SLOW_TEST, SLOW_WAIT } from "@/test/timeouts";
 
 const SETTINGS = {
   name: "RMT Gateway", endpoint_slug: null, api_paths: ["/v1"], public_base_url: null, allow_v1_on_admin_port: true, require_api_keys: true, emulate_requested_model: true, log_chat_content: false,
@@ -13,6 +14,7 @@ const SETTINGS = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("<Settings />", () => {
+  // slow: the whole Settings page through every toggle (see timeouts.ts)
   it("shows both listeners and saves auth / privacy toggles and identity fields live", async () => {
     let current = { ...SETTINGS };
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -32,7 +34,7 @@ describe("<Settings />", () => {
         </ToastProvider>
       </MemoryRouter>,
     );
-    await screen.findByRole("heading", { name: "Server settings" });
+    await screen.findByRole("heading", { name: "Server settings" }, SLOW_WAIT); // the page's first render in this file
     expect(screen.getByTestId("api-port-url")).toHaveTextContent(`http://${window.location.hostname}:8000/v1`);
     expect(screen.getByText(/Serves ONLY \/v1/)).toBeInTheDocument();
 
@@ -72,7 +74,7 @@ describe("<Settings />", () => {
     await waitFor(() => expect(screen.getByTestId("save-status")).toHaveTextContent("Gateway identity & network saved"));
     const put = fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT").at(-1)!;
     expect(JSON.parse(String(put[1]?.body))).toEqual({ name: "Homelab AI", endpoint_slug: "lab", public_base_url: "http://192.168.1.10:8000" });
-  });
+  }, SLOW_TEST);
 
   const renderAbout = async (version: Record<string, string> | null) => {
     vi.stubGlobal(

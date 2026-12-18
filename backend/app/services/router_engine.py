@@ -50,8 +50,9 @@ from app.db.models import (
     OfflinePolicy,
     RoutingMode,
 )
+from app.db.provider_matrix import CAPABILITIES
 from app.services.backend_load import BackendLoad
-from app.services.endpoints import TEXT_ENDPOINTS, capability_of, is_media, path_of
+from app.services.endpoints import TOKEN_ENDPOINTS, capability_of, is_media, path_of, uses_adapter
 from app.services.event_bus import InMemoryEventBus, make_event
 from app.services.in_flight import InFlightRequests
 from app.services.gateway_state import GatewayRuntime
@@ -73,8 +74,8 @@ CATCH_ALL = "*"
 RECHECK_AFTER_SECONDS = 5.0
 # Upper bound for stored prompt / completion text when chat logging is enabled.
 MAX_CONTENT_CHARS = 200_000
-# The endpoints whose text "Log chat prompts & responses" may store.
-CONTENT_ENDPOINTS = ("chat", "completions")
+# The endpoints whose text "Log chat prompts & responses" may store (classification: its input and the labels).
+CONTENT_ENDPOINTS = ("chat", "completions", "classify")
 # A client that left before its answer was read ("client closed request").
 CLIENT_GONE = 499
 # A requested model name must fit the request log: on PostgreSQL / MySQL a longer one makes the log row fail, and a
@@ -114,6 +115,9 @@ class ProxyRequest:
     route_override: ModelRoute | None = None
     # A media upload (multipart/form-data), spooled by the handler and re-sent from the spool on every attempt.
     upload: Any = None
+    # False: never store this request's content, whatever "Log chat prompts & responses" says (the live test's
+    # media and classification modes).
+    store_content: bool = True
 
     @property
     def tags(self) -> dict[str, Any]:
@@ -254,12 +258,18 @@ class RouterEngine:
         # Servers are only sent what they serve (`BackendServer.capabilities`). Servers without stored capabilities serve
         # chat / completions / embeddings, so for those endpoints every filter below keeps every server.
         capability = capability_of(request.endpoint)
+        # A rule whose "Applies to" leaves this endpoint out does not match it (NULL = every endpoint, as always).
         if request.route_override is not None:
             route = request.route_override
+            if not route.applies_to_capability(capability):
+                raise RoutingError(
+                    400, f"Rule '{route.public_model_name}' applies only to {_scope(route)} requests, not {path_of(request.endpoint)}.",
+                    "capability_not_supported", "invalid_request_error",
+                )
             if request.allowed_backend_ids is not None:
                 _restrict_route(route, request.allowed_backend_ids)
         else:
-            route = await self._load_route(model, request.allowed_backend_ids)
+            route = await self._load_route(model, request.allowed_backend_ids, capability)
             if (
                 route is not None and route.public_model_name == CATCH_ALL and model != CATCH_ALL
                 and self._gateway.smart_auto_routing_enabled and _incapable_targets(route, capability)
@@ -278,12 +288,15 @@ class RouterEngine:
             _restrict_capability(route, capability)
         candidates: list[BackendServer] = []
         if route is None and not self._gateway.smart_auto_routing_enabled:
+            await self._refuse_left_out(model, request.endpoint, capability)
             raise RoutingError(
                 404, f"Model '{model}' is not routed (Smart Auto-Routing is disabled).", "model_not_routed", "invalid_request_error",
             )
         if route is None:
             hosting = await self._load_auto_candidates(model, request.allowed_backend_ids)
             candidates = [b for b in hosting if b.supports(capability)]
+            if not candidates:
+                await self._refuse_left_out(model, request.endpoint, capability)
             if hosting and not candidates:
                 raise RoutingError(
                     400,
@@ -304,9 +317,10 @@ class RouterEngine:
         try:
             if route is None:
                 start = await self._route_auto_pool(ctx, candidates)
-            elif route.routing_mode == RoutingMode.RACE_FASTEST and is_media(request.endpoint):
-                # A race would upload the file to every server and render it several times: for media a race rule
-                # balances its members instead (ranked, one attempt at a time, nothing buffered).
+            elif route.routing_mode == RoutingMode.RACE_FASTEST and uses_adapter(request.endpoint):
+                # A race would upload the file to every server and render it several times: for media (and
+                # classification, a single JSON answer with nothing to stream) a race rule balances its members
+                # instead (ranked, one attempt at a time, nothing buffered).
                 start = await self._route_group(ctx, balancer=True, race=True)
             elif route.routing_mode == RoutingMode.RACE_FASTEST:
                 start = await self._route_race(ctx)
@@ -387,19 +401,30 @@ class RouterEngine:
             session.expunge_all()
         return [b for b in backends if b.hosts_model(public_model) and (allowed is None or b.id in allowed)]
 
-    async def _select_route(self, session: AsyncSession, public_model: str) -> ModelRoute | None:
-        return (
-            await session.execute(
-                select(ModelRoute).where(ModelRoute.public_model_name == public_model, ModelRoute.is_enabled.is_(True))
-            )
-        ).scalars().unique().one_or_none()
+    async def _enabled_rules(self, session: AsyncSession, public_model: str) -> list[ModelRoute]:
+        """Every enabled rule of a name: one per request-type scope (at most one of them without a scope)."""
+        return list(
+            (
+                await session.execute(
+                    select(ModelRoute).where(ModelRoute.public_model_name == public_model, ModelRoute.is_enabled.is_(True)).order_by(ModelRoute.id)
+                )
+            ).scalars().unique().all()
+        )
 
-    async def _load_route(self, public_model: str, allowed: set[int] | None = None) -> ModelRoute | None:
-        """The rule for `public_model`, else the "*" catch-all rule, restricted to the caller's allowed servers."""
+    async def _select_route(self, session: AsyncSession, public_model: str, capability: str | None = None) -> ModelRoute | None:
+        return pick_rule(await self._enabled_rules(session, public_model), capability)
+
+    async def _load_route(self, public_model: str, allowed: set[int] | None = None, capability: str | None = None) -> ModelRoute | None:
+        """The rule for `public_model` and this request type, else the "*" catch-all rule's, restricted to the
+        caller's allowed servers (`pick_rule`: the rule that names the type, else the one without a scope)."""
         async with self._sessions() as session:
-            route = await self._select_route(session, public_model)
+            route = await self._select_route(session, public_model, capability)
+            if route is not None and capability is not None and not route.applies_to_capability(capability):
+                route = None
             if route is None and public_model != CATCH_ALL:
-                route = await self._select_route(session, CATCH_ALL)
+                route = await self._select_route(session, CATCH_ALL, capability)
+                if route is not None and capability is not None and not route.applies_to_capability(capability):
+                    route = None
             if route is None:
                 return None
             # Touch relationships so they are loaded before the session closes.
@@ -408,6 +433,20 @@ class RouterEngine:
         if allowed is not None:
             _restrict_route(route, allowed)
         return route
+
+    async def _refuse_left_out(self, model: str, endpoint: str, capability: str) -> None:
+        """Nothing routes this request: when that is because the model's own rules handle other request types only,
+        say so (400) instead of "not found"."""
+        async with self._sessions() as session:
+            rules = await self._enabled_rules(session, model)
+        if rules and pick_rule(rules, capability) is None:
+            what = " / ".join(SCOPE_LABELS.get(c, c) for c in CAPABILITIES if any(c in (r.applies_to or ()) for r in rules))
+            verb = "applies" if len(rules) == 1 else "apply"
+            raise RoutingError(
+                400,
+                f"{'Rule' if len(rules) == 1 else 'Rules'} '{model}' {verb} only to {what} requests, and nothing else routes {path_of(endpoint)} for '{model}'.",
+                "capability_not_supported", "invalid_request_error",
+            )
 
     # ------------------------------------------------------------------ helpers
     async def _attempt(
@@ -438,7 +477,7 @@ class RouterEngine:
                     fallback_used=ctx.fallback_used, **_models(ctx.model, upstream_model), **(tuned.event_fields if tuned else {}),
                 )
             )
-            if is_media(ctx.request.endpoint):
+            if uses_adapter(ctx.request.endpoint):
                 start = await start_media_upstream(
                     self._http, self._box, backend, ctx.request.endpoint, tuned.payload if tuned else ctx.request.payload,
                     ctx.request.upload, upstream_model, on_connect, tuned.overrides if tuned else None,
@@ -1184,18 +1223,18 @@ class RouterEngine:
         prompt_tokens = _token_count((usage or {}).get("prompt_tokens"))
         completion_tokens = _token_count((usage or {}).get("completion_tokens"))
         estimated = bool((usage or {}).get("approximate"))
-        if start is not None and status_code < 400 and ctx.request.endpoint in TEXT_ENDPOINTS:
+        if start is not None and status_code < 400 and ctx.request.endpoint in TOKEN_ENDPOINTS:
             # Upstreams that report no usage (or only part of it): estimate so quotas still apply.
             if not prompt_tokens:
                 prompt_tokens = estimate_prompt_tokens(ctx.request.endpoint, ctx.request.payload)
                 estimated = True
-            if not completion_tokens and response_text:
+            if not completion_tokens and response_text and ctx.request.endpoint != "classify":
                 completion_tokens = estimate_tokens(response_text)
                 estimated = True
         total_tokens = prompt_tokens + completion_tokens
         request_content = response_content = None
         # Prompts and answers of chat and completions only: never embeddings, audio, transcripts, images or video.
-        if self._gateway.log_chat_content and ctx.request.endpoint in CONTENT_ENDPOINTS:
+        if self._gateway.log_chat_content and ctx.request.endpoint in CONTENT_ENDPOINTS and ctx.request.store_content:
             request_content = request_content_summary(ctx.request.endpoint, ctx.request.payload)[:MAX_CONTENT_CHARS]
             response_content = (response_text or "")[:MAX_CONTENT_CHARS] if response_text is not None else None
         self._metrics.requests_total.labels(
@@ -1299,6 +1338,31 @@ def _restrict_route(route: ModelRoute, allowed: set[int]) -> None:
         route.fallback_backend = None
         route.fallback_backend_id = None
     route.race_targets = [t for t in route.race_targets if t.backend is not None and t.backend.id in allowed]
+
+
+SCOPE_LABELS = {
+    "chat": "chat", "completions": "completions", "embeddings": "embeddings", "classify": "classification",
+    "stt": "speech to text", "tts": "text to speech", "image": "image", "video": "video",
+}
+
+
+def pick_rule(rules: list[ModelRoute], capability: str | None) -> ModelRoute | None:
+    """The rule of one name a request follows: the one whose `applies_to` names the request type (scopes of one name
+    never overlap), else the one without a scope ("every other request type"). Without a request type (nothing to
+    tell them apart by), the one without a scope, else the oldest. One rule with no scope: that rule, as before."""
+    if capability is not None:
+        for rule in rules:
+            if rule.applies_to and capability in rule.applies_to:
+                return rule
+    for rule in rules:
+        if rule.applies_to is None:
+            return rule
+    return rules[0] if capability is None and rules else None
+
+
+def _scope(route: ModelRoute) -> str:
+    """What a rule's "Applies to" covers, for errors: "text to speech", "chat / completions"."""
+    return " / ".join(SCOPE_LABELS.get(c, c) for c in route.applies_to or [])
 
 
 def _rule_targets(route: ModelRoute) -> list[BackendServer]:

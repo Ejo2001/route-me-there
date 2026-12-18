@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.db.models import BackendServer, ProviderType
 from tests.fakes import WAV_CHUNKS, FakeBackend
 from tests.test_media_audio import CLIP, _speak, _transcribe
-from tests.test_upgrade_no_regression import BACKENDS, _alembic, database_at_0016  # noqa: F401 - fixture
+from tests.test_upgrade_no_regression import BACKENDS, _alembic, database_at_0016, sync_url  # noqa: F401 - fixture
 
 WAV = b"".join(WAV_CHUNKS)
 VOICES = ["de_DE-thorsten-high", "en_US-lessac-medium"]
@@ -190,7 +190,7 @@ def test_the_new_provider_types_fit_a_1_1_0_database(database_at_0016):
     """ProviderType is a VARCHAR(32) without a CHECK constraint (native_enum=False): new values need no migration."""
     from alembic import command
 
-    engine = sa.create_engine(f"sqlite:///{database_at_0016}")
+    engine = sa.create_engine(sync_url(database_at_0016))
     with engine.begin() as conn:
         for offset, provider in enumerate(("piper", "voicebox", "whispercpp"), start=1):
             conn.execute(sa.text(

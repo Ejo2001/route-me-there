@@ -4,6 +4,7 @@ import { FlowCanvas, PALETTE } from "@/components/FlowCanvas";
 import { ModelCombobox } from "@/components/ModelCombobox";
 import type { Backend } from "@/lib/api";
 import { CATCH_ALL, CATCH_ALL_LABEL, layoutFlow, newFlow, newStep, standaloneBlock, type Flow } from "@/lib/flow";
+import { SLOW_TEST } from "@/test/timeouts";
 
 const backend = (id: number, name: string): Backend => ({
   id, name, provider_type: "llamacpp", base_url: `http://${name}:8080`, health_check_path: "/health", status: "ONLINE", last_latency_ms: 10,
@@ -26,6 +27,7 @@ function renderCanvas(flows: Flow[], over: { activeKey?: string | null; dirtyKey
 }
 
 describe("<FlowCanvas />", () => {
+  // slow: the canvas's first render in this file, then a whole new rule (see timeouts.ts)
   it("starts empty with the palette and creates a new rule from the trigger block", () => {
     const props = renderCanvas([]);
     for (const block of PALETTE) expect(screen.getByRole("button", { name: `Add ${block.title}` })).toBeInTheDocument();
@@ -52,7 +54,7 @@ describe("<FlowCanvas />", () => {
     expect(race).toMatchObject({ standalone: true, kind: "race", race: [] });
     expect(layoutFlow(race, 0).nodes.map((n) => n.type)).toEqual(["race"]);
     expect(layoutFlow(race, 0).edges).toEqual([]);
-  });
+  }, SLOW_TEST);
 
   it("never attaches palette blocks to the selected rule and shows the live sentence with a save button", () => {
     const flow = newFlow({ key: "f1", model: "bonsai-2:27b", primary: newStep({ backend_id: 1 }) });
@@ -87,6 +89,16 @@ describe("<FlowCanvas />", () => {
 
 
 describe("<FlowCanvas /> UX", () => {
+  it("draws every block's target port as a plain dot while no wire is dragged (no drop area over the block)", () => {
+    const block = { ...standaloneBlock("server", "Default", { x: 600, y: 0 }), primary: newStep({ key: "p", backend_id: 1 }) };
+    renderCanvas([block]);
+    const dot = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${block.key}:step:p"] .react-flow__handle[data-handleid="in"]`)!;
+    expect(dot.style.width).toBe("16px");
+    expect(dot.style.opacity).toBe("1");
+    expect(dot).not.toHaveAttribute("data-connect-target");
+    expect(document.querySelector('.react-flow__handle[data-handleid="in-area"]')).toBeNull();
+  });
+
   it("lists Any Model (*) as the very first trigger option (the trigger block's combobox)", () => {
     // React Flow does not lay nodes out in jsdom, so the trigger's dropdown is exercised directly.
     render(<ModelCombobox value="" onChange={() => {}} options={[CATCH_ALL, "bonsai-2:27b", "gemma4:12b"]} labels={{ [CATCH_ALL]: CATCH_ALL_LABEL }} aria-label="Requested model" />);

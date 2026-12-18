@@ -21,10 +21,11 @@ class EndpointSpec:
 
     @property
     def media(self) -> bool:
-        return self.capability not in TEXT_CAPABILITIES
+        return self.capability in MEDIA_CAPABILITIES
 
 
 TEXT_CAPABILITIES = ("chat", "completions", "embeddings")
+MEDIA_CAPABILITIES = ("stt", "tts", "image", "video")
 
 ENDPOINTS: dict[str, EndpointSpec] = {
     spec.name: spec
@@ -32,6 +33,7 @@ ENDPOINTS: dict[str, EndpointSpec] = {
         EndpointSpec("chat", "/v1/chat/completions", "chat", "json"),
         EndpointSpec("completions", "/v1/completions", "completions", "json"),
         EndpointSpec("embeddings", "/v1/embeddings", "embeddings", "json"),
+        EndpointSpec("classify", "/v1/classify", "classify", "json"),
         EndpointSpec("audio.transcriptions", "/v1/audio/transcriptions", "stt", "multipart"),
         EndpointSpec("audio.translations", "/v1/audio/translations", "stt", "multipart"),
         EndpointSpec("audio.speech", "/v1/audio/speech", "tts", "json"),
@@ -40,8 +42,15 @@ ENDPOINTS: dict[str, EndpointSpec] = {
         EndpointSpec("videos", "/v1/videos", "video", "either"),
     )
 }
-TEXT_ENDPOINTS = frozenset(name for name, spec in ENDPOINTS.items() if not spec.media)
+# Chat, completions and embeddings: the endpoints every server had before capabilities existed (translators, SSE).
+TEXT_ENDPOINTS = frozenset(name for name, spec in ENDPOINTS.items() if spec.capability in TEXT_CAPABILITIES)
+# Speech, transcription, images and video: binary or upload bodies, passed through untouched, never tokens or content.
 MEDIA_ENDPOINTS = frozenset(name for name, spec in ENDPOINTS.items() if spec.media)
+# Endpoints sent through a per-provider adapter (`media_adapters.MediaAdapter`, `media_transport`): the media ones
+# and classification (a JSON answer, mapped to RMT's shape where a server speaks another, e.g. TEI's /predict).
+ADAPTER_ENDPOINTS = MEDIA_ENDPOINTS | {"classify"}
+# Endpoints whose tokens are counted (from upstream usage, else estimated from the input).
+TOKEN_ENDPOINTS = TEXT_ENDPOINTS | {"classify"}
 assert {spec.capability for spec in ENDPOINTS.values()} <= set(CAPABILITIES)
 
 
@@ -57,6 +66,11 @@ def capability_of(endpoint: str) -> str:
 
 def is_media(endpoint: str) -> bool:
     return endpoint in MEDIA_ENDPOINTS
+
+
+def uses_adapter(endpoint: str) -> bool:
+    """Sent through the provider's media adapter (and balanced, never raced, by a race rule)."""
+    return endpoint in ADAPTER_ENDPOINTS
 
 
 def path_of(endpoint: str) -> str:

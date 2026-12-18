@@ -30,8 +30,10 @@ import {
   updateGroupMember,
   WORKSPACE_GAP,
   type Flow,
+  wireCard,
 } from "@/lib/flow";
 import RoutesPage from "@/pages/RoutesPage";
+import { SLOW_WAIT } from "@/test/timeouts";
 
 const backend = (id: number, name: string): Backend => ({
   id, name, provider_type: "llamacpp", base_url: `http://${name}:8080`, health_check_path: "/health", status: "ONLINE", last_latency_ms: 10,
@@ -94,10 +96,14 @@ describe("Load Balancer block (7th building block)", () => {
     expect(disconnectEdge(flow, "trigger->balancer")).toMatchObject({ kind: "direct", primary: { key: "a" }, balancer: null });
   });
 
-  it("joins a trigger that already routes somewhere, and comes back from a saved rule", () => {
+  it("never swallows a trigger's card, and comes back from a saved rule", () => {
+    // a trigger that already routes somewhere, wired into a Load Balancer: the balancer becomes another card
+    // (wireCard on the canvas), never a balancer around the card there is
     const direct = { ...newFlow({ key: "t", model: "m" }), primary: newStep({ key: "p", backend_id: 1 }) };
     const lb = { ...standaloneBlock("balancer", "Default"), race: [newStep({ key: "x", backend_id: 2 })] };
-    expect(connectAcross(direct, { handle: "trigger:out" }, lb, "balancer").race.map((s) => s.key)).toEqual(["p", "x"]);
+    expect(connectAcross(direct, { handle: "trigger:out" }, lb, "balancer")).toBe(direct);
+    const card = wireCard([direct, lb], direct, { nodeId: nodeId.balancer(lb.key), flowKey: lb.key, kind: "balancer" }, byId);
+    expect(card).toMatchObject({ card: { key: lb.key, kind: "balancer", trigger: "t", race: [{ key: "x" }] } });
 
     const saved = flowFromRoute(route({ id: 8, public_model_name: "m", routing_mode: "BALANCER", primary_backend_id: null, primary_upstream_model: null, race_targets: [
       { backend_id: 1, upstream_model_name: "m", priority_weight: 1, wake_if_sleeping: false },
@@ -309,7 +315,7 @@ describe("Rule cards", () => {
         </AuthProvider>
       </MemoryRouter>,
     );
-    const autoCard = await screen.findByTestId("auto-rule-card");
+    const autoCard = await screen.findByTestId("auto-rule-card", undefined, SLOW_WAIT); // the Model Routes page's first render in this file
     expect(autoCard).toHaveTextContent("lowest priority · runs last");
     const cards = screen.getAllByTestId(/^(rule-card|draft-card|auto-rule-card)$/);
     expect(cards.map((c) => c.getAttribute("data-testid"))).toEqual(["draft-card", "rule-card", "rule-card", "auto-rule-card"]);

@@ -1,4 +1,5 @@
-# CI tests: the backend (pytest) and frontend (vitest, tsc, vite build) suites, and one version in every manifest.
+# CI tests: the backend (pytest) and frontend (vitest, tsc, vite build) suites, the database upgrade path on PostgreSQL,
+# MySQL and MariaDB (service containers pinned by digest), and one version in every manifest.
 #
 # The same commands as AGENT.md §5 and docs/DEVELOPMENT.md, so "green on my machine" and "green in CI" mean the same.
 # Every action is pinned to a full commit SHA with its release tag in the trailing comment; dependency-pin-check.yml
@@ -68,6 +69,140 @@ jobs:
       - name: Run the test suite
         # SQLite in temporary directories and the fake upstreams of tests/fakes.py: no services, no network.
         run: uv run --locked pytest -q -ra
+
+  migrations-postgres:
+    name: Migrations · PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_USER: rmt
+          POSTGRES_PASSWORD: rmt
+          POSTGRES_DB: rmt
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U rmt -d rmt" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv ${{ env.UV_VERSION }}
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          working-directory: backend
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install the locked dependencies (Python 3.12 from .python-version)
+        run: uv sync --locked
+
+      - name: Upgrade a 1.1.0 database, route through it, and write rules from two replicas
+        # tests/test_upgrade_no_regression.py against the service database instead of SQLite: Alembic 0016 -> head and
+        # back (the model_routes unique index found by inspection), the startup upgrade (create_all + every apply_*
+        # step, twice) and the whole no-regression script against the unchanged baseline; tests/test_rule_write_isolation.py:
+        # a rule another replica committed while one waited for the rule-write lock is seen by its overlap check.
+        env:
+          RMT_TEST_DATABASE_URL: postgresql+asyncpg://rmt:rmt@127.0.0.1:5432/rmt
+        run: uv run --locked pytest -q -ra tests/test_rule_write_isolation.py tests/test_upgrade_no_regression.py
+
+  migrations-mysql:
+    name: Migrations · MySQL 8.4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      mysql:
+        image: mysql:8.4.11@sha256:0f51e63e537a1f176423fa03ef559aabe6fa4372a53160a44bc7e75da7d15364
+        env:
+          MYSQL_ROOT_PASSWORD: rmt-root
+          MYSQL_DATABASE: rmt
+          MYSQL_USER: rmt
+          MYSQL_PASSWORD: rmt
+        ports:
+          - "3306:3306"
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u rmt -prmt" --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv ${{ env.UV_VERSION }}
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          working-directory: backend
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install the locked dependencies (Python 3.12 from .python-version)
+        run: uv sync --locked
+
+      - name: Upgrade a 1.1.0 database, route through it, and write rules from two replicas
+        # tests/test_upgrade_no_regression.py against the service database instead of SQLite: Alembic 0016 -> head and
+        # back (the model_routes unique index found by inspection), the startup upgrade (create_all + every apply_*
+        # step, twice) and the whole no-regression script against the unchanged baseline; tests/test_rule_write_isolation.py:
+        # a rule another replica committed while one waited for the rule-write lock is seen by its overlap check.
+        env:
+          RMT_TEST_DATABASE_URL: mysql+aiomysql://rmt:rmt@127.0.0.1:3306/rmt?charset=utf8mb4
+        run: uv run --locked pytest -q -ra tests/test_rule_write_isolation.py tests/test_upgrade_no_regression.py
+
+  migrations-mariadb:
+    name: Migrations · MariaDB 11.4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      mariadb:
+        image: mariadb:11.4.13@sha256:a8992b5e5404d11e03c54a31d0c1bdea3fd116d283aa6d1a627551f29045309b
+        env:
+          MARIADB_ROOT_PASSWORD: rmt-root
+          MARIADB_DATABASE: rmt
+          MARIADB_USER: rmt
+          MARIADB_PASSWORD: rmt
+        ports:
+          - "3306:3306"
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv ${{ env.UV_VERSION }}
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          working-directory: backend
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install the locked dependencies (Python 3.12 from .python-version)
+        run: uv sync --locked
+
+      - name: Upgrade a 1.1.0 database, route through it, and write rules from two replicas
+        # tests/test_upgrade_no_regression.py against the service database instead of SQLite: Alembic 0016 -> head and
+        # back (the model_routes unique index found by inspection), the startup upgrade (create_all + every apply_*
+        # step, twice) and the whole no-regression script against the unchanged baseline; tests/test_rule_write_isolation.py:
+        # a rule another replica committed while one waited for the rule-write lock is seen by its overlap check.
+        env:
+          RMT_TEST_DATABASE_URL: mysql+aiomysql://rmt:rmt@127.0.0.1:3306/rmt?charset=utf8mb4
+        run: uv run --locked pytest -q -ra tests/test_rule_write_isolation.py tests/test_upgrade_no_regression.py
 
   frontend:
     name: Frontend · vitest, tsc, vite build

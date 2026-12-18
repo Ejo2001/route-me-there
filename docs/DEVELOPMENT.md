@@ -301,7 +301,7 @@ How the suite works:
 
 ```bash
 cd frontend
-npm test                                  # vitest run: the whole suite (about 285 tests, ~10 s)
+npm test                                  # vitest run: the whole suite (about 540 tests, about a minute)
 npm run test:watch                        # watch mode while you code
 npx vitest run src/test/events.test.ts    # one file
 npx vitest run -t "realtimeReducer"       # tests by name
@@ -315,6 +315,18 @@ npm run build                             # type-check + production bundle in fr
 - React Flow does not lay nodes out in jsdom (unmeasured nodes are `visibility: hidden`), so query nodes with
   `getByLabelText` / `getByTestId` rather than by accessible name, and test palettes, toolbars and readouts rather
   than node internals.
+- jsdom has no layout: every width is 0 and `ResizeObserver` is a no-op stub (`setup.ts`). Test width-dependent UI
+  by stubbing `HTMLElement.prototype.getBoundingClientRect`, a `ResizeObserver` that keeps its callbacks so the test
+  can run them, and `window.matchMedia` for media queries (`src/test/Navbar.test.tsx`,
+  `src/test/responsive-builder.test.tsx`); what needs real layout goes to the QA checklist.
+- `npm test` runs one worker per CPU thread, and with every file in parallel a test can run up to ~6x slower than
+  alone (a page's first render in a fresh worker is the costly part). Keep each test to what it checks: a heavy screen
+  that is only on the way, such as the dashboard behind a redirect or around a header, becomes a stand-in with
+  `vi.mock` (`src/test/redirect.test.tsx`, `src/test/KioskTopology.test.tsx`). A test whose subject is a heavy screen
+  (the canvas, a whole page) and that outgrows vitest's 5 s per test or Testing Library's 1 s per wait under that load
+  takes `SLOW_TEST` (last argument of `it`) or `SLOW_WAIT` (a wait's options) from `src/test/timeouts.ts`, with a
+  comment naming what is slow; every other test keeps the defaults. Check a change with a plain `npm test`, not only
+  with fewer workers.
 - `src/test/offline-assets.test.ts` fails if `index.html`, `src/index.css` or `tailwind.config.js` reference a remote
   host: keep fonts, icons and styles in the bundle.
 
@@ -441,8 +453,10 @@ Follow `backend/app/vendor/swagger-ui/README.md`: download the `swagger-ui-dist`
   environment variables, ports, the `/data` volume and established UI features working, as
   [CONTRIBUTING.md](../CONTRIBUTING.md#1--no-breaking-changes) requires of every change.
 - **Migrations are forward-only.** An upgrade adds columns (`schema_sync.apply_NNNN` and an Alembic revision) and
-  never removes any. There are no down-migrations: going back to an older version means restoring the backup taken
-  before the upgrade.
+  never removes any. The startup upgrade (the `schema_sync` steps every start of RMT runs) has no way back: going
+  back to an older version means restoring the backup taken before the upgrade. The Alembic revisions do have
+  downgrades, for operators who manage migrations with Alembic; some refuse while rules depend on the newer schema
+  ([Architecture §3.3](ARCHITECTURE.md#33-schema-management)).
 - **Back up `/data` before upgrading.** It holds the SQLite database, the encryption secret and the TLS certificate
   (with PostgreSQL or MySQL, back up that database as well). With Docker:
   `docker run --rm -v rmt_data:/data -v "$PWD":/backup alpine tar czf /backup/rmt-data.tgz -C /data .` (or copy the

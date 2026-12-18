@@ -1,4 +1,4 @@
-"""OpenAI-compatible gateway: /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/models.
+"""OpenAI-compatible gateway: /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/classify, /v1/models.
 
 Every request is authorised by `authorize_request`, which enforces (in this order): API key validity, expiry,
 max uses, per-key and per-user rate limits (429), per-key and per-user token quotas (429) and finally, once the
@@ -11,6 +11,7 @@ import asyncio
 import time
 import uuid
 from collections import defaultdict, deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Hashable
@@ -63,8 +64,11 @@ class ApiKeyRateLimiter:
 
 
 class ApiKeyRejected(Exception):
-    def __init__(self, response: JSONResponse):
+    def __init__(self, response: JSONResponse, status: int = 0, message: str = "", retry_after: int | None = None):
         self.response = response
+        self.status = status
+        self.message = message
+        self.retry_after = retry_after
 
 
 @dataclass
@@ -130,7 +134,7 @@ def _rejected(status: int, message: str, code: str, error_type: str, retry_after
     response = openai_error(status, message, code, error_type)
     if retry_after is not None:
         response.headers["Retry-After"] = str(retry_after)
-    return ApiKeyRejected(response)
+    return ApiKeyRejected(response, status, message, retry_after)
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -158,6 +162,13 @@ async def _enforce_quotas(request: Request, session: AsyncSession, key: ApiKey, 
         raise _rejected(429, f"Daily token quota of {key.token_limit_day} tokens exhausted for this API key.", "token_quota_exceeded", "rate_limit_error", 3600)
     if key.token_limit_month and await _tokens_since(session, RequestLog.api_key_id, key.id, now - timedelta(days=30)) >= key.token_limit_month:
         raise _rejected(429, f"Monthly token quota of {key.token_limit_month} tokens exhausted for this API key.", "token_quota_exceeded", "rate_limit_error", 86400)
+    await enforce_user_quotas(limiter, session, user, now)
+
+
+async def enforce_user_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession, user: User | None, now: datetime) -> None:
+    """A standard account's own rate limits and token quotas (admins have none), counted over every request logged
+    for it: /v1 with any of its keys and the live test (POST /api/admin/routes/test*), which checks them the same way.
+    Raises ApiKeyRejected (429)."""
     if user is None or user.is_admin:
         return
     allowed, retry_after = limiter.allow(f"user:{user.id}", user.rate_limit_rpm)
@@ -238,12 +249,31 @@ async def _read_json(request: Request) -> dict[str, Any]:
     return payload
 
 
-async def _proxy(request: Request, identity: ClientIdentity, endpoint: str):
+# The most texts one /v1/classify request may carry.
+MAX_CLASSIFY_INPUTS = 2048
+
+
+def check_classify(payload: dict[str, Any]) -> None:
+    """RMT's /v1/classify takes vLLM's shape: `input` is one text or a list of texts (no token ids, no chat messages)."""
+    value = payload.get("input")
+    texts = [value] if isinstance(value, str) else value
+    if (
+        not isinstance(texts, list) or not texts or len(texts) > MAX_CLASSIFY_INPUTS
+        or not all(isinstance(text, str) and text.strip() for text in texts)
+    ):
+        raise RoutingError(
+            400, f"The 'input' field must be a text or a list of 1 to {MAX_CLASSIFY_INPUTS} texts to classify.", "invalid_request", "invalid_request_error",
+        )
+
+
+async def _proxy(request: Request, identity: ClientIdentity, endpoint: str, check: Callable[[dict[str, Any]], None] | None = None):
     payload = await _read_json(request)
     model = payload.get("model")
     if isinstance(model, str) and model.strip() and not identity.model_allowed(model.strip()):
         return openai_error(403, f"The model '{model.strip()}' is not permitted for this API key. Contact admin to request access.", "model_not_permitted", "permission_error")
-    stream = bool(payload.get("stream")) and endpoint != "embeddings"
+    if check is not None:
+        check(payload)
+    stream = bool(payload.get("stream")) and endpoint not in ("embeddings", "classify")
     proxy_request = ProxyRequest(
         endpoint=endpoint,
         payload=payload,
@@ -318,6 +348,13 @@ async def completions(request: Request, identity: ClientIdentity = Depends(authe
 @router.post("/embeddings")
 async def embeddings(request: Request, identity: ClientIdentity = Depends(authenticate_api_key)):
     return await _proxy(request, identity, "embeddings")
+
+
+@router.post("/classify")
+async def classify(request: Request, identity: ClientIdentity = Depends(authenticate_api_key)):
+    """Sequence classification (vLLM's shape): `model` and `input` (a text or a list of texts) -> `data[]` with each
+    input's `index`, `label`, `probs` and `num_classes`, plus `usage` when the server reports it."""
+    return await _proxy(request, identity, "classify", check_classify)
 
 
 async def _visible_models(request: Request, identity: ClientIdentity) -> list[dict[str, Any]]:

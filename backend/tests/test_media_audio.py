@@ -717,3 +717,16 @@ def test_the_quiet_filter_survives_uvicorns_logging_setup_and_lets_real_errors_t
     finally:
         logger.removeHandler(caplog.handler)
     assert [type(r.exc_info[1]).__name__ for r in caplog.records] == ["RuntimeError"]
+
+
+async def test_llama_cpp_can_be_given_speech_to_text_and_transcribes_through_its_openai_route(client, make_backend, make_route, make_api_key, fake_transport, auth_header):
+    """llama-server registers POST /v1/audio/transcriptions (tools/server/server.cpp): a llama.cpp server may be given
+    speech to text (the capability matrix allows it, never by default), and the upload goes to that route."""
+    srv, fake = await _media(make_backend, fake_transport, "llama-audio", capabilities=("chat", "stt"), provider="llamacpp")
+    assert srv["capabilities"] == ["chat", "stt"]
+    await make_route(public_model_name="ears", primary_backend_id=srv["id"], primary_upstream_model="voxtral-mini")
+    key = await make_api_key()
+    resp = await _transcribe(client, key, auth_header, model="ears")
+    assert resp.status_code == 200, resp.text
+    sent = _upstream(fake)
+    assert sent["path"] == "/v1/audio/transcriptions" and sent["body"]["fields"]["model"] == "voxtral-mini"

@@ -1,4 +1,5 @@
 /* Typed client for the RMT backend. All admin calls rely on the HttpOnly session cookie. */
+import type { ProviderMatrix } from "@/lib/providers";
 
 export type ProviderType =
   | "llamacpp"
@@ -11,9 +12,11 @@ export type ProviderType =
   | "gemini"
   | "piper"
   | "voicebox"
-  | "whispercpp";
+  | "whispercpp"
+  | "tei"
+  | "infinity";
 /** What a backend server may be sent (see lib/media.ts). */
-export type Capability = "chat" | "completions" | "embeddings" | "stt" | "tts" | "image" | "video";
+export type Capability = "chat" | "completions" | "embeddings" | "classify" | "stt" | "tts" | "image" | "video";
 export type BackendStatus = "ONLINE" | "OFFLINE" | "WAKING" | "DEGRADED";
 export type RoutingMode = "PRIMARY_FALLBACK" | "RACE_FASTEST" | "LOAD_BALANCE" | "BALANCER";
 export type OfflinePolicy = "FAIL_IMMEDIATELY" | "WAKE_ON_DEMAND" | "FALLBACK_MODEL";
@@ -118,6 +121,8 @@ export interface Backend {
   capabilities?: Capability[];
   /** Model / voice names listed by hand (servers without a model list, e.g. whisper.cpp); routed like discovered ones. */
   manual_models?: string[] | null;
+  /** True when the health check path was set by hand (it is then probed for every provider); absent otherwise. */
+  health_check_path_custom?: boolean;
   has_api_key: boolean;
   has_webhook_token: boolean;
   created_at: string;
@@ -143,6 +148,8 @@ export interface BackendInput {
   /** null = the provider's default capabilities. */
   capabilities?: Capability[] | null;
   manual_models?: string[] | null;
+  /** The health check path was set by hand (probed for every provider); false = the provider's own check. */
+  health_check_path_custom?: boolean;
   api_key?: string | null;
   wol_webhook_token?: string | null;
 }
@@ -151,6 +158,7 @@ export interface BackendTestConfig {
   provider: ProviderType;
   base_url: string;
   health_check_path?: string | null;
+  health_check_path_custom?: boolean;
   api_key?: string | null;
   backend_id?: number | null;
 }
@@ -161,6 +169,8 @@ export interface BackendTestConfigResult {
   latency_ms: number | null;
   detail: string;
   discovered_models: string[];
+  /** The server answered but listing its models failed (why); null / absent otherwise. */
+  discovery_error?: string | null;
 }
 
 /** Advanced Settings of one target: "override" always replaces what the client sent, "default" only fills it in. */
@@ -231,8 +241,23 @@ export interface Route {
   /** Advanced Settings of the primary / fallback target (header values masked). */
   primary_params?: TargetSettings | null;
   fallback_params?: TargetSettings | null;
+  /** "Applies to": the endpoint kinds (capabilities) this rule routes; absent = every endpoint. */
+  applies_to?: Capability[] | null;
   created_at: string;
   updated_at: string;
+}
+
+/** PUT /api/admin/routes/group: every rule of `public_model_name`, saved together (or nothing is). */
+export interface RouteGroupInput {
+  public_model_name: string;
+  rules: Array<RouteInput & { id?: number }>;
+  delete?: number[];
+}
+export interface RouteGroupResult {
+  public_model_name: string;
+  /** The saved rules, in the order of the request's `rules`. */
+  rules: Route[];
+  deleted: number[];
 }
 
 export interface RouteInput {
@@ -254,6 +279,8 @@ export interface RouteInput {
   /** Left out: the server keeps what is stored; null clears them. */
   primary_params?: TargetSettings | null;
   fallback_params?: TargetSettings | null;
+  /** Endpoint kinds the rule routes; null = every endpoint. Left out: the server keeps what is stored. */
+  applies_to?: Capability[] | null;
 }
 
 /** How a race is won: first complete answer (default), first generated token, or first HTTP 200 ("ping"). */
@@ -564,7 +591,20 @@ export interface RouteTestResult {
   prompt_tokens?: number | null;
   completion_tokens?: number | null;
   total_tokens?: number | null;
+  /** The endpoint the test went through (chat, classify, audio.speech, images.generations, audio.transcriptions). */
+  endpoint?: string;
+  /** classify: one entry per input (the label, and the probabilities in class order; `labels` when the server names them). */
+  classification?: Array<{ index: number; label: string; probs?: number[]; num_classes?: number; labels?: string[] }>;
+  /** tts: the audio, base64. */
+  audio?: { content_type: string; b64: string; bytes: number };
+  /** image: the first image, base64 (`url_withheld`: the server answered a URL, which is never loaded). */
+  image?: { content_type?: string; b64?: string; url_withheld?: boolean; count: number };
+  /** stt: the transcript. */
+  transcript?: string;
 }
+
+/** What the live test sends: chat, or one of the other endpoints (speech to text uploads a file: `runTranscribeTest`). */
+export type TestMode = "chat" | "classify" | "tts" | "image";
 
 /** Engine event of a test request (ROUTE_DECISION, FALLBACK, WAKING, STREAM_STARTED, ...). */
 export interface RouteTestEvent {
@@ -729,7 +769,10 @@ export function parseSseBlocks(buffer: string): { events: Array<{ event: string;
  * `onRoute` gets every engine event, `onDelta` the streamed text, the promise resolves with the final result.
  */
 /** `route`: an unsaved canvas draft the request should follow instead of the saved rules (nothing is stored). */
-async function runRouteTest(input: { model: string; prompt?: string; max_tokens?: number; route?: RouteInput }, handlers: RouteTestHandlers = {}): Promise<RouteTestResult> {
+async function runRouteTest(
+  input: { model: string; prompt?: string; max_tokens?: number; route?: RouteInput; mode?: TestMode; voice?: string; b64?: boolean },
+  handlers: RouteTestHandlers = {},
+): Promise<RouteTestResult> {
   const response = await fetch("/api/admin/routes/test", {
     method: "POST",
     credentials: "include",
@@ -737,6 +780,21 @@ async function runRouteTest(input: { model: string; prompt?: string; max_tokens?
     body: JSON.stringify(input),
     signal: handlers.signal,
   });
+  return readTestStream(response, handlers);
+}
+
+/** Speech to text in the live test: the audio file is uploaded (at most the gateway's MAX_UPLOAD_MB) and transcribed. */
+async function runTranscribeTest(input: { model: string; file: Blob; filename?: string; language?: string; route?: RouteInput }, handlers: RouteTestHandlers = {}): Promise<RouteTestResult> {
+  const form = new FormData();
+  form.append("model", input.model);
+  if (input.language) form.append("language", input.language);
+  if (input.route) form.append("route", JSON.stringify(input.route));
+  form.append("file", input.file, input.filename ?? "audio");
+  const response = await fetch("/api/admin/routes/test/transcribe", { method: "POST", credentials: "include", headers: { Accept: "text/event-stream" }, body: form, signal: handlers.signal });
+  return readTestStream(response, handlers);
+}
+
+async function readTestStream(response: Response, handlers: RouteTestHandlers): Promise<RouteTestResult> {
   if (!response.ok || !response.body) {
     let body: unknown = null;
     try {
@@ -824,6 +882,8 @@ export const api = {
     wake: (id: number) => request<WakeResult>(`/api/admin/backends/${id}/wake`, { method: "POST" }),
     discover: (id: number) => request<{ backend_id: number; models: DiscoveredModel[]; new_models: string[] }>(`/api/admin/backends/${id}/discover`, { method: "POST" }),
     allModels: () => request<string[]>("/api/admin/backends/models/all"),
+    /** The capability matrix (read-only; see lib/providers.ts). */
+    providers: () => request<ProviderMatrix>("/api/admin/backends/providers"),
     uploadAvatar: (id: number, file: Blob) => uploadAvatar<Backend>(`/api/admin/backends/${id}/avatar`, file),
     removeAvatar: (id: number) => request<Backend>(`/api/admin/backends/${id}/avatar`, { method: "DELETE" }),
   },
@@ -832,7 +892,10 @@ export const api = {
     create: (input: RouteInput) => request<Route>("/api/admin/routes", { method: "POST", json: input }),
     update: (id: number, input: RouteInput) => request<Route>(`/api/admin/routes/${id}`, { method: "PUT", json: input }),
     remove: (id: number) => request<void>(`/api/admin/routes/${id}`, { method: "DELETE" }),
+    /** Every rule of one model name (the cards of one trigger) in one transaction: no id = create, id = update. */
+    saveGroup: (body: RouteGroupInput) => request<RouteGroupResult>("/api/admin/routes/group", { method: "PUT", json: body }),
     test: runRouteTest,
+    testTranscribe: runTranscribeTest,
   },
   keys: {
     list: () => request<ApiKey[]>("/api/admin/keys"),
@@ -874,6 +937,8 @@ export function routeToInput(route: Route): RouteInput {
     // masked header values come back with their ref, so the stored values are kept
     primary_params: route.primary_params ?? null,
     fallback_params: route.fallback_params ?? null,
+    // only a rule with a scope carries one (left out, the server keeps what is stored)
+    ...(route.applies_to?.length ? { applies_to: route.applies_to } : {}),
   };
 }
 
@@ -893,6 +958,17 @@ export function allKnownModels(backends: Backend[], routes: Route[] = []): strin
     else if (r.public_model_name !== ACL_ALL) names.add(r.public_model_name);
   }
   return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Strict mode (Smart Auto-Routing deleted): the models the servers serve that no enabled rule names, i.e. the ones a
+ * client gets a 404 for. None while an enabled `*` rule catches every model.
+ */
+export function unroutedModels(backends: Backend[], routes: Route[]): string[] {
+  const enabled = routes.filter((r) => r.is_enabled);
+  if (enabled.some((r) => r.public_model_name === ACL_ALL)) return [];
+  const named = new Set(enabled.map((r) => r.public_model_name));
+  return allKnownModels(backends).filter((m) => !named.has(m));
 }
 
 /** Base URL of the OpenAI-compatible API on the port the UI is served from (admin port). */

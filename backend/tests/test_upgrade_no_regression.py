@@ -11,7 +11,12 @@ schema_sync is the upgrade) and driven through a fixed script of requests. Every
 The result must equal `tests/data/upgrade_baseline.json`, recorded on main before the media work (1.1.0 + Advanced
 Settings, commit 934fd37) with `RMT_RECORD_UPGRADE_BASELINE=1 uv run pytest tests/test_upgrade_no_regression.py`.
 The only differences allowed are additive: the `endpoint` field on every request event (it must name the request's
-endpoint) and the `capabilities` / `manual_models` fields of a server (they must be the defaults)."""
+endpoint) and the `capabilities` / `manual_models` fields of a server (they must be the defaults).
+
+With RMT_TEST_DATABASE_URL set (CI runs this module against PostgreSQL and MySQL service containers), the same
+0016 database is built in that server instead of a SQLite file (it is emptied first): the migrations, the startup
+upgrade (create_all + schema_sync) and the script then run there, and the result must equal the same baseline
+(floats compared to 6 decimals: MySQL stores FLOAT columns in single precision)."""
 from __future__ import annotations
 
 import asyncio
@@ -26,8 +31,10 @@ import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.security import SecretBox, hash_api_key, hash_password, load_or_create_secret_key
+from app.db.schema_sync import sync_schema, unique_on_public_model_name
 from app.services.bootstrap import load_gateway_state
 from tests.conftest import ADMIN_PASSWORD, ADMIN_USER
 from tests.fakes import FakeBackend, default_chunks
@@ -35,6 +42,9 @@ from tests.fakes import FakeBackend, default_chunks
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 BASELINE = Path(__file__).parent / "data" / "upgrade_baseline.json"
 RECORD = os.environ.get("RMT_RECORD_UPGRADE_BASELINE") == "1"
+# An external database server to run against (postgresql+asyncpg://… or mysql+aiomysql://…), else a SQLite file.
+EXTERNAL = os.environ.get("RMT_TEST_DATABASE_URL") or None
+pytestmark = pytest.mark.external_db
 
 KEY_MAIN = "rmt-sk-upgrade-main-key-0000000000000"
 KEY_LIMITED = "rmt-sk-upgrade-limited-key-00000000000"
@@ -75,95 +85,130 @@ def _settings(box: SecretBox, *params, thinking=None, extra_body=None, headers=N
     return json.dumps(out)
 
 
+def _run_sync(url: str, fn, *args):
+    """`fn(connection, *args)` in one transaction on the database at `url` (an async URL, as RMT uses them)."""
+    async def go():
+        engine = create_async_engine(url)
+        try:
+            async with engine.begin() as conn:
+                return await conn.run_sync(fn, *args)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(go())
+
+
+def sync_url(url: str) -> str:
+    """The synchronous driver's URL of a test database (SQLite: the file `database_at_0016` built)."""
+    return url.replace("sqlite+aiosqlite://", "sqlite://", 1)
+
+
+def _drop_everything(conn) -> None:
+    """An external test database starts empty: every table (alembic_version included) is dropped."""
+    metadata = sa.MetaData()
+    metadata.reflect(conn)
+    metadata.drop_all(conn)
+
+
 def _seed(url: str, box: SecretBox) -> None:
     """Rows as an RMT 1.1.0 install holds them, written straight into the 0016 schema."""
-    engine = sa.create_engine(url)
-    with engine.begin() as conn:
-        x = conn.execute
-        x(sa.text(
-            "INSERT INTO users (id, username, password_hash, created_at, updated_at, role) VALUES (1, :u, :p, :t, :t, 'admin')"
-        ), {"u": ADMIN_USER, "p": hash_password(ADMIN_PASSWORD), "t": NOW})
-        for key_id, raw, name, models, backends in (
-            (1, KEY_MAIN, "main", ["*"], ["*"]),
-            (2, KEY_LIMITED, "limited", ["tuned", "model-a"], ["*"]),
-            (3, KEY_BACKEND, "backend-limited", ["*"], [str(BACKEND_ID["delta"])]),
-        ):
-            x(sa.text(
-                "INSERT INTO api_keys (id, name, key_prefix, key_hash, is_active, created_at, user_id, allowed_models, allowed_backends) "
-                "VALUES (:id, :name, :prefix, :hash, 1, :t, 1, :models, :backends)"
-            ), {"id": key_id, "name": name, "prefix": raw[7:13], "hash": hash_api_key(raw), "t": NOW, "models": json.dumps(models), "backends": json.dumps(backends)})
-        for backend_id, (name, provider, base_url, models, latency, extra) in enumerate(BACKENDS, start=1):
-            api_key = extra.get("api_key")
-            x(sa.text(
-                "INSERT INTO backend_servers (id, name, provider_type, base_url, encrypted_api_key, health_check_path, status, last_latency_ms, "
-                "last_checked_at, wol_enabled, mac_address, broadcast_ip, wol_port, wol_timeout_seconds, created_at, updated_at, is_enabled, "
-                "discovered_models, models_synced_at, max_concurrent_requests) VALUES (:id, :name, :provider, :url, :key, '/v1/models', 'ONLINE', "
-                ":latency, :t, :wol, :mac, '255.255.255.255', 9, 60, :t, :t, :enabled, :models, :t, :limit)"
-            ), {
-                "id": backend_id, "name": name, "provider": provider, "url": base_url, "key": box.encrypt(api_key) if api_key else None,
-                "latency": latency, "t": NOW, "wol": extra.get("wol_enabled", 0), "mac": extra.get("mac_address"),
-                "enabled": extra.get("is_enabled", 1), "models": json.dumps(models), "limit": extra.get("max_concurrent_requests"),
-            })
-        b = BACKEND_ID
-        routes = [
-            # id, name, mode, primary, primary upstream, fallback, fallback upstream, policy, strategy, timeout, enabled, workspace, primary params, fallback params
-            (1, "tuned", "PRIMARY_FALLBACK", b["alpha"], "qwen3-32b", b["beta"], "claude-opus-4-6", "FALLBACK_MODEL", "complete", None, 1, "Default",
-             _settings(box, ("temperature", 0.3, "override"), ("top_k", 40, "default"), ("max_tokens", 256, "default"), thinking=("low", "override"),
-                       extra_body={"chat_template_kwargs": {"custom_flag": True}, "cache_prompt": True}, headers={"X-Tenant": TENANT_SECRET}),
-             _settings(box, ("max_tokens", 512, "override"), thinking=("high", "override"), headers={"X-Fallback": FALLBACK_SECRET})),
-            (2, "race-complete", "RACE_FASTEST", None, None, None, None, "FAIL_IMMEDIATELY", "complete", None, 1, "Default", None, None),
-            (3, "race-token", "RACE_FASTEST", None, None, None, None, "FAIL_IMMEDIATELY", "token", None, 1, "Default", None, None),
-            (4, "race-ping", "RACE_FASTEST", None, None, None, None, "FAIL_IMMEDIATELY", "ping", None, 1, "Lab", None, None),
-            (5, "group", "LOAD_BALANCE", None, None, None, None, "FAIL_IMMEDIATELY", "complete", None, 1, "Default", None, None),
-            (6, "bal", "BALANCER", None, None, None, None, "FAIL_IMMEDIATELY", "complete", None, 1, "Default", None, None),
-            (7, "slow", "PRIMARY_FALLBACK", b["theta"], "m-t", b["iota"], "m-i", "FAIL_IMMEDIATELY", "complete", 0.3, 1, "Default", None, None),
-            (8, "*", "PRIMARY_FALLBACK", b["eta"], "*", None, None, "FAIL_IMMEDIATELY", "complete", None, 0, "Default", None, None),
-        ]
-        for rid, name, mode, primary, pup, fallback, fup, policy, strategy, timeout, enabled, workspace, pparams, fparams in routes:
-            x(sa.text(
-                "INSERT INTO model_routes (id, public_model_name, routing_mode, primary_backend_id, primary_upstream_model, fallback_backend_id, "
-                "fallback_upstream_model, offline_policy, race_strategy, timeout_seconds, is_enabled, workspace, primary_params, fallback_params, "
-                "created_at, updated_at) VALUES (:id, :name, :mode, :p, :pup, :f, :fup, :policy, :strategy, :timeout, :enabled, :ws, :pp, :fp, :t, :t)"
-            ), {"id": rid, "name": name, "mode": mode, "p": primary, "pup": pup, "f": fallback, "fup": fup, "policy": policy, "strategy": strategy,
-                "timeout": timeout, "enabled": enabled, "ws": workspace, "pp": pparams, "fp": fparams, "t": NOW})
-        members = [
-            (2, b["gamma"], "llama3:8b", _settings(box, ("temperature", 0.9, "override"))), (2, b["delta"], "model-d", None),
-            (3, b["gamma"], "llama3:8b", None), (3, b["delta"], "model-d", None),
-            (4, b["gamma"], "llama3:8b", None), (4, b["delta"], "model-d", None),
-            (5, b["iota"], "m-i", None), (5, b["theta"], "m-t", _settings(box, ("seed", 7, "override"))),
-            (6, b["epsilon"], "bal-m", None),
-            (6, b["zeta"], "bal-m", _settings(box, extra_body={"cache_prompt": False}, headers={"X-Zeta": ZETA_SECRET})),
-        ]
-        for route_id, backend_id, upstream, params in members:
-            x(sa.text(
-                "INSERT INTO model_route_race_targets (route_id, backend_id, upstream_model_name, priority_weight, params) VALUES (:r, :b, :u, 1, :p)"
-            ), {"r": route_id, "b": backend_id, "u": upstream, "p": params})
-        x(sa.text(
-            "INSERT INTO gateway_settings (id, name, created_at, updated_at, allow_v1_on_admin_port, require_api_keys) VALUES (1, 'Upgrade Lab', :t, :t, 1, 1)"
-        ), {"t": NOW})
-    engine.dispose()
+    _run_sync(url, _seed_rows, box)
 
 
-def _alembic(path: Path) -> Config:
-    """The project's migrations against `path` (no alembic.ini: its logging setup would reconfigure pytest's)."""
+def _seed_rows(conn, box: SecretBox) -> None:
+    # SQLite keeps the timestamp text a 1.1.0 install wrote; the other engines take a datetime (MySQL a naive one).
+    now: Any = NOW if conn.dialect.name == "sqlite" else datetime(2026, 12, 1, 10, 0, tzinfo=None if conn.dialect.name == "mysql" else timezone.utc)
+    x = conn.execute
+    x(sa.text(
+        "INSERT INTO users (id, username, password_hash, created_at, updated_at, role) VALUES (1, :u, :p, :t, :t, 'admin')"
+    ), {"u": ADMIN_USER, "p": hash_password(ADMIN_PASSWORD), "t": now})
+    for key_id, raw, name, models, backends in (
+        (1, KEY_MAIN, "main", ["*"], ["*"]),
+        (2, KEY_LIMITED, "limited", ["tuned", "model-a"], ["*"]),
+        (3, KEY_BACKEND, "backend-limited", ["*"], [str(BACKEND_ID["delta"])]),
+    ):
+        x(sa.text(
+            "INSERT INTO api_keys (id, name, key_prefix, key_hash, is_active, created_at, user_id, allowed_models, allowed_backends) "
+            "VALUES (:id, :name, :prefix, :hash, :active, :t, 1, :models, :backends)"
+        ), {"id": key_id, "name": name, "prefix": raw[7:13], "hash": hash_api_key(raw), "active": True, "t": now, "models": json.dumps(models), "backends": json.dumps(backends)})
+    for backend_id, (name, provider, base_url, models, latency, extra) in enumerate(BACKENDS, start=1):
+        api_key = extra.get("api_key")
+        x(sa.text(
+            "INSERT INTO backend_servers (id, name, provider_type, base_url, encrypted_api_key, health_check_path, status, last_latency_ms, "
+            "last_checked_at, wol_enabled, mac_address, broadcast_ip, wol_port, wol_timeout_seconds, created_at, updated_at, is_enabled, "
+            "discovered_models, models_synced_at, max_concurrent_requests) VALUES (:id, :name, :provider, :url, :key, '/v1/models', 'ONLINE', "
+            ":latency, :t, :wol, :mac, '255.255.255.255', 9, 60, :t, :t, :enabled, :models, :t, :limit)"
+        ), {
+            "id": backend_id, "name": name, "provider": provider, "url": base_url, "key": box.encrypt(api_key) if api_key else None,
+            "latency": latency, "t": now, "wol": bool(extra.get("wol_enabled", 0)), "mac": extra.get("mac_address"),
+            "enabled": bool(extra.get("is_enabled", 1)), "models": json.dumps(models), "limit": extra.get("max_concurrent_requests"),
+        })
+    b = BACKEND_ID
+    routes = [
+        # id, name, mode, primary, primary upstream, fallback, fallback upstream, policy, strategy, timeout, enabled, workspace, primary params, fallback params
+        (1, "tuned", "PRIMARY_FALLBACK", b["alpha"], "qwen3-32b", b["beta"], "claude-opus-4-6", "FALLBACK_MODEL", "complete", None, 1, "Default",
+         _settings(box, ("temperature", 0.3, "override"), ("top_k", 40, "default"), ("max_tokens", 256, "default"), thinking=("low", "override"),
+                   extra_body={"chat_template_kwargs": {"custom_flag": True}, "cache_prompt": True}, headers={"X-Tenant": TENANT_SECRET}),
+         _settings(box, ("max_tokens", 512, "override"), thinking=("high", "override"), headers={"X-Fallback": FALLBACK_SECRET})),
+        (2, "race-complete", "RACE_FASTEST", None, None, None, None, "FAIL_IMMEDIATELY", "complete", None, 1, "Default", None, None),
+        (3, "race-token", "RACE_FASTEST", None, None, None, None, "FAIL_IMMEDIATELY", "token", None, 1, "Default", None, None),
+        (4, "race-ping", "RACE_FASTEST", None, None, None, None, "FAIL_IMMEDIATELY", "ping", None, 1, "Lab", None, None),
+        (5, "group", "LOAD_BALANCE", None, None, None, None, "FAIL_IMMEDIATELY", "complete", None, 1, "Default", None, None),
+        (6, "bal", "BALANCER", None, None, None, None, "FAIL_IMMEDIATELY", "complete", None, 1, "Default", None, None),
+        (7, "slow", "PRIMARY_FALLBACK", b["theta"], "m-t", b["iota"], "m-i", "FAIL_IMMEDIATELY", "complete", 0.3, 1, "Default", None, None),
+        (8, "*", "PRIMARY_FALLBACK", b["eta"], "*", None, None, "FAIL_IMMEDIATELY", "complete", None, 0, "Default", None, None),
+    ]
+    for rid, name, mode, primary, pup, fallback, fup, policy, strategy, timeout, enabled, workspace, pparams, fparams in routes:
+        x(sa.text(
+            "INSERT INTO model_routes (id, public_model_name, routing_mode, primary_backend_id, primary_upstream_model, fallback_backend_id, "
+            "fallback_upstream_model, offline_policy, race_strategy, timeout_seconds, is_enabled, workspace, primary_params, fallback_params, "
+            "created_at, updated_at) VALUES (:id, :name, :mode, :p, :pup, :f, :fup, :policy, :strategy, :timeout, :enabled, :ws, :pp, :fp, :t, :t)"
+        ), {"id": rid, "name": name, "mode": mode, "p": primary, "pup": pup, "f": fallback, "fup": fup, "policy": policy, "strategy": strategy,
+            "timeout": timeout, "enabled": bool(enabled), "ws": workspace, "pp": pparams, "fp": fparams, "t": now})
+    members = [
+        (2, b["gamma"], "llama3:8b", _settings(box, ("temperature", 0.9, "override"))), (2, b["delta"], "model-d", None),
+        (3, b["gamma"], "llama3:8b", None), (3, b["delta"], "model-d", None),
+        (4, b["gamma"], "llama3:8b", None), (4, b["delta"], "model-d", None),
+        (5, b["iota"], "m-i", None), (5, b["theta"], "m-t", _settings(box, ("seed", 7, "override"))),
+        (6, b["epsilon"], "bal-m", None),
+        (6, b["zeta"], "bal-m", _settings(box, extra_body={"cache_prompt": False}, headers={"X-Zeta": ZETA_SECRET})),
+    ]
+    for route_id, backend_id, upstream, params in members:
+        x(sa.text(
+            "INSERT INTO model_route_race_targets (route_id, backend_id, upstream_model_name, priority_weight, params) VALUES (:r, :b, :u, 1, :p)"
+        ), {"r": route_id, "b": backend_id, "u": upstream, "p": params})
+    x(sa.text(
+        "INSERT INTO gateway_settings (id, name, created_at, updated_at, allow_v1_on_admin_port, require_api_keys) VALUES (1, 'Upgrade Lab', :t, :t, :on, :on)"
+    ), {"t": now, "on": True})
+    if conn.dialect.name == "postgresql":
+        # rows written with their ids: the sequences go on after them, as they would have on that install
+        for table in ("users", "api_keys", "backend_servers", "model_routes", "gateway_settings"):
+            x(sa.text(f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), (SELECT MAX(id) FROM {table}))"))
+
+
+def _alembic(url: str) -> Config:
+    """The project's migrations against `url` (no alembic.ini: its logging setup would reconfigure pytest's)."""
     config = Config()
     config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    config.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{path}")
+    config.set_main_option("sqlalchemy.url", url)
     return config
 
 
 @pytest.fixture
-def database_at_0016(tmp_path, monkeypatch) -> Path:
-    """The SQLite file a 1.1.0 install leaves behind: real Alembic revisions up to 0016, then that install's rows. It
-    is the file the `app` fixture opens (RMT_DATA_DIR = tmp_path/data), with the data directory's own secret."""
+def database_at_0016(tmp_path, monkeypatch) -> str:
+    """The database a 1.1.0 install leaves behind: real Alembic revisions up to 0016, then that install's rows. It is
+    the database the `app` fixture opens: the SQLite file in RMT_DATA_DIR (tmp_path/data), or RMT_TEST_DATABASE_URL
+    (conftest's `settings` points DATABASE_URL at it), with the data directory's own secret. Returns its async URL."""
     monkeypatch.delenv("DATABASE_URL", raising=False)
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    path = data_dir / "rmt.db"
-    command.upgrade(_alembic(path), "0016")
+    url = EXTERNAL or f"sqlite+aiosqlite:///{data_dir / 'rmt.db'}"
+    if EXTERNAL:
+        _run_sync(url, _drop_everything)
+    command.upgrade(_alembic(url), "0016")
     box = SecretBox(load_or_create_secret_key(data_dir / ".secret_key"))
-    _seed(f"sqlite:///{path}", box)
-    return path
+    _seed(url, box)
+    return url
 
 
 # ------------------------------------------------------------------ normalisation
@@ -325,16 +370,16 @@ async def _run(app, client, fakes: dict[str, FakeBackend], drain) -> dict[str, A
             await conn.execute(sa.text(statement))
         await load_gateway_state(app)
 
-    await set_sql("UPDATE model_routes SET is_enabled = 1 WHERE public_model_name = '*'")
+    await set_sql("UPDATE model_routes SET is_enabled = TRUE WHERE public_model_name = '*'")
     await step("25 catch-all", "POST", "/v1/chat/completions", json_body=_chat("unknown-x"))
     await step("26 catch-all does not take a hosted model's rule", "POST", "/v1/chat/completions", json_body=_chat("tuned", stream=False))
     await step("27 models with a catch-all", "GET", "/v1/models", endpoint=None)
-    await set_sql("UPDATE gateway_settings SET smart_auto_routing_enabled = 0")
+    await set_sql("UPDATE gateway_settings SET smart_auto_routing_enabled = FALSE")
     await step("28 strict mode with catch-all", "POST", "/v1/chat/completions", json_body=_chat("shared-m", stream=False))
-    await set_sql("UPDATE model_routes SET is_enabled = 0 WHERE public_model_name = '*'")
+    await set_sql("UPDATE model_routes SET is_enabled = FALSE WHERE public_model_name = '*'")
     await step("29 strict mode", "POST", "/v1/chat/completions", json_body=_chat("shared-m"))
     await step("30 strict models", "GET", "/v1/models", endpoint=None)
-    await set_sql("UPDATE gateway_settings SET smart_auto_routing_enabled = 1")
+    await set_sql("UPDATE gateway_settings SET smart_auto_routing_enabled = TRUE")
     await step("31 missing model", "POST", "/v1/chat/completions", endpoint=None, json_body={"messages": CHAT})
     await step("32 invalid json", "POST", "/v1/chat/completions", endpoint=None, content=b"{nope", headers={**main, "content-type": "application/json"})
     await step("33 no key", "POST", "/v1/chat/completions", endpoint=None, json_body=_chat("tuned"), headers={})
@@ -381,26 +426,140 @@ async def test_an_upgraded_install_routes_exactly_as_before(database_at_0016, ap
         BASELINE.write_text(json.dumps(actual, indent=1, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
         pytest.skip(f"baseline recorded to {BASELINE}")
     baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
+    if EXTERNAL:
+        actual, baseline = _rounded(actual), _rounded(baseline)
     assert sorted(actual) == sorted(baseline)
     for name in baseline:
         assert actual[name] == baseline[name], name
 
 
+def _rounded(value: Any) -> Any:
+    """Floats to 6 decimals, everywhere in a recorded result (MySQL keeps FLOAT columns in single precision)."""
+    if isinstance(value, float):
+        return round(value, 6)
+    if isinstance(value, dict):
+        return {k: _rounded(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rounded(v) for v in value]
+    return value
+
+
+def _columns(conn, table: str) -> set[str]:
+    return {c["name"] for c in sa.inspect(conn).get_columns(table)}
+
+
+def _indexes(conn) -> dict[str, tuple[tuple[str, ...], bool]]:
+    return {i["name"]: (tuple(i["column_names"]), bool(i["unique"])) for i in sa.inspect(conn).get_indexes("model_routes")}
+
+
 def test_alembic_upgrades_a_0016_database_to_head_and_back(database_at_0016):
     config = _alembic(database_at_0016)
-    engine = sa.create_engine(f"sqlite:///{database_at_0016}")
-
-    def columns(table: str) -> set[str]:
-        with engine.connect() as conn:
-            return {c["name"] for c in sa.inspect(conn).get_columns(table)}
+    url = database_at_0016
 
     command.upgrade(config, "head")
-    assert {"capabilities", "manual_models"} <= columns("backend_servers")
-    with engine.connect() as conn:
-        rows = conn.execute(sa.text("SELECT capabilities, manual_models FROM backend_servers")).all()
-    assert len(rows) == len(BACKENDS) and set(rows) == {(None, None)}
+    assert {"capabilities", "manual_models", "health_check_path_custom"} <= _run_sync(url, _columns, "backend_servers")
+    assert {"applies_to", "scope_key"} <= _run_sync(url, _columns, "model_routes")
+    rows = _run_sync(url, lambda c: c.execute(sa.text("SELECT capabilities, manual_models, health_check_path_custom FROM backend_servers")).all())
+    assert len(rows) == len(BACKENDS) and set(rows) == {(None, None, None)}
+    assert set(_run_sync(url, lambda c: c.execute(sa.text("SELECT scope_key FROM model_routes")).scalars().all())) == {""}
+    # 0021: the name alone is no longer unique (found by inspecting the database, whatever it was called), the
+    # name and the scope together are
+    assert _run_sync(url, unique_on_public_model_name) == ([], [])
+    indexes = _run_sync(url, _indexes)
+    assert indexes["uq_model_routes_name_scope"] == (("public_model_name", "scope_key"), True)
+    assert any(columns == ("public_model_name",) and not unique for columns, unique in indexes.values())
     command.downgrade(config, "0016")
-    assert not {"capabilities", "manual_models"} & columns("backend_servers")
-    with engine.connect() as conn:
-        assert conn.execute(sa.text("SELECT COUNT(*) FROM backend_servers")).scalar_one() == len(BACKENDS)
-    engine.dispose()
+    assert not {"capabilities", "manual_models", "health_check_path_custom"} & _run_sync(url, _columns, "backend_servers")
+    assert not {"applies_to", "scope_key"} & _run_sync(url, _columns, "model_routes")
+    assert len(_run_sync(url, unique_on_public_model_name)[0] + _run_sync(url, unique_on_public_model_name)[1]) == 1  # unique again
+    assert _run_sync(url, lambda c: c.execute(sa.text("SELECT COUNT(*) FROM backend_servers")).scalar_one()) == len(BACKENDS)
+
+
+def test_the_startup_upgrade_is_idempotent_and_keeps_one_rule_per_name_and_scope(database_at_0016):
+    """What every start of RMT does (schema_sync, every apply_* step), twice over on the upgraded 1.1.0 database: the
+    second run changes nothing; then the new rules of a name may share it per request type, never twice per scope."""
+    url = database_at_0016
+    _run_sync(url, sync_schema)
+    snapshot = (_run_sync(url, _columns, "model_routes"), _run_sync(url, _columns, "backend_servers"), _run_sync(url, _indexes))
+    _run_sync(url, sync_schema)
+    assert (_run_sync(url, _columns, "model_routes"), _run_sync(url, _columns, "backend_servers"), _run_sync(url, _indexes)) == snapshot
+    assert _run_sync(url, unique_on_public_model_name) == ([], [])
+
+    def add(conn, scope: str, applies_to: str | None) -> None:
+        conn.execute(sa.text(
+            "INSERT INTO model_routes (public_model_name, routing_mode, offline_policy, fallback_wake_primary, fallback_wake_if_sleeping, race_strategy, "
+            "balanced_models, is_enabled, workspace, applies_to, scope_key, created_at, updated_at) VALUES ('tuned', 'PRIMARY_FALLBACK', 'FAIL_IMMEDIATELY', "
+            ":off, :off, 'complete', '[]', :on, 'Default', :applies, :scope, :t, :t)"
+        ), {"off": False, "on": True, "applies": applies_to, "scope": scope, "t": datetime(2026, 12, 15, tzinfo=None if conn.dialect.name == "mysql" else timezone.utc)})
+
+    _run_sync(url, add, "tts", '["tts"]')  # "tuned" (scope "") gets a text to speech rule of its own
+    with pytest.raises(sa.exc.IntegrityError):
+        _run_sync(url, add, "", None)  # a second rule of the name for every other request type
+    with pytest.raises(sa.exc.IntegrityError):
+        _run_sync(url, add, "tts", '["tts"]')
+    assert _run_sync(url, lambda c: c.execute(sa.text("SELECT COUNT(*) FROM model_routes WHERE public_model_name = 'tuned'")).scalar_one()) == 2
+
+
+# model_routes at head, for the downgrade tests
+ROUTES = sa.table("model_routes", sa.column("id", sa.Integer), sa.column("public_model_name", sa.String), sa.column("applies_to", sa.JSON), sa.column("scope_key", sa.String))
+
+
+def _rules(conn) -> list:
+    return conn.execute(sa.select(ROUTES).order_by(ROUTES.c.id)).all()
+
+
+def _version(conn) -> str:
+    return conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one()
+
+
+def test_downgrading_below_0021_is_refused_while_two_rules_share_a_name(database_at_0016):
+    """Refused by the first step of the downgrade, before it changed anything: every engine stays at 0021 with every
+    rule as it was."""
+    url = database_at_0016
+    config = _alembic(url)
+    command.upgrade(config, "head")
+    _run_sync(url, lambda c: c.execute(
+        sa.update(ROUTES).where(ROUTES.c.public_model_name == "group").values(public_model_name="tuned", applies_to=["tts"], scope_key="tts")
+    ))
+    at_head = _run_sync(url, _rules)
+    with pytest.raises(RuntimeError, match=r"Cannot downgrade below 0021: several rules share the model name 'tuned'"):
+        command.downgrade(config, "0016")
+    assert _run_sync(url, _version) == "0021"
+    assert _run_sync(url, _rules) == at_head
+
+
+def test_downgrading_below_0019_is_refused_while_a_rule_has_a_scope(database_at_0016):
+    """Dropping applies_to would make a scoped rule take every request type: refused (like 0021's shared names), with
+    nothing lost; once the scope is cleared the downgrade goes through.
+
+    Where the refused downgrade stops depends on the engine. PostgreSQL has transactional DDL, so Alembic runs the
+    whole downgrade in one transaction and the refusal at 0019 rolls back 0021's and 0020's steps too: the database
+    stays at head, untouched. On SQLite and MySQL / MariaDB Alembic commits after every step, so they stop at 0019."""
+    url = database_at_0016
+    config = _alembic(url)
+    command.upgrade(config, "head")
+
+    def scope(conn):
+        conn.execute(sa.update(ROUTES).where(ROUTES.c.public_model_name == "tuned").values(applies_to=["chat"], scope_key="chat"))
+        return conn.execute(sa.select(ROUTES.c.id).where(ROUTES.c.public_model_name == "tuned")).scalar_one()
+
+    rid = _run_sync(url, scope)
+    at_head = _run_sync(url, _rules)
+    with pytest.raises(RuntimeError, match=rf"Cannot downgrade below 0019: 1 rule\(s\) apply to some request types only: #{rid} \('tuned'\)\."):
+        command.downgrade(config, "0016")
+    assert _run_sync(url, lambda c: c.execute(sa.select(ROUTES.c.applies_to).where(ROUTES.c.id == rid)).scalar_one()) == ["chat"]  # nothing lost
+    if url.startswith("postgresql"):
+        assert _run_sync(url, _version) == "0021"
+        assert {"applies_to", "scope_key"} <= _run_sync(url, _columns, "model_routes")
+        assert "health_check_path_custom" in _run_sync(url, _columns, "backend_servers")
+        assert _run_sync(url, _indexes)["uq_model_routes_name_scope"] == (("public_model_name", "scope_key"), True)
+        assert _run_sync(url, unique_on_public_model_name) == ([], [])
+        assert _run_sync(url, _rules) == at_head
+    else:
+        assert _run_sync(url, _version) == "0019"
+        assert "scope_key" not in _run_sync(url, _columns, "model_routes")
+        assert "health_check_path_custom" not in _run_sync(url, _columns, "backend_servers")
+    # the admin clears the scope (PostgreSQL keeps scope_key "chat": 0021's downgrade drops it)
+    _run_sync(url, lambda c: c.execute(sa.text("UPDATE model_routes SET applies_to = NULL")))
+    command.downgrade(config, "0016")
+    assert "applies_to" not in _run_sync(url, _columns, "model_routes")

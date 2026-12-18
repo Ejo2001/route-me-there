@@ -6,6 +6,7 @@ configurable delays and records whether RMT cancelled/closed the stream — whic
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from collections.abc import AsyncIterator
 from email import policy
@@ -53,6 +54,44 @@ def anthropic_chunks(text_parts: tuple[str, ...] = ("Hel", "lo"), tool_call: dic
     return out
 
 
+def gemini_speech_answer(audio: str) -> dict[str, Any]:
+    """A Gemini generateContent answer to a speech request (responseModalities AUDIO), as its API documents it."""
+    if audio == "blocked":
+        return {"promptFeedback": {"blockReason": "SAFETY"}}
+    if audio == "wav":
+        from app.services.media_adapters import wav_file
+
+        inline = {"mimeType": "audio/wav", "data": base64.b64encode(wav_file(GEMINI_PCM)).decode()}
+    else:
+        inline = {"mimeType": "audio/L16;codec=pcm;rate=24000", "data": base64.b64encode(GEMINI_PCM).decode()}
+    return {
+        "candidates": [{"content": {"role": "model", "parts": [{"inlineData": inline}]}, "finishReason": "STOP", "index": 0}],
+        "usageMetadata": {"promptTokenCount": 6, "candidatesTokenCount": 120, "totalTokenCount": 126},
+        "modelVersion": "gemini-2.5-flash-preview-tts",
+    }
+
+
+def classifier_probs(labels: list[str], text: str) -> list[float]:
+    """A fake sequence classifier's probabilities, in class-id order: "bad" texts lean to the first label."""
+    lean = 0 if "bad" in text.lower() else len(labels) - 1
+    rest = round(0.1 / max(1, len(labels) - 1), 6)
+    return [0.9 if i == lean else rest for i in range(len(labels))]
+
+
+def vllm_classification(model: Any, inputs: Any, labels: list[str]) -> dict[str, Any]:
+    """vLLM's POST /classify answer (docs.vllm.ai pooling models, Dec 2026)."""
+    texts = [inputs] if isinstance(inputs, str) else list(inputs or [])
+    data = []
+    for index, text in enumerate(texts):
+        probs = classifier_probs(labels, str(text))
+        data.append({"index": index, "label": labels[probs.index(max(probs))], "probs": probs, "num_classes": len(labels)})
+    tokens = sum(len(str(text).split()) + 2 for text in texts)
+    return {
+        "id": "classify-7c87cac407b749a6935d8c7ce2a8fba2", "object": "list", "created": 1745383065, "model": model, "data": data,
+        "usage": {"prompt_tokens": tokens, "total_tokens": tokens, "completion_tokens": 0, "prompt_tokens_details": None},
+    }
+
+
 def gemini_chunks(text_parts: tuple[str, ...] = ("Hel", "lo")) -> list[bytes]:
     """Gemini streamGenerateContent?alt=sse chunks."""
     out = []
@@ -77,6 +116,8 @@ def ollama_ndjson(text_parts: tuple[str, ...] = ("Hel", "lo")) -> list[bytes]:
 MEDIA_KINDS = ("media", "piper", "voicebox", "whispercpp")
 WAV_CHUNKS = [b"RIFF\x24\x08\x00\x00WAVEfmt ", b"\x10\x00" * 256, b"data" + b"\x01\x02" * 256]
 IMAGE_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+# 16-bit mono PCM samples a fake Gemini speaks (its TTS models answer 24 kHz L16, raw or inside a WAV file).
+GEMINI_PCM = b"".join(int(v).to_bytes(2, "little", signed=True) for v in range(-512, 512, 3))
 VIDEO_CHUNKS = [b"\x00\x00\x00\x18ftypmp42", b"\x00" * 4096, b"moov"]
 AUDIO_CHUNKS = [b"ID3\x04\x00", b"\xff\xfb" * 512, b"\x00\x01" * 512, b"TAIL"]
 
@@ -141,6 +182,13 @@ class FakeBackend:
     redirect_to: str | None = None  # video job reads answer 302 to this URL (a signed download link, say)
     break_after_chunks: int | None = None  # the connection drops (httpx.ReadError) after this many body chunks
     jobs: list[str] = field(default_factory=list)  # video jobs this server started (its own ids)
+    # kind="gemini": how its speech answer carries the audio: "pcm" (raw L16, older models), "wav" (a WAV file, current
+    # models) or "blocked" (no candidates, a prompt-feedback block reason)
+    gemini_audio: str = "pcm"
+    # Classifiers (vLLM /classify, Infinity /v1/classify, kind="tei" /predict): the model's labels in class-id order; a
+    # text containing "bad" is the first label, anything else the last. tei_info=False: TEI's /info answers 404.
+    classifier_labels: list[str] = field(default_factory=lambda: ["negative", "positive"])
+    tei_info: bool = True
 
     requests: list[dict[str, Any]] = field(default_factory=list)
     health_probes: int = 0
@@ -220,6 +268,8 @@ class FakeTransport(httpx.AsyncBaseTransport):
         path = request.url.path
         if fb.kind in MEDIA_KINDS:
             return await self._handle_media(fb, request, path)
+        if fb.kind == "tei":
+            return await self._handle_tei(fb, request, path)
         if request.method == "GET":
             if fb.health_delay:
                 await asyncio.sleep(fb.health_delay)
@@ -254,6 +304,8 @@ class FakeTransport(httpx.AsyncBaseTransport):
             return httpx.Response(400, json={"error": {"message": "unknown field: stream_options"}}, request=request)
         if fb.status >= 400:
             return httpx.Response(fb.status, json=fb.error_body or {"error": {"message": "upstream failure"}}, request=request)
+        if path.endswith("/classify"):  # vLLM's /classify, Infinity's and custom servers' /v1/classify
+            return httpx.Response(200, json=fb.json_body or vllm_classification(payload.get("model"), payload.get("input"), fb.classifier_labels), request=request)
         if payload.get("stream") and not path.endswith("/embeddings") and not fb.ignore_stream:
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=FakeStream(fb), request=request)
         if fb.json_body is not None:
@@ -271,10 +323,45 @@ class FakeTransport(httpx.AsyncBaseTransport):
         return httpx.Response(200, json=body, request=request)
 
 
+    async def _handle_tei(self, fb: FakeBackend, request: httpx.Request, path: str) -> httpx.Response:
+        """Hugging Face text-embeddings-inference (openapi.json of TEI 1.10): /health, /info, /predict, /v1/embeddings."""
+        if request.method == "GET":
+            if path == "/health":
+                return httpx.Response(fb.next_health_status(), request=request)
+            fb.requests.append({"path": path, "method": "GET", "headers": dict(request.headers), "auth": request.headers.get("authorization")})
+            if path == "/info" and fb.tei_info:
+                labels = fb.classifier_labels
+                return httpx.Response(200, json={
+                    "model_id": "SamLowe/roberta-base-sentiment", "model_sha": None, "model_dtype": "float16", "served_model_name": "sentiment",
+                    "model_type": {"classifier": {"id2label": {str(i): label for i, label in enumerate(labels)}, "label2id": {label: i for i, label in enumerate(labels)}}},
+                    "max_concurrent_requests": 512, "max_input_length": 512, "max_batch_tokens": 16384, "max_client_batch_size": 32,
+                    "auto_truncate": True, "tokenization_workers": 4, "version": "1.10.1",
+                }, request=request)
+            return httpx.Response(404, json={"error": "Not Found", "error_type": "not_found"}, request=request)
+        payload = json.loads(await request.aread() or b"{}")
+        fb.requests.append({"path": path, "body": payload, "headers": dict(request.headers), "auth": request.headers.get("authorization")})
+        fb.started = True
+        if fb.status >= 400:
+            return httpx.Response(fb.status, json=fb.error_body or {"error": "Inference failed", "error_type": "backend"}, request=request)
+        if path == "/predict":
+            inputs = payload.get("inputs")
+            batch = isinstance(inputs, list) and all(isinstance(i, list) for i in inputs)
+            texts = [i[0] for i in inputs] if batch else [inputs]
+            answers = []
+            for text in texts:
+                probs = classifier_probs(fb.classifier_labels, str(text))
+                ranked = sorted(zip(fb.classifier_labels, probs), key=lambda pair: -pair[1])  # TEI sorts by score
+                answers.append([{"label": label, "score": score} for label, score in ranked])
+            tokens = sum(len(str(text).split()) + 2 for text in texts)
+            return httpx.Response(200, json=answers if batch else answers[0], headers={"x-compute-tokens": str(tokens), "x-compute-type": "gpu+optimized"}, request=request)
+        if path == "/v1/embeddings":
+            return httpx.Response(200, json={"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.3, 0.4]}], "model": "text-embeddings-inference", "usage": {"prompt_tokens": 3, "total_tokens": 3}}, request=request)
+        return httpx.Response(404, json={"error": "Not Found", "error_type": "not_found"}, request=request)
+
     async def _handle_translated(self, fb: FakeBackend, request: httpx.Request, path: str) -> httpx.Response:
         """Anthropic / Gemini / native-Ollama personalities for the translator tests."""
         payload = json.loads(request.content or b"{}")
-        fb.requests.append({"path": path, "body": payload, "auth": request.headers.get("authorization"), "headers": dict(request.headers)})
+        fb.requests.append({"path": path, "url": str(request.url), "body": payload, "auth": request.headers.get("authorization"), "headers": dict(request.headers)})
         fb.started = True
         if fb.strict_fields and "stream_options" in payload:
             return httpx.Response(400, json={"error": {"message": "unknown field: stream_options"}}, request=request)
@@ -293,6 +380,14 @@ class FakeTransport(httpx.AsyncBaseTransport):
             }
             return httpx.Response(200, json=body, request=request)
         if fb.kind == "gemini":
+            if path.endswith("/v1beta/openai/images/generations"):
+                # Google's OpenAI-compatible endpoint: OpenAI's request and answer shape
+                count = int(payload.get("n") or 1)
+                return httpx.Response(200, json={"created": 1765700000, "data": [{"b64_json": IMAGE_B64} for _ in range(count)]}, request=request)
+            if "/openai/" in path:
+                return httpx.Response(404, json=[{"error": {"code": 404, "message": f"no route {path}", "status": "NOT_FOUND"}}], request=request)
+            if ":generateContent" in path and "AUDIO" in ((payload.get("generationConfig") or {}).get("responseModalities") or []):
+                return httpx.Response(200, json=gemini_speech_answer(fb.gemini_audio), request=request)
             if ":batchEmbedContents" in path:
                 n = len(payload.get("requests", []))
                 return httpx.Response(200, json={"embeddings": [{"values": [0.1, 0.2, 0.3]} for _ in range(n)]}, request=request)

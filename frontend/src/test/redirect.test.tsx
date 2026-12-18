@@ -4,6 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
 import { isFramed, safeRedirectPath } from "@/lib/utils";
 
+// Only App's routing is under test here. The real Topology dashboard and navigation bar the redirect lands on took
+// ~0.75 s of the 1 s wait in a fresh worker (far more with every file running in parallel), so they are stand-ins.
+vi.mock("@/pages/Dashboard", () => ({ default: () => <h1>Topology</h1> }));
+vi.mock("@/components/Navbar", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/components/Navbar")>()), Navbar: () => <header /> }));
+
 describe("isFramed", () => {
   it("tells a page inside another page's frame from a top-level one", () => {
     const top = {} as Window;
@@ -48,8 +53,19 @@ function Where() {
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** The shell's live socket is not part of this test (jsdom's own would try to connect). */
+class SilentSocket {
+  onopen: unknown = null;
+  onclose: unknown = null;
+  onmessage: unknown = null;
+  onerror: unknown = null;
+  send() {}
+  close() {}
+}
+
 describe("post-login redirect", () => {
   it("ignores a `from` that points at another origin", async () => {
+    vi.stubGlobal("WebSocket", SilentSocket);
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.startsWith("/api/auth/setup-status")) return Response.json({ needs_setup: false });
@@ -63,5 +79,6 @@ describe("post-login redirect", () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(/^\/$/));
+    expect(screen.getByRole("heading", { name: "Topology" })).toBeInTheDocument(); // the signed-in shell, not the login form
   });
 });

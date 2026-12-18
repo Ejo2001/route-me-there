@@ -1,6 +1,8 @@
 """Backend server administration: CRUD, connection test, manual WoL, model discovery."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,18 +21,32 @@ from app.api.schemas import (
     DiscoverResult,
     WakeResult,
     capabilities_problem,
+    capability_warnings,
 )
 from app.core.security import SecretBox
 from app.services.event_bus import make_event
 from app.db.models import BackendServer, BackendStatus, User
+from app.db.provider_matrix import matrix_payload
 from app.services.avatars import clear_avatar, remove_avatar, replace_avatar
 from app.services.model_sync import sync_discovered_models
 from app.services import wol_service
+
+log = logging.getLogger("rmt.backends")
 
 WOL_DETECT_FAILED = (
     "Wake-on-LAN is on but the server's MAC address could not be detected automatically "
     "(it must be online on the same LAN as RMT). Open Advanced and enter the MAC address or a webhook URL."
 )
+
+
+def _with_warnings(backend: BackendServer, warnings: list[str]) -> BackendOut:
+    """The saved server, with the capability warnings of this save (also logged): what the capability matrix does not
+    offer for its provider, accepted because 1.2.0 accepted it (deprecated, refused in 2.0)."""
+    out = BackendOut.from_model(backend)
+    for warning in warnings:
+        log.warning("backend %r: %s", backend.name, warning)
+    out.capability_warnings = warnings or None
+    return out
 
 
 async def _ensure_wake_method(backend: BackendServer) -> None:
@@ -71,6 +87,15 @@ async def list_backends(session: AsyncSession = Depends(get_db), user: User = De
     return [BackendOut.from_model(b) for b in rows if user.backend_allowed(b.id)]
 
 
+@router.get("/providers")
+async def provider_matrix():
+    """The capability matrix (`app/db/provider_matrix.py`), read-only: per provider type what may be ticked (`allowed`),
+    what a new server starts with (`default`), what a server without stored capabilities is sent (`implicit`), why
+    the rest is not offered (`reasons`) and where that was checked (`source`, `checked`). The UI reads it from here
+    so it never disagrees with the server's validation."""
+    return matrix_payload()
+
+
 @router.post("/test-config", response_model=BackendTestConfigResult, dependencies=[manage])
 async def test_backend_config(
     body: BackendTestConfig,
@@ -99,6 +124,7 @@ async def test_backend_config(
         path = "/" + path
     candidate = BackendServer(
         name="(unsaved)", provider_type=body.provider, base_url=body.base_url, health_check_path=path,
+        health_check_path_custom=True if body.health_check_path_custom else None,
         encrypted_api_key=box.encrypt(api_key) if api_key else None,
     )
     settings = request.app.state.settings
@@ -110,16 +136,18 @@ async def test_backend_config(
         return BackendTestConfigResult(ok=False, status=result.status, latency_ms=result.latency_ms, detail=(result.detail or "Connection failed") + key_note)
     models: list[str] = []
     note = ""
+    discovery_error: str | None = None
     try:
         models = [m["id"] for m in await discover_backend_models(request.app.state.http_client, candidate, box)]
     except UpstreamError as exc:
+        discovery_error = str(exc)
         note = f" · model discovery failed ({exc})"
     latency = f"{result.latency_ms:.0f} ms" if result.latency_ms is not None else "n/a"
     prefix = "Connected" if result.status == BackendStatus.ONLINE else f"Degraded ({result.detail})"
     return BackendTestConfigResult(
         ok=True, status=result.status, latency_ms=result.latency_ms,
         detail=f"{prefix} ({latency}) · {len(models)} model{'' if len(models) == 1 else 's'} discovered{note}{key_note}",
-        discovered_models=models,
+        discovered_models=models, discovery_error=discovery_error,
     )
 
 
@@ -164,7 +192,7 @@ async def create_backend(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A backend with this name already exists")
     await session.refresh(backend)
     await _try_sync_models(request, backend, session)
-    return BackendOut.from_model(backend)
+    return _with_warnings(backend, capability_warnings(body.provider_type, body.capabilities))
 
 
 @router.get("/{backend_id}", response_model=BackendOut)
@@ -182,6 +210,10 @@ async def update_backend(
     user: User = Depends(require_user),
 ):
     backend = await _get_or_404(session, backend_id, user)
+    # What the server is sent now (stored, or its provider's implicit set): an update that keeps the provider may keep
+    # all of it, even what the capability matrix no longer offers. Only capabilities it adds are checked.
+    kept = backend.effective_capabilities
+    previous_provider = backend.provider_type
     changes = body.model_dump(exclude_unset=True)
     api_key = changes.pop("api_key", None) if "api_key" in changes else ...
     webhook_token = changes.pop("wol_webhook_token", None) if "wol_webhook_token" in changes else ...
@@ -198,8 +230,12 @@ async def update_backend(
             value = value.strip() or "/v1/models"
             if not value.startswith("/"):
                 value = "/" + value
+        if field == "health_check_path_custom":
+            value = True if value else None  # only True is stored: NULL is the provider's own check, as before 0020
         setattr(backend, field, value)
-    problem = capabilities_problem(backend.provider_type, backend.capabilities)
+    still_sent = kept if backend.provider_type == previous_provider else ()
+    problem = capabilities_problem(backend.provider_type, backend.capabilities, still_sent)
+    warnings = capability_warnings(backend.provider_type, backend.capabilities, still_sent) if "capabilities" in changes or "provider_type" in changes else []
     if problem:
         await session.rollback()
         raise HTTPException(status_code=422, detail=f"{problem}: change the capabilities together with the provider")
@@ -223,7 +259,7 @@ async def update_backend(
         engine.load.set_limit(backend.id, backend.max_concurrent_requests)  # a raised limit lets queued requests go
     if {"base_url", "provider_type", "api_key"} & set(changes) or api_key is not ...:
         await _try_sync_models(request, backend, session)  # the model list may have changed with the address/key
-    return BackendOut.from_model(backend)
+    return _with_warnings(backend, warnings)
 
 
 @router.delete("/{backend_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[manage])

@@ -10,8 +10,8 @@ migration 0016) in a versioned shape, header values encrypted with the applicati
 
 `resolve` applies them for one upstream attempt only, to a copy of the client's payload, so a fallback, race or
 balancer attempt to another target never sees them. Parameters and thinking apply to chat and completions only. Media
-requests (speech, transcription, images, video) get the custom headers and, when their body is JSON, the extra body;
-embeddings pass untouched. The thinking level is mapped per provider by `proxy_stream` / `translators`; nothing is
+requests (speech, transcription, images, video) and classification get the custom headers and, when their body is
+JSON, the extra body; embeddings pass untouched. The thinking level is mapped per provider by `proxy_stream` / `translators`; nothing is
 ever written into the messages.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.core.security import SecretBox
-from app.services.endpoints import MEDIA_ENDPOINTS
+from app.services.endpoints import ADAPTER_ENDPOINTS
 from app.services.proxy_stream import HOP_BY_HOP, UpstreamOverrides
 
 log = logging.getLogger("rmt.settings")
@@ -297,14 +297,14 @@ def slot_settings(route: Any, slot: str, backend_id: int) -> dict[str, Any] | No
 def resolve(endpoint: str, payload: dict[str, Any], stored: Any, provider: str, box: SecretBox, multipart: bool = False) -> Tuned | None:
     """Apply a target's stored settings to a deep copy of `payload` for one attempt to a `provider` server. None (the
     request goes exactly as the client sent it) without settings, for an unknown settings version and for embeddings.
-    Media endpoints get only the custom headers and, unless the body is a `multipart` upload, the extra body. The
-    client's payload is never changed."""
-    if not isinstance(stored, dict) or not stored or (endpoint not in ENDPOINTS and endpoint not in MEDIA_ENDPOINTS):
+    Media endpoints and classification get only the custom headers and, unless the body is a `multipart` upload, the
+    extra body. The client's payload is never changed."""
+    if not isinstance(stored, dict) or not stored or (endpoint not in ENDPOINTS and endpoint not in ADAPTER_ENDPOINTS):
         return None
     if stored.get("v") != SETTINGS_VERSION:
         log.warning("advanced settings of version %r are not understood by this RMT; the target gets the request unchanged", stored.get("v"))
         return None
-    if endpoint in MEDIA_ENDPOINTS:
+    if endpoint in ADAPTER_ENDPOINTS:
         return _resolve_media(payload, stored, provider, box, multipart)
     body = copy.deepcopy(payload)
     applied: list[str] = []

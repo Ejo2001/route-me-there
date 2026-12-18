@@ -31,6 +31,7 @@ from app.api.v1_proxy import (
 from app.db.models import BackendServer, MediaJob
 from app.services import media_jobs
 from app.services.endpoints import spec_of
+from app.services.media_adapters import MAX_SPEED, MIN_SPEED
 from app.services.media_transport import open_job, read_json_object
 from app.services.multipart import MultipartUpload, UploadError, read_capped, spool_upload
 from app.services.proxy_stream import UpstreamError
@@ -38,8 +39,6 @@ from app.services.router_engine import ProxyRequest, RoutedResponse, _header_saf
 
 router = APIRouter(prefix="/v1", tags=["openai-gateway"])
 
-# OpenAI's range for /v1/audio/speech `speed`; checked before any adapter sees it (Piper maps it to 1 / speed).
-MIN_SPEED, MAX_SPEED = 0.25, 4.0
 # On every body passed through from a media server, which carries that server's own Content-Type.
 NOSNIFF = {"X-Content-Type-Options": "nosniff"}
 

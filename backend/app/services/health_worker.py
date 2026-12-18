@@ -38,6 +38,10 @@ class ProbeResult:
 
 
 def health_url(backend: BackendServer) -> str:
+    """Where a server's health is checked. A path set by hand (`health_check_path_custom`) wins for every provider;
+    otherwise Ollama and Gemini are checked at their fixed URL and every other provider at its stored path."""
+    if backend.health_check_path_custom and backend.health_check_path:
+        return join_url(backend.base_url or DEFAULT_CLOUD_BASES.get(backend.provider_type, ""), backend.health_check_path)
     if backend.provider_type == ProviderType.OLLAMA:
         return join_url(backend.base_url, "/api/tags")
     if backend.provider_type == ProviderType.GEMINI:
