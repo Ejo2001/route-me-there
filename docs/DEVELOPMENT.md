@@ -453,8 +453,10 @@ Follow `backend/app/vendor/swagger-ui/README.md`: download the `swagger-ui-dist`
   environment variables, ports, the `/data` volume and established UI features working, as
   [CONTRIBUTING.md](../CONTRIBUTING.md#1--no-breaking-changes) requires of every change.
 - **Migrations are forward-only.** An upgrade adds columns (`schema_sync.apply_NNNN` and an Alembic revision) and
-  never removes any. There are no down-migrations: going back to an older version means restoring the backup taken
-  before the upgrade.
+  never removes any. The startup upgrade (the `schema_sync` steps every start of RMT runs) has no way back: going
+  back to an older version means restoring the backup taken before the upgrade. The Alembic revisions do have
+  downgrades, for operators who manage migrations with Alembic; some refuse while rules depend on the newer schema
+  ([Architecture §3.3](ARCHITECTURE.md#33-schema-management)).
 - **Back up `/data` before upgrading.** It holds the SQLite database, the encryption secret and the TLS certificate
   (with PostgreSQL or MySQL, back up that database as well). With Docker:
   `docker run --rm -v rmt_data:/data -v "$PWD":/backup alpine tar czf /backup/rmt-data.tgz -C /data .` (or copy the
