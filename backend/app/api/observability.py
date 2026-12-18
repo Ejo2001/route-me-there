@@ -44,7 +44,7 @@ async def readyz(request: Request) -> Response:
 
 
 def _key_usable(key: ApiKey) -> bool:
-    """What /v1 checks before anything else (v1_proxy._authorize): enabled, not expired, owner not disabled."""
+    """What /v1 checks before anything else (v1_proxy.check_key): enabled, not expired, owner not disabled."""
     expires = key.expires_at
     if expires is not None and expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)

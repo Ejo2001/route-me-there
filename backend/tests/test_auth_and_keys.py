@@ -330,3 +330,32 @@ async def test_route_crud_primary_fallback_and_race(admin_client, make_backend, 
     assert (await admin_client.delete(f"/api/admin/routes/{body['id']}")).status_code == 204
     async with app.state.db.session_factory() as session:
         assert (await session.execute(select(ModelRouteRaceTarget))).scalars().all() == []
+
+
+async def test_check_key_runs_the_v1_checks_on_a_key_found_any_way(admin_client, app, make_api_key):
+    """`check_key` is what /v1 runs once it found the key of the Authorization header; an emulation acting as a key
+    hands it the stored key directly. Same checks, same counting, no request needed."""
+    from app.api.v1_proxy import ApiKeyRejected, check_key
+
+    made = await make_api_key("acting", rate_limit_rpm=1, max_uses=5)
+    limiter = app.state.api_key_limiter
+    async with app.state.db.session_factory() as session:
+        key = await session.get(ApiKey, made["id"])
+        identity = await check_key(session, key, limiter, "10.0.0.7", count_use=True)
+        assert identity.api_key_id == made["id"] and identity.client_ip == "10.0.0.7"
+        await session.refresh(key)
+        assert key.uses_count == 1 and key.last_ip == "10.0.0.7"
+        with pytest.raises(ApiKeyRejected) as rpm:
+            await check_key(session, key, limiter, "10.0.0.7", count_use=True)
+        assert rpm.value.status == 429
+        # a read-only use (like /v1/models) is never counted
+        await check_key(session, key, limiter, "10.0.0.7", count_use=False)
+        await session.refresh(key)
+        assert key.uses_count == 1
+        key.is_active = False
+        await session.commit()
+        with pytest.raises(ApiKeyRejected) as paused:
+            await check_key(session, key, limiter, None, count_use=False)
+        assert paused.value.status == 401
+        with pytest.raises(ApiKeyRejected):
+            await check_key(session, None, limiter, None, count_use=False)

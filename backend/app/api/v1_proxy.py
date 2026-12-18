@@ -1,9 +1,10 @@
 """OpenAI-compatible gateway: /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/classify, /v1/models.
 
-Every request is authorised by `authorize_request`, which enforces (in this order): API key validity, expiry,
-max uses, per-key and per-user rate limits (429), per-key and per-user token quotas (429) and finally, once the
-requested model is known, the model / backend ACLs of both the key and its owner (403). When the admin turns
-"Require API keys" off, requests without an Authorization header are served anonymously (homelab mode).
+Every request is authorised by `_authorize`, which finds the key of the Authorization header and hands it to
+`check_key`: API key validity, expiry, max uses, per-key and per-user rate limits (429), per-key and per-user token
+quotas (429); once the requested model is known, the model / backend ACLs of both the key and its owner (403). When
+the admin turns "Require API keys" off, requests without an Authorization header are served anonymously (homelab
+mode). The emulations (services/emulation) run their keys and acting identities through the same `check_key`.
 """
 from __future__ import annotations
 
@@ -151,8 +152,7 @@ async def _tokens_since(session: AsyncSession, column, value: int, since: dateti
     return int((await session.execute(select(func.coalesce(func.sum(RequestLog.total_tokens), 0)).where(column == value, RequestLog.timestamp >= since))).scalar_one())
 
 
-async def _enforce_quotas(request: Request, session: AsyncSession, key: ApiKey, user: User | None, now: datetime) -> None:
-    limiter: ApiKeyRateLimiter = request.app.state.api_key_limiter
+async def _enforce_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession, key: ApiKey, user: User | None, now: datetime) -> None:
     allowed, retry_after = limiter.allow(f"key:{key.id}", key.rate_limit_rpm)
     if not allowed:
         raise _rejected(429, f"Rate limit of {key.rate_limit_rpm} requests/min exceeded for this API key.", "rate_limit_exceeded", "rate_limit_error", retry_after)
@@ -202,7 +202,21 @@ async def _authorize(request: Request, session: AsyncSession, count_use: bool) -
         if not header and not gateway.require_api_keys:
             return ClientIdentity(client_ip=client_ip)
         raise _rejected(401, "Missing API key. Use 'Authorization: Bearer rmt-sk-...'.", "missing_api_key", "authentication_error")
-    key = (await session.execute(select(ApiKey).where(ApiKey.key_hash == hash_api_key(token)))).scalar_one_or_none()
+    key = await key_for_token(session, token)
+    return await check_key(session, key, request.app.state.api_key_limiter, client_ip, count_use)
+
+
+async def key_for_token(session: AsyncSession, token: str) -> ApiKey | None:
+    """The stored key a client's secret belongs to (only its hash is stored), or None."""
+    return (await session.execute(select(ApiKey).where(ApiKey.key_hash == hash_api_key(token)))).scalar_one_or_none()
+
+
+async def check_key(
+    session: AsyncSession, key: ApiKey | None, limiter: ApiKeyRateLimiter, client_ip: str | None, count_use: bool
+) -> ClientIdentity:
+    """Everything a use of an API key must pass, wherever the key came from (a client's Authorization header, or an
+    emulation acting as the key): enabled, not expired, owner not disabled and, with `count_use`, max uses, rate
+    limits and token quotas of the key and its owner, after which the use is counted. Raises ApiKeyRejected."""
     if key is None or not key.is_active:
         raise _rejected(401, "Invalid or revoked API key.", "invalid_api_key", "authentication_error")
     now = datetime.now(timezone.utc)
@@ -215,7 +229,7 @@ async def _authorize(request: Request, session: AsyncSession, count_use: bool) -
     if count_use:
         if key.max_uses is not None and key.uses_count >= key.max_uses:
             raise _rejected(429, f"This API key has reached its maximum of {key.max_uses} uses.", "usage_limit_exceeded", "rate_limit_error")
-        await _enforce_quotas(request, session, key, user, now)
+        await _enforce_quotas(limiter, session, key, user, now)
         key.uses_count = (key.uses_count or 0) + 1
         key.last_used_at = now
         key.remember_ip(client_ip, now)
