@@ -51,7 +51,7 @@ disabled (`API_PORT=0`, `API_ENABLED=false`, or same port as the admin listener)
 ### Request path (`/v1/*`)
 `v1_proxy.authenticate_api_key` → `ClientIdentity` (API key + owning user, or anonymous when
 `require_api_keys` is off) → key validity / expiry / max uses / rpm (in-memory sliding window) / rpd & token quotas
-(SQL aggregates over `request_logs`) / user quotas → model ACL (`403 model_not_permitted`) → `ProxyRequest` (carries
+(SQL aggregates over `request_logs`) / user quotas (`enforce_user_quotas`, shared with the live test) → model ACL (`403 model_not_permitted`) → `ProxyRequest` (carries
 `request_id`, key/user tags and `allowed_backend_ids`) → `RouterEngine.handle`:
 explicit rule (PRIMARY_FALLBACK, RACE_FASTEST, LOAD_BALANCE or BALANCER) → user `*` catch-all rule → auto-pool over
 `BackendServer.discovered_models` (always last, never preempts a user rule) → 404. **Load / busy servers:**
@@ -126,7 +126,12 @@ then follows `REQUEST_COMPLETED`. With
 handed the upstream name. `X-RMT-Upstream-Model` / `X-RMT-Requested-Model` headers are always sent.
 
 **Live test request.** `POST /api/admin/routes/test` (`admin_routes.test_route`, any logged-in account, its ACLs
-apply) runs one real streamed chat request through `RouterEngine.handle` and answers with SSE: `route` (every bus
+apply, and so do its own rate limits and token quotas: `_check_test_quotas` runs `v1_proxy.enforce_user_quotas`, the
+account half of `/v1`'s `_enforce_quotas` (the same `api_key_limiter` bucket `user:<id>` and the same `request_logs`
+counts), first in both handlers, `/test/transcribe` before it reads the upload; `ApiKeyRejected` becomes an
+`HTTPException` 429 with `Retry-After`; admins have none; the test's requests are logged for the account like `/v1`'s,
+so both draw on one count; the session's transaction ends there, nothing is held while the answer streams) runs one
+real streamed chat request through `RouterEngine.handle` and answers with SSE: `route` (every bus
 event of that `request_id`), `delta` (answer text), `reasoning` (`reasoning_content` / `reasoning` / `thinking` of
 reasoning models) and a final `result`. No `max_tokens` is sent unless the caller sets one: a small cap ended
 reasoning models before they wrote any answer. The block shows reasoning (and inline `<think>` blocks,
@@ -254,11 +259,20 @@ stt, voicebox stt+tts; **never change it for an existing type**, `test_provider_
 `matrix_payload`) serves it; the UI reads it there (`lib/providers.ts` `useProviderMatrix`, one request per page load,
 `null` until loaded = nothing refused in the browser) and keeps no copy; its tests start primed from
 `frontend/src/test/fixtures/provider-matrix.json`, which `test_the_frontend_test_fixture_is_the_matrix` compares
-(`RMT_UPDATE_FIXTURES=1` rewrites it). **Only new saves are validated:** create checks `allowed`; an update checks only
-capabilities it *adds* to what the server is sent now (`capabilities_problem(..., kept=effective_capabilities)` while
-the provider stays; a provider change is checked in full), so a stored capability the matrix no longer offers is
-kept, read and routed as before (Backends card: amber "no longer offered" badge, `lib/media.outdatedCapabilities`;
-BackendModal keeps it tickable with a "Kept from an earlier setup" note). `supports(cap)`, `effective_capabilities`;
+(`RMT_UPDATE_FIXTURES=1` rewrites it). **Only new saves are validated, and within 1.x the API never refuses what
+1.2.0 accepted** (no breaking API changes): `capabilities_problem` (a 422) refuses only what neither `allowed` nor
+`provider_matrix.ACCEPTED_IN_1_2_0` accepts (`accepted_capabilities`: 1.2.0 refused media for Anthropic / Gemini and
+anything a media server does not do; the `classify` capability and the `tei` / `infinity` types, newer, follow the
+matrix only). Anything else the matrix does not offer is saved with a warning: `capability_warnings` (one message per
+capability, "... saved because RMT 1.x accepts it, RMT 2.0 will refuse it") goes into the create / update response as
+`BackendOut.capability_warnings` (left out when empty, never on GET) and into the log (`rmt.backends`, via
+`admin_backends._with_warnings`); CHANGELOG Deprecated says 2.0 refuses it. A GET of any backend posted back as a new
+one is accepted (`tests/test_capability_compat.py`, every provider type). Create checks the whole list; an update
+checks and warns only about capabilities it *adds* to what the server is sent now
+(`kept=effective_capabilities` while the provider stays; a provider change is checked in full), so a stored capability
+the matrix no longer offers is kept, read and routed as before, and saved back from the form without a warning
+(Backends card: amber "no longer offered" badge, `lib/media.outdatedCapabilities`; BackendModal keeps it tickable with
+a "Kept from an earlier setup" note; the form itself offers only `allowed` for new ticks). `supports(cap)`, `effective_capabilities`;
 the API stores the list canonical and returns the effective list (`BackendOut.capabilities`,
 `validation_alias="effective_capabilities"`). `manual_models` (JSON NULL):
 hand-listed names, in `hosts_model` / `model_names`, `/v1/models`, `/api/admin/backends/models/all`, the kiosk's model
