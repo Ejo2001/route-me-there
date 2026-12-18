@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from app.api import about, admin_backends, admin_gateway, admin_keys, admin_routes, admin_users, auth, kiosk
+from app.api import about, admin_backends, admin_emulations, admin_gateway, admin_keys, admin_routes, admin_users, auth, kiosk
 from app.api.auth import LoginRateLimiter
 from app.api.deps import count_users
 from app.core.config import Settings, ensure_data_dir, get_settings, load_persisted_db_config
@@ -102,6 +102,7 @@ def create_app(settings: Settings | None = None, http_transport=None, disable_he
     app.include_router(admin_routes.router)
     app.include_router(admin_keys.router)
     app.include_router(admin_gateway.router)
+    app.include_router(admin_emulations.router)
     app.include_router(admin_users.router)
     app.include_router(kiosk.router)
     app.include_router(kiosk.auth_router)

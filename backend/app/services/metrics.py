@@ -57,6 +57,10 @@ class Metrics:
         self.wol_triggers_total = Counter(
             "rmt_wol_triggers_total", "Wake-on-LAN triggers", ["backend", "result"], registry=r
         )
+        # Emulated providers (Ollama API, Wyoming speech): listener up, open connections, connections refused at accept.
+        self.emulation_listener_up = Gauge("rmt_emulation_listener_up", "Emulation listener (1 listening, 0 not)", ["kind"], registry=r)
+        self.emulation_connections_active = Gauge("rmt_emulation_connections_active", "Open emulation connections", ["kind"], registry=r)
+        self.emulation_rejected_total = Counter("rmt_emulation_rejected_total", "Emulation connections refused", ["kind", "reason"], registry=r)
         self._active_total = 0
 
     # Convenience helpers -------------------------------------------------

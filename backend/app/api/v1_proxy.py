@@ -158,22 +158,36 @@ async def _enforce_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession, key
         raise _rejected(429, f"Rate limit of {key.rate_limit_rpm} requests/min exceeded for this API key.", "rate_limit_exceeded", "rate_limit_error", retry_after)
     if key.rate_limit_rpd and await _count_since(session, RequestLog.api_key_id, key.id, now - timedelta(days=1)) >= key.rate_limit_rpd:
         raise _rejected(429, f"Daily limit of {key.rate_limit_rpd} requests exceeded for this API key.", "rate_limit_exceeded", "rate_limit_error", 3600)
+    await _key_token_quotas(session, key, now)
+    await enforce_user_quotas(limiter, session, user, now)
+
+
+async def _key_token_quotas(session: AsyncSession, key: ApiKey, now: datetime) -> None:
     if key.token_limit_day and await _tokens_since(session, RequestLog.api_key_id, key.id, now - timedelta(days=1)) >= key.token_limit_day:
         raise _rejected(429, f"Daily token quota of {key.token_limit_day} tokens exhausted for this API key.", "token_quota_exceeded", "rate_limit_error", 3600)
     if key.token_limit_month and await _tokens_since(session, RequestLog.api_key_id, key.id, now - timedelta(days=30)) >= key.token_limit_month:
         raise _rejected(429, f"Monthly token quota of {key.token_limit_month} tokens exhausted for this API key.", "token_quota_exceeded", "rate_limit_error", 86400)
-    await enforce_user_quotas(limiter, session, user, now)
 
 
-async def enforce_user_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession, user: User | None, now: datetime) -> None:
+async def enforce_token_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession, key: ApiKey | None, user: User | None) -> None:
+    """Only the token quotas of a key and of its owner: no rate limit is touched and no request is counted (a
+    streamed-speech session checks them again before every sentence of a reply it already counted once)."""
+    now = datetime.now(timezone.utc)
+    if key is not None:
+        await _key_token_quotas(session, key, now)
+    await enforce_user_quotas(limiter, session, user, now, tokens_only=True)
+
+
+async def enforce_user_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession, user: User | None, now: datetime, tokens_only: bool = False) -> None:
     """A standard account's own rate limits and token quotas (admins have none), counted over every request logged
     for it: /v1 with any of its keys and the live test (POST /api/admin/routes/test*), which checks them the same way.
-    Raises ApiKeyRejected (429)."""
+    `tokens_only`: the token quotas alone (nothing is counted). Raises ApiKeyRejected (429)."""
     if user is None or user.is_admin:
         return
-    allowed, retry_after = limiter.allow(f"user:{user.id}", user.rate_limit_rpm)
-    if not allowed:
-        raise _rejected(429, f"Rate limit of {user.rate_limit_rpm} requests/min exceeded for user '{user.username}'.", "rate_limit_exceeded", "rate_limit_error", retry_after)
+    if not tokens_only:
+        allowed, retry_after = limiter.allow(f"user:{user.id}", user.rate_limit_rpm)
+        if not allowed:
+            raise _rejected(429, f"Rate limit of {user.rate_limit_rpm} requests/min exceeded for user '{user.username}'.", "rate_limit_exceeded", "rate_limit_error", retry_after)
     windows = (
         ("rate_limit_rph", timedelta(hours=1), "hourly", "requests", False, 300),
         ("rate_limit_rpd", timedelta(days=1), "daily", "requests", False, 3600),
@@ -184,7 +198,7 @@ async def enforce_user_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession,
     )
     for field, span, label, unit, is_tokens, retry in windows:
         limit = getattr(user, field)
-        if not limit:
+        if not limit or (tokens_only and not is_tokens):
             continue
         used = await (_tokens_since if is_tokens else _count_since)(session, RequestLog.user_id, user.id, now - span)
         if used >= limit:
@@ -317,11 +331,12 @@ async def _until_disconnected(request: Request) -> None:
         pass
 
 
-async def _route_while_connected(request: Request, proxy_request: ProxyRequest) -> RoutedResponse | None:
+async def _route_while_connected(request: Request, proxy_request: ProxyRequest, engine=None) -> RoutedResponse | None:
     """Route the request, but give up the moment the client hangs up: a request waiting at the gateway for a free
     slot (or for a wake-up, or a slow first token) must never reach the server once nobody is left to read the
-    answer. None = the client is gone (the engine closed the request as 499)."""
-    routing = asyncio.ensure_future(request.app.state.router_engine.handle(proxy_request))
+    answer. None = the client is gone (the engine closed the request as 499). `engine`: the router engine when the
+    request is not RMT's own app's (an emulation's listener)."""
+    routing = asyncio.ensure_future((engine or request.app.state.router_engine).handle(proxy_request))
     watcher = asyncio.ensure_future(_until_disconnected(request))
     try:
         await asyncio.wait({routing, watcher}, return_when=asyncio.FIRST_COMPLETED)

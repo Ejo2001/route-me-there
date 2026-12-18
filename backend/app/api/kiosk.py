@@ -31,6 +31,7 @@ from app.api.ws import Heartbeat, hardware_event, hardware_sample, in_flight_ids
 from app.core.security import create_kiosk_token, decode_kiosk_token, verify_password_async
 from app.db.models import ApiKey, BackendServer, GatewaySettings, ModelRoute, User
 from app.services.avatars import avatar_url
+from app.services.emulation.manager import ADMIN_ONLY_EVENTS
 from app.services.endpoints import TEXT_ENDPOINTS
 from app.services.event_bus import make_event
 
@@ -302,7 +303,8 @@ async def kiosk_stream(websocket: WebSocket) -> None:
                 try:
                     timeout = min(heartbeat.timeout(), hardware.timeout()) if show_hardware else heartbeat.timeout()
                     event = await asyncio.wait_for(subscription.get(), timeout=timeout)
-                    await websocket.send_json(privacy.event(event))
+                    if event.get("type") not in ADMIN_ONLY_EVENTS:  # emulation listener news is for admins only
+                        await websocket.send_json(privacy.event(event))
                 except asyncio.TimeoutError:
                     pass
                 if show_hardware and hardware.due():
