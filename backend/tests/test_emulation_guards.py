@@ -13,7 +13,7 @@ from app.services.emulation.config import EMULATIONS, config_from_row
 BACKEND = Path(__file__).resolve().parents[1]
 EMULATION = BACKEND / "app" / "services" / "emulation"
 # Test-only protocol clients, pinned at the versions Home Assistant 2026.12.2 pins.
-DEV_ONLY = {"ollama": "0.6.2"}
+DEV_ONLY = {"ollama": "0.6.2", "wyoming": "1.11.0"}
 
 
 def test_every_emulation_is_off_until_an_admin_turns_it_on():

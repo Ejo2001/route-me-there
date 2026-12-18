@@ -28,6 +28,7 @@ dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pyyaml==6.0.3",
+    "wyoming==1.11.0",
 ]
 
 [build-system]

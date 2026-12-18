@@ -282,6 +282,30 @@ async def spool_upload(request: Any, max_bytes: int) -> MultipartUpload:
         raise
 
 
+class _InMemoryBody:
+    """A request-like source for `spool_upload` (the headers it reads and `stream()`)."""
+
+    def __init__(self, body: bytes, boundary: str):
+        self.headers = {"content-type": f"multipart/form-data; boundary={boundary}", "content-length": str(len(body))}
+        self._body = body
+
+    async def stream(self):
+        yield self._body
+
+
+async def upload_from_bytes(fields: dict[str, str], name: str, filename: str, content_type: str, data: bytes, max_bytes: int) -> MultipartUpload:
+    """An upload built in memory (the Wyoming emulation's recorded audio as a WAV file), read by the same parser as a
+    client's upload, so it is re-sent per attempt exactly like one."""
+    boundary = new_boundary()
+    parts = [
+        f'--{boundary}\r\nContent-Disposition: form-data; name={_quoted(key)}\r\n\r\n{value}\r\n'.encode("utf-8")
+        for key, value in fields.items()
+    ]
+    head = f'--{boundary}\r\nContent-Disposition: form-data; name={_quoted(name)}; filename={_quoted(filename)}\r\nContent-Type: {content_type}\r\n\r\n'
+    body = b"".join(parts) + head.encode("utf-8") + data + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    return await spool_upload(_InMemoryBody(body, boundary), max_bytes)
+
+
 async def read_capped(request: Any, max_bytes: int) -> bytes:
     """A small JSON body (MAX_JSON_BODY_KB), refused with 413 above `max_bytes` while it is read."""
     _check_declared_length(request, max_bytes, _json_too_large)
