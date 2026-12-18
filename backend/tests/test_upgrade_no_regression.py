@@ -448,6 +448,10 @@ def _columns(conn, table: str) -> set[str]:
     return {c["name"] for c in sa.inspect(conn).get_columns(table)}
 
 
+def _has_table(conn, table: str) -> bool:
+    return sa.inspect(conn).has_table(table)
+
+
 def _indexes(conn) -> dict[str, tuple[tuple[str, ...], bool]]:
     return {i["name"]: (tuple(i["column_names"]), bool(i["unique"])) for i in sa.inspect(conn).get_indexes("model_routes")}
 
@@ -468,7 +472,13 @@ def test_alembic_upgrades_a_0016_database_to_head_and_back(database_at_0016):
     indexes = _run_sync(url, _indexes)
     assert indexes["uq_model_routes_name_scope"] == (("public_model_name", "scope_key"), True)
     assert any(columns == ("public_model_name",) and not unique for columns, unique in indexes.values())
+    # 0022: the emulation settings (no row: every emulation off) and the request log's source / session detail
+    assert {"source", "detail"} <= _run_sync(url, _columns, "request_logs")
+    assert _run_sync(url, _has_table, "emulation_settings")
+    assert _run_sync(url, lambda c: c.execute(sa.text("SELECT COUNT(*) FROM emulation_settings")).scalar_one()) == 0
     command.downgrade(config, "0016")
+    assert not {"source", "detail"} & _run_sync(url, _columns, "request_logs")
+    assert not _run_sync(url, _has_table, "emulation_settings")
     assert not {"capabilities", "manual_models", "health_check_path_custom"} & _run_sync(url, _columns, "backend_servers")
     assert not {"applies_to", "scope_key"} & _run_sync(url, _columns, "model_routes")
     assert len(_run_sync(url, unique_on_public_model_name)[0] + _run_sync(url, unique_on_public_model_name)[1]) == 1  # unique again
@@ -480,9 +490,14 @@ def test_the_startup_upgrade_is_idempotent_and_keeps_one_rule_per_name_and_scope
     second run changes nothing; then the new rules of a name may share it per request type, never twice per scope."""
     url = database_at_0016
     _run_sync(url, sync_schema)
-    snapshot = (_run_sync(url, _columns, "model_routes"), _run_sync(url, _columns, "backend_servers"), _run_sync(url, _indexes))
+
+    def schema(conn):
+        return (_columns(conn, "model_routes"), _columns(conn, "backend_servers"), _indexes(conn), _columns(conn, "request_logs"), _columns(conn, "emulation_settings"))
+
+    snapshot = _run_sync(url, schema)
+    assert {"source", "detail"} <= snapshot[3] and "kind" in snapshot[4]
     _run_sync(url, sync_schema)
-    assert (_run_sync(url, _columns, "model_routes"), _run_sync(url, _columns, "backend_servers"), _run_sync(url, _indexes)) == snapshot
+    assert _run_sync(url, schema) == snapshot
     assert _run_sync(url, unique_on_public_model_name) == ([], [])
 
     def add(conn, scope: str, applies_to: str | None) -> None:
@@ -563,3 +578,22 @@ def test_downgrading_below_0019_is_refused_while_a_rule_has_a_scope(database_at_
     _run_sync(url, lambda c: c.execute(sa.text("UPDATE model_routes SET applies_to = NULL")))
     command.downgrade(config, "0016")
     assert "applies_to" not in _run_sync(url, _columns, "model_routes")
+
+
+def test_the_startup_upgrade_leaves_every_logged_request_as_it_was_and_every_emulation_off(database_at_0016):
+    """0022 on a database with request history: the old rows get NULL `source` / `detail` (they came through /v1),
+    and there is no emulation row, so an upgraded install opens no new port."""
+    url = database_at_0016
+
+    def log_row(conn) -> None:
+        conn.execute(sa.text(
+            "INSERT INTO request_logs (timestamp, public_model_name, routing_mode, fallback_used, race_candidates_count, wol_triggered, "
+            "status_code, prompt_tokens, completion_tokens, total_tokens, tokens_estimated, endpoint, streamed) VALUES "
+            "(:t, 'model-a', 'PRIMARY_FALLBACK', :off, 0, :off, 200, 3, 4, 7, :off, 'chat', :off)"
+        ), {"off": False, "t": datetime(2026, 12, 1, 10, 0, tzinfo=None if conn.dialect.name == "mysql" else timezone.utc)})
+
+    _run_sync(url, log_row)
+    _run_sync(url, sync_schema)
+    rows = _run_sync(url, lambda c: c.execute(sa.text("SELECT public_model_name, total_tokens, source, detail FROM request_logs")).all())
+    assert [tuple(r) for r in rows] == [("model-a", 7, None, None)]
+    assert _run_sync(url, lambda c: c.execute(sa.text("SELECT COUNT(*) FROM emulation_settings")).scalar_one()) == 0

@@ -367,6 +367,40 @@ def apply_0021(conn: Connection) -> None:
         sa.Index("ix_model_routes_public_model_name", table.c.public_model_name).create(conn)
 
 
+def apply_0022(conn: Connection) -> None:
+    """Revision 0022: emulated providers (`emulation_settings`, one row per kind, every emulation off until an admin
+    turns it on) and, per request log row, the emulation the request came through (`source`) and the per-sentence
+    calls of a streamed-speech session (`detail`). Both are NULL for every existing row: /v1 and the live test write
+    neither, so nothing an existing install logs or routes changes."""
+    _add_columns(
+        conn, "request_logs",
+        [sa.Column("source", sa.String(length=32), nullable=True), sa.Column("detail", sa.JSON(), nullable=True)],
+    )
+    if sa.inspect(conn).has_table("emulation_settings"):
+        return
+    metadata = sa.MetaData()
+    for referenced in ("users", "api_keys"):  # stand-ins so the foreign keys compile
+        sa.Table(referenced, metadata, sa.Column("id", sa.Integer(), primary_key=True))
+    table = sa.Table(
+        "emulation_settings", metadata,
+        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
+        sa.Column("kind", sa.String(length=32), nullable=False),
+        sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column("bind_host", sa.String(length=64), nullable=False, server_default="0.0.0.0"),
+        sa.Column("port", sa.Integer(), nullable=False),
+        sa.Column("allow_cidrs", sa.JSON(), nullable=False, server_default="[]"),
+        sa.Column("auth_mode", sa.String(length=16), nullable=False, server_default="none"),
+        sa.Column("acting_kind", sa.String(length=8), nullable=True),
+        sa.Column("acting_user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
+        sa.Column("acting_api_key_id", sa.Integer(), sa.ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True),
+        sa.Column("options", sa.JSON(), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Index("ix_emulation_settings_kind", "kind", unique=True),
+    )
+    table.create(conn)
+
+
 def sync_schema(conn: Connection) -> None:
     apply_0005(conn)
     apply_0006(conn)
@@ -385,3 +419,4 @@ def sync_schema(conn: Connection) -> None:
     apply_0019(conn)
     apply_0020(conn)
     apply_0021(conn)
+    apply_0022(conn)
