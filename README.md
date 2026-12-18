@@ -82,7 +82,7 @@ to continue. The setup wizard asks for a setup code, which RMT prints in its log
 The `1` tag always points at the newest 1.x release. 1.x has no breaking changes, so updating is
 `docker compose pull && docker compose up -d` (or `docker pull` and re-create the container). Back up the `rmt_data`
 volume first ([versioning policy](docs/DEVELOPMENT.md#9-versioning-and-releases)). To stay on one release, use its
-exact tag, for example `ejo2001/route-me-there:1.2.0`.
+exact tag, for example `ejo2001/route-me-there:1.3.0`.
 
 <details>
 <summary>🍏 <b>Docker Desktop (macOS / Windows)?</b></summary>

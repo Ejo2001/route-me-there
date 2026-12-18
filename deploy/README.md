@@ -34,11 +34,11 @@ relay per backend.
 | Tag | Follows |
 |---|---|
 | `ejo2001/route-me-there:1` (the Compose default) | the newest 1.x release: fixes and features, never breaking changes |
-| `ejo2001/route-me-there:1.2` | the newest 1.2.x patch |
-| `ejo2001/route-me-there:1.2.0` | exactly that release; add `@sha256:<digest>` from the release notes to pin the bytes |
+| `ejo2001/route-me-there:1.3` | the newest 1.3.x patch |
+| `ejo2001/route-me-there:1.3.0` | exactly that release; add `@sha256:<digest>` from the release notes to pin the bytes |
 | `ejo2001/route-me-there:latest` | the newest release of any major version |
 
-Release candidates (`1.2.0-rc.1`) are published under their exact tag only. To update, back up the `rmt_data`
+Release candidates (`1.4.0-rc.1`) are published under their exact tag only. To update, back up the `rmt_data`
 volume (migrations only go forward), then run
 `docker compose -f deploy/docker-compose.yml pull && docker compose -f deploy/docker-compose.yml up -d`. RMT never
 checks for updates itself; the version it runs is in its log (`docker logs rmt 2>&1 | grep "Route Me There v"`),
