@@ -500,23 +500,66 @@ def test_the_startup_upgrade_is_idempotent_and_keeps_one_rule_per_name_and_scope
     assert _run_sync(url, lambda c: c.execute(sa.text("SELECT COUNT(*) FROM model_routes WHERE public_model_name = 'tuned'")).scalar_one()) == 2
 
 
-def test_downgrading_below_0019_is_refused_while_a_rule_has_a_scope(database_at_0016):
-    """Dropping applies_to would make a scoped rule take every request type: refused (like 0021's shared names), with
-    nothing lost; once the scope is cleared the downgrade goes through."""
+# model_routes at head, for the downgrade tests
+ROUTES = sa.table("model_routes", sa.column("id", sa.Integer), sa.column("public_model_name", sa.String), sa.column("applies_to", sa.JSON), sa.column("scope_key", sa.String))
+
+
+def _rules(conn) -> list:
+    return conn.execute(sa.select(ROUTES).order_by(ROUTES.c.id)).all()
+
+
+def _version(conn) -> str:
+    return conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one()
+
+
+def test_downgrading_below_0021_is_refused_while_two_rules_share_a_name(database_at_0016):
+    """Refused by the first step of the downgrade, before it changed anything: every engine stays at 0021 with every
+    rule as it was."""
     url = database_at_0016
     config = _alembic(url)
     command.upgrade(config, "head")
-    routes = sa.table("model_routes", sa.column("id", sa.Integer), sa.column("public_model_name", sa.String), sa.column("applies_to", sa.JSON), sa.column("scope_key", sa.String))
+    _run_sync(url, lambda c: c.execute(
+        sa.update(ROUTES).where(ROUTES.c.public_model_name == "group").values(public_model_name="tuned", applies_to=["tts"], scope_key="tts")
+    ))
+    at_head = _run_sync(url, _rules)
+    with pytest.raises(RuntimeError, match=r"Cannot downgrade below 0021: several rules share the model name 'tuned'"):
+        command.downgrade(config, "0016")
+    assert _run_sync(url, _version) == "0021"
+    assert _run_sync(url, _rules) == at_head
+
+
+def test_downgrading_below_0019_is_refused_while_a_rule_has_a_scope(database_at_0016):
+    """Dropping applies_to would make a scoped rule take every request type: refused (like 0021's shared names), with
+    nothing lost; once the scope is cleared the downgrade goes through.
+
+    Where the refused downgrade stops depends on the engine. PostgreSQL has transactional DDL, so Alembic runs the
+    whole downgrade in one transaction and the refusal at 0019 rolls back 0021's and 0020's steps too: the database
+    stays at head, untouched. On SQLite and MySQL / MariaDB Alembic commits after every step, so they stop at 0019."""
+    url = database_at_0016
+    config = _alembic(url)
+    command.upgrade(config, "head")
 
     def scope(conn):
-        conn.execute(sa.update(routes).where(routes.c.public_model_name == "tuned").values(applies_to=["chat"], scope_key="chat"))
-        return conn.execute(sa.select(routes.c.id).where(routes.c.public_model_name == "tuned")).scalar_one()
+        conn.execute(sa.update(ROUTES).where(ROUTES.c.public_model_name == "tuned").values(applies_to=["chat"], scope_key="chat"))
+        return conn.execute(sa.select(ROUTES.c.id).where(ROUTES.c.public_model_name == "tuned")).scalar_one()
 
     rid = _run_sync(url, scope)
+    at_head = _run_sync(url, _rules)
     with pytest.raises(RuntimeError, match=rf"Cannot downgrade below 0019: 1 rule\(s\) apply to some request types only: #{rid} \('tuned'\)\."):
         command.downgrade(config, "0016")
-    assert _run_sync(url, lambda c: c.execute(sa.select(routes.c.applies_to).where(routes.c.id == rid)).scalar_one()) == ["chat"]  # nothing lost
-    assert _run_sync(url, lambda c: c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one()) == "0019"
-    _run_sync(url, lambda c: c.execute(sa.text("UPDATE model_routes SET applies_to = NULL")))  # the admin clears the scope (0019's table: no scope_key)
+    assert _run_sync(url, lambda c: c.execute(sa.select(ROUTES.c.applies_to).where(ROUTES.c.id == rid)).scalar_one()) == ["chat"]  # nothing lost
+    if url.startswith("postgresql"):
+        assert _run_sync(url, _version) == "0021"
+        assert {"applies_to", "scope_key"} <= _run_sync(url, _columns, "model_routes")
+        assert "health_check_path_custom" in _run_sync(url, _columns, "backend_servers")
+        assert _run_sync(url, _indexes)["uq_model_routes_name_scope"] == (("public_model_name", "scope_key"), True)
+        assert _run_sync(url, unique_on_public_model_name) == ([], [])
+        assert _run_sync(url, _rules) == at_head
+    else:
+        assert _run_sync(url, _version) == "0019"
+        assert "scope_key" not in _run_sync(url, _columns, "model_routes")
+        assert "health_check_path_custom" not in _run_sync(url, _columns, "backend_servers")
+    # the admin clears the scope (PostgreSQL keeps scope_key "chat": 0021's downgrade drops it)
+    _run_sync(url, lambda c: c.execute(sa.text("UPDATE model_routes SET applies_to = NULL")))
     command.downgrade(config, "0016")
     assert "applies_to" not in _run_sync(url, _columns, "model_routes")

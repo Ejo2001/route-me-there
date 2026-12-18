@@ -944,6 +944,12 @@ with foreign keys off: `schema_sync.sqlite_foreign_keys_off`, which Alembic's en
 and its Alembic downgrade refuses while two rules share a name; 0019's refuses while any rule has an `applies_to`
 (dropping it would make that rule take every request type). 0020 adds `backend_servers.health_check_path_custom`.
 
+Where a refused downgrade stops depends on the engine. PostgreSQL has transactional DDL, so Alembic runs the whole
+downgrade in one transaction and a refusal rolls back every step before it too: `alembic downgrade 0016` refused at
+0019 leaves the database at 0021, untouched. On SQLite and MySQL / MariaDB Alembic commits after every step, so the
+steps before the refusal stay done and the same command stops at 0019. No data is lost either way; run
+`alembic current` to see where it stopped before downgrading again.
+
 Retired columns stay in place and are stored empty (for example `model_routes.balanced_models`, retired by
 revision 0008): dropping a column would break a rollback to an older RMT.
 
