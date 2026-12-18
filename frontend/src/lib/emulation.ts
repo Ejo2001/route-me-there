@@ -1,0 +1,182 @@
+/** Settings → Emulate other providers: the card's draft, its problems, what it exposes (pure, unit-tested). */
+import type { Emulation, EmulationPatch, EmulationStatus, WyomingOptions } from "@/lib/api";
+
+export interface EmulationProblem {
+  field: string;
+  message: string;
+}
+
+/** The editable state of one card; numbers stay strings while typed. */
+export interface EmulationDraft {
+  enabled: boolean;
+  bind_host: string;
+  port: string;
+  allow: string;
+  auth_mode: "none" | "api_key";
+  /** "" (nobody), "user:<id>" or "key:<id>". */
+  acting: string;
+  options: Record<string, unknown>;
+}
+
+export function actingValue(card: Pick<Emulation, "acting_kind" | "acting_user_id" | "acting_api_key_id">): string {
+  if (card.acting_kind === "user" && card.acting_user_id != null) return `user:${card.acting_user_id}`;
+  if (card.acting_kind === "key" && card.acting_api_key_id != null) return `key:${card.acting_api_key_id}`;
+  return "";
+}
+
+export function draftOf(card: Emulation): EmulationDraft {
+  return {
+    enabled: card.enabled,
+    bind_host: card.bind_host,
+    port: String(card.port),
+    allow: card.allow_cidrs.join("\n"),
+    auth_mode: card.auth_mode,
+    acting: actingValue(card),
+    options: { ...card.options },
+  };
+}
+
+/** The allow-list as typed: one address or network per line (commas and spaces work too). */
+export function parseCidrs(text: string): string[] {
+  return text.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+const IPV6 = /^[0-9a-f:]+(:(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3})?$/i;
+
+export function isIpAddress(value: string): boolean {
+  return IPV4.test(value) || (value.includes(":") && IPV6.test(value));
+}
+
+/** Why an allow-list entry is not an address or network ("" when it is). */
+export function cidrProblem(value: string): string {
+  const [address, prefix, extra] = value.split("/");
+  if (extra !== undefined || !isIpAddress(address)) return `'${value}' is not an IP address or network (e.g. 192.168.1.0/24, 10.0.0.5)`;
+  if (prefix === undefined) return "";
+  const max = address.includes(":") ? 128 : 32;
+  if (!/^\d+$/.test(prefix) || Number(prefix) > max) return `'${value}' has an invalid prefix length (0 to ${max})`;
+  return "";
+}
+
+export function emulationProblems(draft: EmulationDraft, card: Emulation, reservedPorts: number[] = []): EmulationProblem[] {
+  const problems: EmulationProblem[] = [];
+  const port = Number(draft.port);
+  if (!/^\d+$/.test(draft.port.trim()) || port < 1 || port > 65535) problems.push({ field: "port", message: "The port must be a number from 1 to 65535" });
+  else if (reservedPorts.includes(port)) problems.push({ field: "port", message: `Port ${port} is one of RMT's own listeners` });
+  if (!isIpAddress(draft.bind_host.trim())) problems.push({ field: "bind_host", message: "The bind address must be an IP address (0.0.0.0 = every IPv4 interface, :: = every interface)" });
+  const cidrs = parseCidrs(draft.allow);
+  const bad = cidrs.map(cidrProblem).find(Boolean);
+  if (bad) problems.push({ field: "allow_cidrs", message: bad });
+  else if (draft.auth_mode === "none" && cidrs.some((c) => /\/0$/.test(c))) problems.push({ field: "allow_cidrs", message: "Without authentication the allow-list must restrict who can connect (no /0)" });
+  if (!card.auth_modes.includes(draft.auth_mode)) problems.push({ field: "auth_mode", message: "The Wyoming protocol has no authentication: the allow-list decides who may connect" });
+  if (draft.enabled && draft.auth_mode === "none") {
+    if (!cidrs.length) problems.push({ field: "allow_cidrs", message: "Without authentication an allow-list is required: add the addresses that may connect (e.g. your Home Assistant's)" });
+    if (!draft.acting) problems.push({ field: "acting", message: "Without authentication requests run as a user or an API key: choose who" });
+  }
+  return problems;
+}
+
+/** The save: everything the card holds (the server keeps what is left out, so a partial save works too). */
+export function patchOf(draft: EmulationDraft): EmulationPatch {
+  const [kind, id] = draft.acting.split(":");
+  return {
+    enabled: draft.enabled,
+    bind_host: draft.bind_host.trim(),
+    port: Number(draft.port),
+    allow_cidrs: parseCidrs(draft.allow),
+    auth_mode: draft.auth_mode,
+    acting_kind: kind === "user" || kind === "key" ? kind : null,
+    acting_user_id: kind === "user" ? Number(id) : null,
+    acting_api_key_id: kind === "key" ? Number(id) : null,
+    options: draft.options,
+  };
+}
+
+function where(bindHost: string, port: number): string {
+  if (bindHost === "0.0.0.0") return `port ${port} of every IPv4 interface`;
+  if (bindHost === "::") return `port ${port} of every interface`;
+  if (bindHost === "127.0.0.1" || bindHost === "::1") return `port ${port} of this host only (${bindHost})`;
+  return `${bindHost}:${port}`;
+}
+
+/** What the card exposes, in plain sentences (the "effective exposure" box). */
+export function exposureLines(draft: EmulationDraft, card: Emulation, actingLabel: string | null): string[] {
+  const port = Number(draft.port) || card.port;
+  const cidrs = parseCidrs(draft.allow);
+  const lines: string[] = [];
+  if (!draft.enabled) return [`Off: RMT does not listen on port ${port}.`];
+  const from = cidrs.length ? `from ${cidrs.join(", ")}` : "from any address";
+  if (draft.auth_mode === "api_key") {
+    lines.push(`Any client ${from} with an RMT API key can use ${where(draft.bind_host, port)}; the key's own model access, quotas and logging apply.`);
+  } else {
+    const who = actingLabel ?? "the chosen user or key";
+    lines.push(`Anyone ${from} can use ${where(draft.bind_host, port)} without a key, as ${who}: its model access, quotas and logging apply.`);
+  }
+  if (card.acting_unrestricted && draft.auth_mode === "none") lines.push("That account is an admin: no model access list and no quota limits it.");
+  lines.push(`Docker: the port is reachable only if it is published (ports: "${port}:${port}"); with network_mode: host (the default compose file) it is reachable at once.`);
+  if (cidrs.length) {
+    lines.push(
+      "Ports published through Docker's userland proxy, or by rootless Docker, can make every client appear as the bridge gateway (e.g. 172.17.0.1), so the allow-list sees that address. If Home Assistant is refused although its address is listed, Last rejected below shows the address RMT saw. Allowing the gateway admits everyone who can reach the published port: use host networking (unaffected) or an API key instead.",
+    );
+  }
+  return lines;
+}
+
+/** What to enter in Home Assistant (or another client). */
+export function clientAddress(card: Pick<Emulation, "kind">, draft: Pick<EmulationDraft, "bind_host" | "port">, browserHost: string): string {
+  const wildcard = draft.bind_host === "0.0.0.0" || draft.bind_host === "::";
+  const host = wildcard ? browserHost : draft.bind_host;
+  const shown = host.includes(":") ? `[${host}]` : host;
+  return card.kind === "ollama" ? `http://${shown}:${draft.port}` : `Host ${host}, port ${draft.port}`;
+}
+
+export type StatusTone = "off" | "ok" | "warn" | "error";
+
+/** One line for the card's badge: this replica's state, or how many replicas listen. */
+export function statusSummary(statuses: EmulationStatus[]): { tone: StatusTone; text: string } {
+  const [mine] = statuses;
+  if (!mine) return { tone: "off", text: "Off" };
+  const listening = statuses.filter((s) => s.state === "listening").length;
+  if (statuses.length > 1 && statuses.some((s) => s.state !== "off")) {
+    const tone: StatusTone = listening === statuses.length ? "ok" : listening ? "warn" : "error";
+    return { tone, text: `Listening on ${listening} of ${statuses.length} replicas` };
+  }
+  if (mine.state === "listening") return { tone: "ok", text: `Listening on ${mine.address}:${mine.port}` };
+  if (mine.state === "error") return { tone: "error", text: mine.error ?? "Error" };
+  if (mine.state === "stopping") return { tone: "warn", text: "Stopping" };
+  return { tone: "off", text: "Off" };
+}
+
+/** "voice: speaker, speaker" lines <-> the voice_speakers option. */
+export function formatVoiceSpeakers(map: Record<string, string[]>): string {
+  return Object.entries(map)
+    .map(([voice, speakers]) => `${voice}: ${speakers.join(", ")}`)
+    .join("\n");
+}
+
+export function parseVoiceSpeakers(text: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const line of text.split("\n")) {
+    const at = line.indexOf(":");
+    if (at < 0) continue;
+    const voice = line.slice(0, at).trim();
+    const speakers = line.slice(at + 1).split(",").map((s) => s.trim()).filter(Boolean);
+    if (voice && speakers.length) out[voice] = speakers;
+  }
+  return out;
+}
+
+/** Voices whose speakers list leaves out the default speaker (a request without a speaker gets one it lacks). */
+export function speakerWarnings(options: Pick<WyomingOptions, "voice_speakers" | "default_speaker">): string[] {
+  if (!options.default_speaker) return [];
+  return Object.entries(options.voice_speakers)
+    .filter(([, speakers]) => !speakers.includes(options.default_speaker))
+    .map(([voice]) => `The default speaker '${options.default_speaker}' is not one of ${voice}'s speakers.`);
+}
+
+/** The log badge of a request's source. */
+export const SOURCE_LABELS: Record<string, string> = { ollama: "via Ollama", wyoming: "via Wyoming" };
+
+export function sourceLabel(source: string | null | undefined): string | null {
+  return source ? (SOURCE_LABELS[source] ?? `via ${source}`) : null;
+}

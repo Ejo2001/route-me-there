@@ -230,7 +230,7 @@ class EmulationManager:
         metrics = getattr(self.state, "metrics", None)
         if metrics is not None:
             metrics.emulation_listener_up.labels(kind=kind).set(1 if state == "listening" else 0)
-        await self._publish(make_event(STATUS_EVENT, **self.live_status(kind)))
+        await self._publish(make_event(STATUS_EVENT, **self.live_status(kind), changed=True))
 
     def live_status(self, kind: str) -> dict[str, Any]:
         running = self.running.get(kind)

@@ -122,6 +122,7 @@ async def test_a_listener_starts_rebinds_and_stops_without_a_restart(app, admin_
     assert answer.status_code == 200 and answer.text == "Ollama is running" and "server" not in answer.headers
     statuses = [e for e in events() if e["type"] == "EMULATION_STATUS"]
     assert statuses[-1]["kind"] == "ollama" and statuses[-1]["state"] == "listening" and statuses[-1]["port"] == first
+    assert statuses[-1]["changed"] is True  # a change, not a heartbeat (the activity feed shows changes only)
 
     server = app.state.emulations.running["ollama"].server
     await _put(admin_client, "ollama", options={"max_connections": 4})  # same address: the listener just reads it

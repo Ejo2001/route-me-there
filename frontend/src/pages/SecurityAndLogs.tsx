@@ -42,6 +42,8 @@ import {
 } from "@/lib/api";
 import { ModelRemap } from "@/components/ModelRemap";
 import { endpointIcon, endpointLabel } from "@/lib/media";
+import { SpeechSessionTable } from "@/components/SpeechSessionTable";
+import { sourceLabel } from "@/lib/emulation";
 import { cn, copyToClipboard, formatDateTime, formatMs, formatNumber, formatTokens, timeAgo } from "@/lib/utils";
 import { useRealtime } from "@/realtime";
 
@@ -408,6 +410,7 @@ export default function SecurityAndLogs() {
   const [filterKey, setFilterKey] = useState(ALL);
   const [filterUser, setFilterUser] = useState(ALL);
   const [filterBackend, setFilterBackend] = useState(ALL);
+  const [filterSource, setFilterSource] = useState(ALL);
   const [onlyContent, setOnlyContent] = useState(false);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -436,6 +439,7 @@ export default function SecurityAndLogs() {
         user_id: filterUser === ALL ? undefined : Number(filterUser),
         backend_id: filterBackend === ALL ? undefined : Number(filterBackend),
         has_content: onlyContent ? true : undefined,
+        source: filterSource === ALL ? undefined : filterSource,
         limit: 100,
       });
       setLogs(page.items);
@@ -445,7 +449,7 @@ export default function SecurityAndLogs() {
     } finally {
       setLogsLoading(false);
     }
-  }, [filterModel, filterMode, filterStatus, filterKey, filterUser, filterBackend, onlyContent]);
+  }, [filterModel, filterMode, filterStatus, filterKey, filterUser, filterBackend, filterSource, onlyContent]);
 
   useEffect(() => {
     void loadKeys();
@@ -753,6 +757,20 @@ export default function SecurityAndLogs() {
                   </Select>
                 </div>
                 <div className="grid gap-1.5">
+                  <Label>Source</Label>
+                  <Select value={filterSource} onValueChange={setFilterSource}>
+                    <SelectTrigger className="w-36" aria-label="Source filter">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={ALL}>All</SelectItem>
+                      <SelectItem value="v1">OpenAI API (/v1)</SelectItem>
+                      <SelectItem value="ollama">Ollama emulation</SelectItem>
+                      <SelectItem value="wyoming">Wyoming emulation</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid gap-1.5">
                   <Label htmlFor="f-status">Status</Label>
                   <Input id="f-status" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value.replace(/\D/g, ""))} placeholder="200" className="w-20 font-mono" />
                 </div>
@@ -804,12 +822,14 @@ export default function SecurityAndLogs() {
                     logs.map((l) => {
                       const mode = ROUTING_LABEL[l.routing_mode] ?? { label: l.routing_mode, variant: "muted" as const };
                       const open = expanded.has(l.id);
+                      const expandable = l.has_content || Boolean(l.detail);
+                      const what = l.has_content ? "chat content" : "sentences";
                       return (
                         <React.Fragment key={l.id}>
-                          <TableRow className={cn(l.has_content && "cursor-pointer")} onClick={() => l.has_content && toggleExpanded(l.id)} data-testid="log-row">
+                          <TableRow className={cn(expandable && "cursor-pointer")} onClick={() => expandable && toggleExpanded(l.id)} data-testid="log-row">
                             <TableCell className="px-2">
-                              {l.has_content ? (
-                                <button type="button" aria-label={open ? "Hide chat content" : "Show chat content"} aria-expanded={open} className="text-muted-foreground hover:text-foreground">
+                              {expandable ? (
+                                <button type="button" aria-label={open ? `Hide ${what}` : `Show ${what}`} aria-expanded={open} className="text-muted-foreground hover:text-foreground">
                                   {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                                 </button>
                               ) : null}
@@ -827,6 +847,11 @@ export default function SecurityAndLogs() {
                             <TableCell className="min-w-[9rem]">
                               <div className="flex flex-wrap items-center gap-1.5 [&>*]:whitespace-nowrap">
                                 <Badge variant={mode.variant}>{mode.label}</Badge>
+                                {sourceLabel(l.source) && (
+                                  <Badge variant="violet" data-testid={`log-source-${l.id}`} title="Came in through an emulated provider (Settings → Emulate other providers)">
+                                    {sourceLabel(l.source)}
+                                  </Badge>
+                                )}
                                 {endpointIcon(l.endpoint) && (
                                   <Badge variant="muted" data-testid={`log-endpoint-${l.id}`} title={`${l.endpoint}: media requests carry no tokens and their content is never logged`}>
                                     <span aria-hidden>{endpointIcon(l.endpoint)}</span> {endpointLabel(l.endpoint)}
@@ -856,6 +881,13 @@ export default function SecurityAndLogs() {
                               </TableCell>
                             ))}
                           </TableRow>
+                          {open && l.detail && (
+                            <TableRow className="bg-muted/30 hover:bg-muted/30" data-testid="log-session">
+                              <TableCell colSpan={13} className="p-4">
+                                <SpeechSessionTable detail={l.detail} />
+                              </TableCell>
+                            </TableRow>
+                          )}
                           {open && l.has_content && (
                             <TableRow className="bg-muted/30 hover:bg-muted/30" data-testid="log-drawer">
                               <TableCell colSpan={13} className="p-0">

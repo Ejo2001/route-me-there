@@ -83,6 +83,8 @@ export function describe(e: LiveEvent): string {
       return `${backend}: ${String(e.previous_status)} → ${String(e.status)}`;
     case "MODELS_SYNCED":
       return `${backend}: discovered ${((e.models as string[]) ?? []).join(", ")}`;
+    case "EMULATION_STATUS":
+      return `${e.kind === "wyoming" ? "Wyoming" : "Ollama"} emulation on ${String(e.replica ?? "")}: ${e.state === "listening" ? `listening on ${String(e.address)}:${String(e.port)}` : String(e.state)}${e.error ? ` · ${String(e.error)}` : ""}`;
     default:
       return e.type;
   }

@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import {
+  cidrProblem,
+  clientAddress,
+  draftOf,
+  emulationProblems,
+  exposureLines,
+  formatVoiceSpeakers,
+  parseCidrs,
+  parseVoiceSpeakers,
+  patchOf,
+  sourceLabel,
+  speakerWarnings,
+  statusSummary,
+} from "@/lib/emulation";
+import { card, off } from "@/test/emulation-helpers";
+
+describe("emulation helpers", () => {
+  it("reads an allow-list as typed and explains a bad entry", () => {
+    expect(parseCidrs("192.168.1.20\n10.0.0.0/24, ::1  fd00::/8")).toEqual(["192.168.1.20", "10.0.0.0/24", "::1", "fd00::/8"]);
+    expect(cidrProblem("192.168.1.0/24")).toBe("");
+    expect(cidrProblem("fd00::/8")).toBe("");
+    expect(cidrProblem("::ffff:10.0.0.5")).toBe("");
+    expect(cidrProblem("homeassistant.local")).toMatch(/not an IP address/);
+    expect(cidrProblem("10.0.0.0/33")).toMatch(/prefix length \(0 to 32\)/);
+    expect(cidrProblem("300.1.1.1")).toMatch(/not an IP address/);
+  });
+
+  it("lists every reason a card cannot be saved, like the server", () => {
+    const ollama = card();
+    const ok = draftOf(ollama);
+    expect(emulationProblems(ok, ollama, [8443, 8000])).toEqual([]);
+    const fields = (draft: ReturnType<typeof draftOf>, c = ollama) => emulationProblems(draft, c, [8443, 8000]).map((p) => p.field);
+    expect(fields({ ...ok, port: "8000" })).toEqual(["port"]);
+    expect(fields({ ...ok, port: "99999" })).toEqual(["port"]);
+    expect(fields({ ...ok, bind_host: "localhost" })).toEqual(["bind_host"]);
+    expect(fields({ ...ok, enabled: true, auth_mode: "none" })).toEqual(["allow_cidrs", "acting"]);
+    expect(fields({ ...ok, enabled: true, auth_mode: "none", allow: "0.0.0.0/0", acting: "user:2" })).toEqual(["allow_cidrs"]);
+    expect(fields({ ...ok, enabled: true, auth_mode: "none", allow: "192.168.1.5", acting: "user:2" })).toEqual([]);
+    expect(fields({ ...ok, enabled: true })).toEqual([]); // with an API key: no list needed
+    const wyoming = card({ kind: "wyoming", auth_modes: ["none"], auth_mode: "none" });
+    expect(fields({ ...draftOf(wyoming), auth_mode: "api_key" }, wyoming)).toEqual(["auth_mode"]);
+  });
+
+  it("saves what the card holds", () => {
+    const draft = { ...draftOf(card()), enabled: true, port: "11500", allow: "10.0.0.5\n10.0.0.6", auth_mode: "none" as const, acting: "key:7" };
+    expect(patchOf(draft)).toEqual({
+      enabled: true, bind_host: "0.0.0.0", port: 11500, allow_cidrs: ["10.0.0.5", "10.0.0.6"], auth_mode: "none", acting_kind: "key", acting_user_id: null,
+      acting_api_key_id: 7, options: { v: 1, max_connections: 32, max_body_mb: 20 },
+    });
+    expect(patchOf({ ...draft, acting: "" }).acting_kind).toBeNull();
+  });
+
+  it("says plainly who can reach what, and how Docker and its proxy change that", () => {
+    const c = card();
+    expect(exposureLines(draftOf(c), c, null)).toEqual(["Off: RMT does not listen on port 11434."]);
+    const open = exposureLines({ ...draftOf(c), enabled: true, auth_mode: "none", allow: "192.168.1.0/24", acting: "user:2" }, c, "user 'homeassistant'");
+    expect(open[0]).toBe("Anyone from 192.168.1.0/24 can use port 11434 of every IPv4 interface without a key, as user 'homeassistant': its model access, quotas and logging apply.");
+    expect(open.some((l) => l.startsWith("Docker: the port is reachable only if it is published") && l.includes("network_mode: host"))).toBe(true);
+    expect(open.some((l) => l.includes("bridge gateway") && l.includes("Last rejected") && l.includes("use host networking"))).toBe(true);
+    const keyed = exposureLines({ ...draftOf(c), enabled: true, bind_host: "127.0.0.1" }, c, null);
+    expect(keyed[0]).toBe("Any client from any address with an RMT API key can use port 11434 of this host only (127.0.0.1); the key's own model access, quotas and logging apply.");
+    expect(keyed.some((l) => l.includes("bridge gateway"))).toBe(false); // no list, nothing it could misread
+    const admin = card({ acting_unrestricted: true });
+    expect(exposureLines({ ...draftOf(admin), enabled: true, auth_mode: "none", allow: "10.0.0.5", acting: "user:1" }, admin, "user 'admin'")).toContain(
+      "That account is an admin: no model access list and no quota limits it.",
+    );
+  });
+
+  it("tells what to enter in Home Assistant", () => {
+    expect(clientAddress({ kind: "ollama" }, { bind_host: "0.0.0.0", port: "11434" }, "rmt.lan")).toBe("http://rmt.lan:11434");
+    expect(clientAddress({ kind: "ollama" }, { bind_host: "10.0.0.2", port: "11500" }, "rmt.lan")).toBe("http://10.0.0.2:11500");
+    expect(clientAddress({ kind: "wyoming" }, { bind_host: "::", port: "10300" }, "rmt.lan")).toBe("Host rmt.lan, port 10300");
+  });
+
+  it("sums up the listener of every replica", () => {
+    expect(statusSummary([{ ...off }])).toEqual({ tone: "off", text: "Off" });
+    expect(statusSummary([{ ...off, state: "listening", address: "0.0.0.0", port: 11434 }])).toEqual({ tone: "ok", text: "Listening on 0.0.0.0:11434" });
+    expect(statusSummary([{ ...off, state: "error", error: "Port 11434 is already in use" }])).toEqual({ tone: "error", text: "Port 11434 is already in use" });
+    const two = [{ ...off, state: "listening" as const, address: "0.0.0.0", port: 11434 }, { ...off, replica: "rmt-b", state: "error" as const, error: "in use" }];
+    expect(statusSummary(two)).toEqual({ tone: "warn", text: "Listening on 1 of 2 replicas" });
+  });
+
+  it("edits speakers per voice and warns about a default speaker a voice lacks", () => {
+    const map = parseVoiceSpeakers("kokoro: af_bella, am_adam\nbad line\npiper:\n tts-1 : alloy ");
+    expect(map).toEqual({ kokoro: ["af_bella", "am_adam"], "tts-1": ["alloy"] });
+    expect(formatVoiceSpeakers(map)).toBe("kokoro: af_bella, am_adam\ntts-1: alloy");
+    expect(speakerWarnings({ voice_speakers: map, default_speaker: "alloy" })).toEqual(["The default speaker 'alloy' is not one of kokoro's speakers."]);
+    expect(speakerWarnings({ voice_speakers: map, default_speaker: "" })).toEqual([]);
+  });
+
+  it("labels a request's source", () => {
+    expect(sourceLabel("ollama")).toBe("via Ollama");
+    expect(sourceLabel("wyoming")).toBe("via Wyoming");
+    expect(sourceLabel(null)).toBeNull();
+  });
+});
