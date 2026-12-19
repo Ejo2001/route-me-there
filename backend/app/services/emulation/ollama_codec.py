@@ -15,7 +15,8 @@ Mapping of a chat / generate request (what is not listed is ignored, as Ollama's
   names one (`tool_call_id`; `tool_name` becomes `name`); assistant `thinking` is dropped.
 * `tools` pass through (left out when empty: ollama-python always sends `[]`), `format` "json" / a JSON schema ->
   `response_format`, `stream` defaults to true (Ollama's default), `think` false/true/low/medium/high/max -> the
-  request's thinking choice off/medium/low/medium/high/high (never a body field; mapped per provider by the engine).
+  request's thinking choice off/medium/low/medium/high/high (never a body field; mapped per provider by the engine,
+  which sends an "off" only to a model that can switch thinking off).
 * options: temperature, top_p, seed, stop, presence_penalty, frequency_penalty as they are; num_predict -> max_tokens
   (-1 / -2 = no limit); top_k, min_p and repeat_penalty (-> repetition_penalty) are soft: left out for providers that
   reject them. Ignored: num_ctx (set the context size on the upstream server), num_keep, num_batch, num_gpu,

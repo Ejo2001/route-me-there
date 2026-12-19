@@ -559,8 +559,12 @@ class RouterEngine:
         payload = tuned.payload if tuned else ctx.request.payload
         overrides = tuned.overrides if tuned else None
         if ctx.request.thinking is not None and ctx.request.endpoint == "chat" and (overrides is None or overrides.thinking is None):
-            # The client's own choice (an emulation's `think`), mapped per provider like a target's thinking setting.
-            overrides = UpstreamOverrides(thinking=ctx.request.thinking, extra_body=overrides.extra_body, headers=overrides.headers) if overrides else UpstreamOverrides(thinking=ctx.request.thinking)
+            # The client's own choice (an emulation's `think`), mapped per provider like a target's thinking setting,
+            # except that an "off" the model cannot take is left out. A target's own thinking setting wins over it.
+            overrides = UpstreamOverrides(
+                thinking=ctx.request.thinking, extra_body=overrides.extra_body if overrides else None,
+                headers=overrides.headers if overrides else {}, client_thinking=True,
+            )
         drop = ctx.request.soft_params & UNSUPPORTED_PARAMS.get(provider, frozenset())
         if drop:
             payload = {k: v for k, v in payload.items() if k not in drop}

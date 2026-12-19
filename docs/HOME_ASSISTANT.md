@@ -60,7 +60,7 @@ what Home Assistant 2026.12 sends (checked against its source); RMT 1.4.0 or new
 | Home Assistant sends | RMT does |
 |---|---|
 | the conversation, tools (Assist's device control), `stream: true` | a normal chat request through your rules; tool calls come back as Ollama sends them |
-| *Think before responding* (`think`) | the thinking switch of the server that answers, the same mapping as Advanced Settings; a rule target whose thinking setting is in *override* mode wins |
+| *Think before responding* (`think`) | the thinking switch of the server that answers, the same mapping as Advanced Settings; a rule target with a thinking setting of its own wins. Home Assistant sends "off" unless the box is ticked: RMT switches thinking off where the model can (vLLM, llama.cpp, Ollama, Claude 4.x / Opus 5 / Sonnet 5 / Haiku 5.5, Claude Sonnet 5.5 via `between_tools`, gpt-5.1 and later, Gemini 2.5 Flash) and otherwise leaves the switch out, so models that always think (Claude Opus 5.5, Fable), models without reasoning (gpt-4o) and Gemini 2.5 Pro answer instead of refusing the request |
 | *Context window size* (`num_ctx`), *Keep alive* | ignored: RMT does not load models. Set the context size on the server that runs the model |
 | AI task with a structure (`format`: a JSON schema) | `response_format` with that schema |
 | AI task attachments (images) | images in the chat request (PNG, JPEG, GIF, WebP) |

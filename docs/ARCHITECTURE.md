@@ -688,7 +688,10 @@ through `enforce_user_quotas`. A deleted identity leaves `acting_kind` set with 
 **Routing.** Every request is a normal `ProxyRequest` through `RouterEngine.handle` (rules per request type, Advanced
 Settings, races, fallback, WoL), tagged `source` ("ollama" / "wyoming") on its events and log row. Fields the engine
 gained for this, all unset for /v1: `thinking` (Ollama's `think`, mapped per provider like a target's thinking setting,
-which wins only in override mode; `target_settings.resolve(client_thinking=)`), `soft_params` (body fields left out for
+which wins over it in either mode; `target_settings.resolve(client_thinking=)`; an "off" goes only to a model known to
+take it, `UpstreamOverrides.client_thinking`: Claude `disabled` (3.7, 4.x, Opus 5, Sonnet 5, Haiku 5.5) or
+`between_tools` (Sonnet 5.5), OpenAI `none` (gpt-5.1 and later 5.x), Gemini 2.5 Flash budget 0 / 3.x Flash before 3.7
+`MINIMAL`, template servers and Ollama always; elsewhere, unknown models included, the field is left out), `soft_params` (body fields left out for
 providers in `UNSUPPORTED_PARAMS`: Ollama's `top_k`, `min_p`, `repeat_penalty`), `affinity` and `session` (below).
 `list_public_models(capabilities=)` lists the models a caller may use for the request types asked for.
 

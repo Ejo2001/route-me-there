@@ -51,19 +51,19 @@ async def test_a_v1_request_carries_no_source_and_an_emulated_one_does(app, make
     assert [row.source for row in await _logs(app)] == [None, "ollama"]
 
 
-async def test_the_clients_thinking_choice_is_mapped_per_provider_and_a_target_in_override_mode_wins(app, make_backend, make_route, fake_transport):
+async def test_the_clients_thinking_choice_is_mapped_per_provider_and_a_targets_setting_wins(app, make_backend, make_route, fake_transport):
     vllm, f_vllm = await _server(make_backend, fake_transport, "vl", provider="vllm")
     await make_route(public_model_name="m", primary_backend_id=vllm["id"], primary_upstream_model="m")
     await _run(app, thinking="off")
     body = _body(f_vllm, -1)
     assert body["chat_template_kwargs"] == {"enable_thinking": False} and "think" not in body and "thinking" not in body
 
-    # a target whose thinking setting is a default yields to the client's choice; in override mode it wins
+    # a target's own thinking setting wins over the client's choice, in "default" mode as in "override" mode
     tuned, f_tuned = await _server(make_backend, fake_transport, "tn", provider="vllm")
     await make_route(public_model_name="d", primary_backend_id=tuned["id"], primary_upstream_model="m", primary_params=S(thinking={"level": "off", "mode": "default"}))
     await make_route(public_model_name="o", primary_backend_id=tuned["id"], primary_upstream_model="m", primary_params=S(thinking={"level": "off", "mode": "override"}))
     await _run(app, payload={**CHAT, "model": "d"}, thinking="high")
-    assert _body(f_tuned, -1)["chat_template_kwargs"] == {"enable_thinking": True} and _body(f_tuned, -1)["reasoning_effort"] == "high"
+    assert _body(f_tuned, -1)["chat_template_kwargs"] == {"enable_thinking": False} and "reasoning_effort" not in _body(f_tuned, -1)
     await _run(app, payload={**CHAT, "model": "o"}, thinking="high")
     assert _body(f_tuned, -1)["chat_template_kwargs"] == {"enable_thinking": False}
 

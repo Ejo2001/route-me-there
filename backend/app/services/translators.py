@@ -315,11 +315,21 @@ class NDJSONDecoder:
 # body is merged over the final upstream body and can send whatever that model needs. Nothing is ever written into
 # the messages (no "/no_think" or similar).
 TEMPLATE_THINKING_PROVIDERS = frozenset({"vllm", "llamacpp", "strata", "openai_compat"})
+# A client's own "off" (an emulation's `think: false`, which Home Assistant sends by default) goes only to a model known
+# to take it: an off the model cannot switch to is an HTTP 400, and leaving the field out lets the model answer as it
+# would anyway. A target's Advanced Settings are the admin's choice and keep the mappings below unchanged.
+# OpenAI (developers.openai.com, Dec 2026): `none` is gpt-5.1's default and gpt-5.5 takes it; gpt-5 stops at
+# `minimal`, the o-series cannot stop reasoning, GPT-6 Astra / Sol answer `none` with HTTP 400, and gpt-4o / gpt-4.1
+# are not reasoning models.
+_OPENAI_OFF = re.compile(r"^gpt-5\.[1-9](?:-\d{4}-\d{2}-\d{2})?$")
 
 
-def openai_thinking(body: dict[str, Any], provider: str, level: str) -> None:
-    """Set the thinking switch an OpenAI-compatible `provider` (a ProviderType value) understands on `body`."""
+def openai_thinking(body: dict[str, Any], provider: str, level: str, model: str = "", client: bool = False) -> None:
+    """Set the thinking switch an OpenAI-compatible `provider` (a ProviderType value) understands on `body`. `client`:
+    the level is the client's own choice, so an "off" `model` cannot take is left out."""
     off = level == "off"
+    if client and off and provider == "openai" and not _OPENAI_OFF.match(model):
+        return
     if provider in TEMPLATE_THINKING_PROVIDERS:
         # vLLM and llama.cpp hand `chat_template_kwargs` to the model's Jinja template, and Qwen3-style templates read
         # `enable_thinking` (the generic servers are assumed to follow them). Templates that read another key
@@ -348,10 +358,21 @@ _ANTHROPIC_NO_THINKING = re.compile(r"claude-(?:3-5-|3-(?:opus|sonnet|haiku)|2|i
 _ANTHROPIC_BUDGET_ONLY = re.compile(r"claude-(?:3-7-sonnet|(?:opus|sonnet|haiku)-4-(?:0|1|5)(?![0-9])|(?:opus|sonnet)-4-20\d{6})")
 ANTHROPIC_THINKING_BUDGETS = {"low": 2048, "medium": 8192, "high": 16384}
 ANTHROPIC_MIN_THINKING_BUDGET = 1024
+# Claude models that take `disabled` (the Claude API's thinking table, Dec 2026): 3.7 Sonnet, every 4.x, Opus 5 and
+# Sonnet 5, Haiku 5.5 (Opus 5 and Haiku 5.5 at effort high or below, their default when no effort is sent). Sonnet 5.5
+# switches thinking off with `between_tools` instead. Opus 5.5, Fable / Mythos 5.x and unknown models: left out.
+_ANTHROPIC_DISABLE = re.compile(r"claude-(?:3-7-sonnet|(?:opus|sonnet|haiku)-4(?:-|$)|(?:opus|sonnet)-5(?:$|-\d{8}|@)|haiku-5-5)")
+_ANTHROPIC_BETWEEN_TOOLS = re.compile(r"claude-sonnet-5-5")
 
 
-def _anthropic_thinking(body: dict[str, Any], model: str, level: str, max_tokens_set: bool) -> None:
+def _anthropic_thinking(body: dict[str, Any], model: str, level: str, max_tokens_set: bool, client: bool = False) -> None:
     if _ANTHROPIC_NO_THINKING.search(model):
+        return
+    if level == "off" and client:
+        if _ANTHROPIC_BETWEEN_TOOLS.search(model):
+            body["thinking"] = {"type": "between_tools"}
+        elif _ANTHROPIC_DISABLE.search(model):
+            body["thinking"] = {"type": "disabled"}
         return
     if level == "off":
         # Valid on the models where thinking is optional. The always-on models (Opus 5.5, Fable / Mythos 5.x) and
@@ -384,9 +405,23 @@ GEMINI_THINKING_BUDGETS = {"off": 0, "low": 1024, "medium": 8192, "high": 24576}
 GEMINI_THINKING_LEVELS = {"off": "MINIMAL", "low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
 
 
-def _gemini_thinking(config: dict[str, Any], name: str, level: str) -> None:
+_GEMINI_FLASH = re.compile(r"^gemini-(\d+)(?:\.(\d+))?-flash")
+
+
+def _gemini_takes_off(name: str) -> bool:
+    """A client's "off": budget 0 on 2.5 Flash / Flash-Lite, MINIMAL on the 3.x Flash models before 3.7."""
+    match = _GEMINI_FLASH.match(name)
+    if match is None:
+        return False  # 2.5 Pro, every Pro of 3 and later, unknown models
+    version = (int(match.group(1)), int(match.group(2) or 0))
+    return version == (2, 5) or (3, 0) <= version < (3, 7)
+
+
+def _gemini_thinking(config: dict[str, Any], name: str, level: str, client: bool = False) -> None:
     if not name.startswith("gemini-") or name.startswith(("gemini-1.", "gemini-2.0")):
         return  # models without thinking
+    if client and level == "off" and not _gemini_takes_off(name):
+        return
     if name.startswith("gemini-2.5"):
         # 0 = off on Flash and Flash-Lite; 2.5 Pro cannot switch thinking off and answers 0 with HTTP 400.
         value: dict[str, Any] = {"thinkingBudget": GEMINI_THINKING_BUDGETS[level]}
@@ -465,7 +500,9 @@ def anthropic_messages(payload: dict[str, Any], endpoint: str) -> tuple[str | No
     return ("\n\n".join(system_parts) or None), out
 
 
-def anthropic_request(endpoint: str, payload: dict[str, Any], model: str, stream: bool, thinking: str | None = None) -> tuple[str, dict[str, Any]]:
+def anthropic_request(
+    endpoint: str, payload: dict[str, Any], model: str, stream: bool, thinking: str | None = None, client_thinking: bool = False,
+) -> tuple[str, dict[str, Any]]:
     if endpoint == "embeddings":
         raise TranslationError("Anthropic does not provide an embeddings API")
     system, messages = anthropic_messages(payload, endpoint)
@@ -504,7 +541,7 @@ def anthropic_request(endpoint: str, payload: dict[str, Any], model: str, stream
         elif choice == "auto" or choice is None:
             body["tool_choice"] = {"type": "auto"}
     if thinking is not None:
-        _anthropic_thinking(body, model, thinking, bool(payload.get("max_completion_tokens") or payload.get("max_tokens")))
+        _anthropic_thinking(body, model, thinking, bool(payload.get("max_completion_tokens") or payload.get("max_tokens")), client_thinking)
     return "/v1/messages", body
 
 
@@ -679,7 +716,9 @@ def gemini_contents(payload: dict[str, Any], endpoint: str) -> tuple[str | None,
     return ("\n\n".join(system_parts) or None), contents
 
 
-def gemini_request(endpoint: str, payload: dict[str, Any], model: str, stream: bool, thinking: str | None = None) -> tuple[str, dict[str, Any]]:
+def gemini_request(
+    endpoint: str, payload: dict[str, Any], model: str, stream: bool, thinking: str | None = None, client_thinking: bool = False,
+) -> tuple[str, dict[str, Any]]:
     name = gemini_model_name(model)
     if endpoint == "embeddings":
         inputs = _embedding_inputs(payload)
@@ -718,7 +757,7 @@ def gemini_request(endpoint: str, payload: dict[str, Any], model: str, stream: b
         if schema:
             config["responseSchema"] = schema
     if thinking is not None:
-        _gemini_thinking(config, name, thinking)
+        _gemini_thinking(config, name, thinking, client_thinking)
     if config:
         body["generationConfig"] = config
     tools = payload.get("tools")
@@ -894,7 +933,9 @@ def ollama_messages(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def ollama_request(endpoint: str, payload: dict[str, Any], model: str, stream: bool, thinking: str | None = None) -> tuple[str, dict[str, Any]]:
+def ollama_request(
+    endpoint: str, payload: dict[str, Any], model: str, stream: bool, thinking: str | None = None, client_thinking: bool = False,
+) -> tuple[str, dict[str, Any]]:
     if endpoint == "embeddings":
         return "/api/embed", {"model": model, "input": _embedding_inputs(payload)}
     body: dict[str, Any] = {"model": model, "stream": stream}
@@ -916,7 +957,8 @@ def ollama_request(endpoint: str, payload: dict[str, Any], model: str, stream: b
         body["tools"] = payload["tools"]
     if thinking is not None:
         # Ollama's `think`: false, or a level name. A model that can only switch thinking on takes a level as on, and
-        # an unknown level falls back to the model's default.
+        # an unknown level falls back to the model's default. A model without thinking ignores false (ChatHandler
+        # refuses only true), so a client's off (`client_thinking`) is sent as is.
         body["think"] = False if thinking == "off" else thinking
     return "/api/chat", body
 

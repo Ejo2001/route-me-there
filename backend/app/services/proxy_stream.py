@@ -53,11 +53,13 @@ class UpstreamOverrides:
     """What a target's Advanced Settings still add to one attempt once `target_settings.resolve` has applied the typed
     parameters: the thinking level (mapped per provider by `translators`), an RFC 7386 merge patch over the final
     upstream body (after translation) and custom headers (sent after RMT's own, which the deny-list keeps them from
-    replacing)."""
+    replacing). `client_thinking`: the level is the client's own choice (an emulation's `think`), so an "off" the
+    model cannot take is left out (`translators`)."""
 
     thinking: str | None = None
     extra_body: dict[str, Any] | None = None
     headers: dict[str, str] = field(default_factory=dict)
+    client_thinking: bool = False
 
 
 def merge_patch(target: Any, patch: Any) -> Any:
@@ -264,7 +266,7 @@ async def start_openai_upstream(
     if endpoint != "embeddings":
         body["stream"] = stream
     if overrides is not None and overrides.thinking is not None:
-        translators.openai_thinking(body, backend.provider_type.value, overrides.thinking)
+        translators.openai_thinking(body, backend.provider_type.value, overrides.thinking, upstream_model, overrides.client_thinking)
     # Streams only report exact token counts when asked to, so ask on the client's behalf.
     usage_injected = stream and endpoint != "embeddings" and _request_stream_usage(body)
     if overrides is not None and overrides.extra_body:
@@ -402,7 +404,9 @@ async def start_translated_upstream(
     overrides: UpstreamOverrides | None = None,
 ) -> UpstreamStart:
     stream = stream and endpoint != "embeddings"
-    thinking = {"thinking": overrides.thinking} if overrides is not None and overrides.thinking is not None else {}
+    thinking: dict[str, Any] = {"thinking": overrides.thinking} if overrides is not None and overrides.thinking is not None else {}
+    if thinking and overrides is not None and overrides.client_thinking:
+        thinking["client_thinking"] = True
     try:
         path, body = translator.build_request(endpoint, payload, upstream_model, stream, **thinking)
     except TranslationError as exc:

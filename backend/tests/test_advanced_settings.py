@@ -571,6 +571,48 @@ def test_gemini_thinking_mapping():
     assert translators.gemini_request("chat", base, "gemini-2.5-flash", False)[1]["generationConfig"] == {"temperature": 0.3}
 
 
+def test_a_clients_thinking_off_goes_only_to_models_that_can_switch_thinking_off():
+    """An emulation client's own "off" (Home Assistant's think=false): sent where the model takes it, left out where
+    it would be an HTTP 400 or the model is unknown. A target's Advanced Settings keep 1.3.0's mapping."""
+    base = {"messages": [{"role": "user", "content": "hi"}], "temperature": 0.5}
+    anthropic = {
+        "claude-opus-5-5": None, "claude-fable-5-1": None, "claude-fable-5": None, "claude-mythos-5-1": None, "claude-opus-7": None,
+        "claude-sonnet-5-5": {"type": "between_tools"}, "claude-opus-5": {"type": "disabled"}, "claude-sonnet-5": {"type": "disabled"},
+        "claude-haiku-5-5": {"type": "disabled"}, "claude-opus-4-8": {"type": "disabled"}, "claude-sonnet-4-6": {"type": "disabled"},
+        "claude-haiku-4-5": {"type": "disabled"}, "claude-sonnet-4-5-20250929": {"type": "disabled"}, "claude-opus-4-20250514": {"type": "disabled"},
+        "claude-3-7-sonnet-20250219": {"type": "disabled"}, "anthropic.claude-opus-4-8": {"type": "disabled"}, "claude-3-5-haiku-20241022": None,
+    }
+    for model, expected in anthropic.items():
+        body = translators.anthropic_request("chat", base, model, False, thinking="off", client_thinking=True)[1]
+        assert body.get("thinking") == expected, model
+    openai = {"gpt-4o": None, "gpt-4.1": None, "o3": None, "gpt-5": None, "gpt-6-astra": None, "gpt-5.1": "none", "gpt-5.5": "none", "gpt-5.2-2025-12-11": "none"}
+    for model, expected in openai.items():
+        body: dict = {}
+        translators.openai_thinking(body, "openai", "off", model=model, client=True)
+        assert body.get("reasoning_effort") == expected, model
+    for provider in ("vllm", "llamacpp", "strata", "openai_compat", "ollama"):  # template switches and Ollama ignore what a model lacks
+        body = {}
+        translators.openai_thinking(body, provider, "off", model="anything", client=True)
+        assert body, provider
+    gemini = {
+        "gemini-2.5-pro": None, "gemini-2.5-flash": {"thinkingBudget": 0}, "models/gemini-2.5-flash-lite": {"thinkingBudget": 0},
+        "gemini-3-flash-preview": {"thinkingLevel": "MINIMAL"}, "gemini-3.5-flash": {"thinkingLevel": "MINIMAL"}, "gemini-3-pro-preview": None,
+        "gemini-3.1-pro": None, "gemini-3.7-flash": None, "gemini-4-flash": None, "gemini-2.0-flash": None,
+    }
+    for model, expected in gemini.items():
+        body = translators.gemini_request("chat", base, model, False, thinking="off", client_thinking=True)[1]
+        assert body.get("generationConfig", {}).get("thinkingConfig") == expected, model
+    _, body = translators.ollama_request("chat", {"messages": [{"role": "user", "content": "x"}]}, "llama3", False, thinking="off", client_thinking=True)
+    assert body["think"] is False  # Ollama ignores think=false on a model without thinking (server/routes.go ChatHandler)
+    # A client's level is mapped as before; and a target's own "off" keeps the 1.3.0 mapping, whatever the model.
+    assert translators.anthropic_request("chat", base, "claude-opus-5-5", False, thinking="high", client_thinking=True)[1]["output_config"] == {"effort": "high"}
+    assert translators.anthropic_request("chat", base, "claude-opus-5-5", False, thinking="off")[1]["thinking"] == {"type": "disabled"}
+    target: dict = {}
+    translators.openai_thinking(target, "openai", "off")
+    assert target == {"reasoning_effort": "none"}
+    assert translators.gemini_request("chat", base, "gemini-2.5-pro", False, thinking="off")[1]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+
 def test_ollama_native_and_openai_mapping_units():
     _, body = translators.ollama_request("chat", {"messages": [{"role": "user", "content": "x"}]}, "qwen3", True, thinking="medium")
     assert body["think"] == "medium"

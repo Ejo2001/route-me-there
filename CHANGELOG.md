@@ -25,7 +25,9 @@ the database, environment variables, ports or established UI features
     `X-Forwarded-For`, serve only their protocol, and have no TLS (keep them on your LAN).
   - Ollama (the API of Ollama 0.40.24): `/api/tags`, `/api/show`, `/api/ps`, `/api/chat`, `/api/generate`,
     `/api/embed`, `/api/embeddings` and `/api/version`, streamed as Ollama streams them. Options, `think`, tools,
-    images and structured output are mapped onto RMT's requests. Downloading or managing models is refused with a
+    images and structured output are mapped onto RMT's requests; `think: false` (Home Assistant's default) switches
+    thinking off only on models that can, and is left out for the others (Claude Opus 5.5, gpt-4o, Gemini 2.5 Pro), so
+    they answer instead of refusing. Downloading or managing models is refused with a
     clear error, except a pull of a model the client may already use, which answers like Ollama.
   - Wyoming: transcription of Home Assistant's audio, speech in WAV (MP3 / Opus answers are refused with a reason),
     voices per language, optional speakers per voice. A streamed reply is spoken sentence by sentence, counts as one

@@ -11,6 +11,7 @@ import sqlalchemy as sa
 
 from app.db.models import RequestLog
 from tests.fakes import FakeBackend, default_chunks, sse
+from tests.test_advanced_settings import S
 from tests.test_emulation_framework import _put, _user, free_port
 
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(32)).decode()
@@ -154,6 +155,43 @@ async def test_options_think_and_format_are_mapped_per_provider(app, admin_clien
     remote = f_cloud.requests[-1]["body"]
     assert not {"top_k", "min_p", "repetition_penalty"} & set(remote) and remote["temperature"] == 0.2
     assert remote["reasoning_effort"] == "high" and remote["response_format"] == {"type": "json_object"}
+
+
+async def test_think_false_switches_thinking_off_only_where_the_model_can(app, admin_client, make_backend, make_route, make_api_key, fake_transport):
+    # Home Assistant sends think=false by default: an "off" a model cannot take (an HTTP 400 there) is left out.
+    client, _, _, _ = await _setup(admin_client, make_backend, make_route, make_api_key, fake_transport)
+    claude, f_claude = await _box(make_backend, fake_transport, "anth", provider="anthropic", kind="anthropic")
+    gpt, f_gpt = await _box(make_backend, fake_transport, "oai", provider="openai")
+    gemini, f_gemini = await _box(make_backend, fake_transport, "gem", provider="gemini", kind="gemini")
+    vllm, f_vllm = await _box(make_backend, fake_transport, "vl", provider="vllm")
+    tuned, f_tuned = await _box(make_backend, fake_transport, "tn", provider="vllm")
+    targets = {
+        "opus55": (claude, "claude-opus-5-5"), "sonnet55": (claude, "claude-sonnet-5-5"), "sonnet45": (claude, "claude-sonnet-4-5"),
+        "gpt4o": (gpt, "gpt-4o"), "gpt51": (gpt, "gpt-5.1"), "pro25": (gemini, "gemini-2.5-pro"), "flash25": (gemini, "gemini-2.5-flash"),
+        "local": (vllm, "qwen3"),
+    }
+    for name, (backend, upstream) in targets.items():
+        await make_route(public_model_name=name, primary_backend_id=backend["id"], primary_upstream_model=upstream)
+    # A target's own Advanced Settings win over the client, also in "default" mode.
+    await make_route(public_model_name="tuned", primary_backend_id=tuned["id"], primary_upstream_model="qwen3", primary_params=S(thinking={"level": "low", "mode": "default"}))
+    chat = {"messages": [{"role": "user", "content": "turn on the lamp"}], "stream": False, "think": False, "options": {"num_ctx": 8192}}
+    async with client:
+        for name in [*targets, "tuned"]:
+            resp = await client.post("/api/chat", json={**chat, "model": name})
+            assert resp.status_code == 200, (name, resp.text)
+
+    def sent(fake, model):
+        return next(r["body"] for r in reversed(fake.requests) if r["body"].get("model") == model or model in r["path"])
+
+    assert "thinking" not in sent(f_claude, "claude-opus-5-5")
+    assert sent(f_claude, "claude-sonnet-5-5")["thinking"] == {"type": "between_tools"}
+    assert sent(f_claude, "claude-sonnet-4-5")["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in sent(f_gpt, "gpt-4o")
+    assert sent(f_gpt, "gpt-5.1")["reasoning_effort"] == "none"
+    assert "thinkingConfig" not in sent(f_gemini, "gemini-2.5-pro").get("generationConfig", {})
+    assert sent(f_gemini, "gemini-2.5-flash")["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+    assert sent(f_vllm, "qwen3")["chat_template_kwargs"] == {"enable_thinking": False}
+    assert sent(f_tuned, "qwen3")["chat_template_kwargs"] == {"enable_thinking": True} and sent(f_tuned, "qwen3")["reasoning_effort"] == "low"
 
 
 async def test_tool_calls_round_trip_and_images(app, admin_client, make_backend, make_route, make_api_key, fake_transport):

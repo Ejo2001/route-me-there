@@ -302,7 +302,7 @@ def resolve(
     request goes exactly as the client sent it) without settings, for an unknown settings version and for embeddings.
     Media endpoints and classification get only the custom headers and, unless the body is a `multipart` upload, the
     extra body. The client's payload is never changed. `client_thinking`: a thinking choice the client made outside
-    the body (an emulation's `think`); like one in the body, it makes a thinking setting in `default` mode yield."""
+    the body (an emulation's `think`); the target's thinking setting wins over it in either mode."""
     if not isinstance(stored, dict) or not stored or (endpoint not in ENDPOINTS and endpoint not in ADAPTER_ENDPOINTS):
         return None
     if stored.get("v") != SETTINGS_VERSION:
@@ -333,7 +333,7 @@ def resolve(
     level: str | None = None
     thinking = stored.get("thinking")
     if endpoint == "chat" and isinstance(thinking, dict) and thinking.get("level") in THINKING_LEVELS:
-        if thinking.get("mode") != "default" or not (client_thinking is not None or _client_decides_thinking(body)):
+        if thinking.get("mode") != "default" or client_thinking is not None or not _client_decides_thinking(body):
             _drop_client_thinking(body)
             level = thinking["level"]
             applied.append("thinking")

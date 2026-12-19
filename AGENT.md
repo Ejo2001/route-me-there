@@ -386,8 +386,10 @@ refused, never anonymous; `recheck()` = validity + `enforce_token_quotas` only, 
 `EmulationRefused(status, message, code, retry_after)`). Only the TCP peer counts (never `X-Forwarded-For`, the k8s
 ConfigMap trusts `*`). Requests are normal `ProxyRequest`s through `RouterEngine.handle` with `source` set; the engine
 fields added for this are all unset for /v1 (upgrade baseline unchanged): `source` (on events via `tags`, only when
-set, and `RequestLog.source`), `thinking` (`target_settings.resolve(client_thinking=)`: counts as the client deciding;
-override-mode target thinking wins), `soft_params` (dropped per `UNSUPPORTED_PARAMS` on the attempt's copy),
+set, and `RequestLog.source`), `thinking` (`target_settings.resolve(client_thinking=)`: a target's thinking setting wins
+in either mode; else `UpstreamOverrides(client_thinking=True)`: an "off" goes only to a model on the translators'
+allow-lists (`_ANTHROPIC_DISABLE` / Sonnet 5.5 `between_tools`, `_OPENAI_OFF`, `_gemini_takes_off`; template
+providers and Ollama always), never to Opus 5.5 / Fable / gpt-4o / Gemini 2.5 Pro / unknown models), `soft_params` (dropped per `UNSUPPORTED_PARAMS` on the attempt's copy),
 `affinity` (`Affinity(route_id, slot, backend_id)` tried first in `_route_primary_fallback` / `_route_group` /
 `_route_auto_pool`, then the normal order without retrying it (`ctx.fallback_tried`); `ROUTE_DECISION.affinity`;
 `RoutedResponse.affinity` "hit"/"miss"; media streaming responses now carry `backend_id` / `route_id` / `target_slot`),
