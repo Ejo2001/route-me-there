@@ -9,6 +9,7 @@ const STOPPED: Record<string, string> = {
   format_changed: "a sentence came back in an audio format that could not be converted",
   audio_too_long: "a sentence's audio was too long",
   unsupported_audio: "a server answered audio other than WAV",
+  internal_error: "RMT failed (see its log)",
 };
 
 const formatOf = (f: { rate: number; width: number; channels: number }) => `${f.rate / 1000} kHz · ${f.width * 8}-bit · ${f.channels === 1 ? "mono" : `${f.channels} ch`}`;

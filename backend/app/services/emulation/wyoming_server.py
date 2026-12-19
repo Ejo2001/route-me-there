@@ -82,8 +82,12 @@ async def wait_event(awaitable, timeout: float):
 
 
 async def send(writer: asyncio.StreamWriter, kind: str, data: dict[str, Any] | None = None, payload: bytes | None = None) -> None:
-    writer.write(encode_event(kind, data, payload))
-    await asyncio.wait_for(writer.drain(), WRITE_TIMEOUT_SECONDS)
+    """One event to the client; a client that hung up (or stopped reading for WRITE_TIMEOUT_SECONDS) is ClientGone."""
+    try:
+        writer.write(encode_event(kind, data, payload))
+        await asyncio.wait_for(writer.drain(), WRITE_TIMEOUT_SECONDS)
+    except (ConnectionError, TimeoutError) as exc:
+        raise ClientGone() from exc
 
 
 async def send_error(writer: asyncio.StreamWriter, text: str, code: str) -> None:
@@ -112,7 +116,7 @@ class Stop(Exception):
 
 
 class ClientGone(Exception):
-    pass
+    """The client closed the connection (Home Assistant cancelling a pipeline does): normal, an info line."""
 
 
 _INFO_CACHE: dict[tuple, tuple[float, dict[str, Any]]] = {}
@@ -230,11 +234,16 @@ class Connection:
         return item
 
     async def run(self) -> None:
+        """The connection, event by event, until it ends. Every way it can end is told to the client (an `error`
+        event) unless the client is gone, and a streamed reply still open is logged with how it ended: only
+        `stop_session` logs one as 200."""
         reader = asyncio.create_task(self._read())
+        ended = 500  # a reply still open when the connection ends: cut short, never a success
         try:
             while True:
                 event = await self.next_event()
                 if event is None:
+                    ended = 499
                     return
                 await self.handle(event)
         except Stop as stop:
@@ -244,10 +253,16 @@ class Connection:
             if stop.code:
                 await send_error(self.writer, stop.text, stop.code)
         except ClientGone:
-            pass
+            ended = 499
+            log.info("wyoming client %s closed the connection", self.client_ip)
+        except Exception:
+            log.exception("wyoming connection from %s failed", self.client_ip)
+            if self.session is not None and self.session.stopped is None:
+                self.session.stopped = (500, "internal_error")
+            await send_error(self.writer, "Route Me There failed to handle this request (see its log).", "internal_error")
         finally:
             if self.session is not None:
-                await self.finish_session(499 if self.closed.is_set() else 200)
+                await self.finish_session(ended)
             reader.cancel()
             await asyncio.gather(reader, return_exceptions=True)
 

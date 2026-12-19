@@ -418,7 +418,11 @@ event types outside `HANDLED_EVENTS` are dropped as read),
 `audio.speech` with `response_format: wav` → `WavReader` (compressed answers refused via `refuse_compressed`) → audio
 events. Sessions (`synthesize-start`..`-stop`): `identity(count_use=True)` once, `recheck` per sentence,
 `SentenceBuffer` cuts, sentence caps, affinity from sentence 1, `PcmConverter` to the first format (in a thread),
-`finish_session` writes one row (`detail` = `{kind: "tts_session", count, failures, segments, stopped?}`, never text).
+`finish_session` writes one row (`detail` = `{kind: "tts_session", count, failures, segments, stopped?}`, never text;
+200 only from `stop_session`, 499 when the client left, else the stop's status). `Connection.run` ends every way with
+an `error` event when the client is still there: `Stop` (its code), `ClientGone` (`send()` maps ConnectionError /
+drain timeout to it; an INFO line, no traceback), any other exception (`internal_error`, one `log.exception`).
+Float WAV: `valid()` on its format, NaN = silence, ±inf clamped (`pcm.float32_to_s16`).
 `describe` lists `stt` / `tts` models the identity may use (cached 5 s). Dev-only test clients: `ollama==0.6.2`,
 `wyoming==1.11.0` (Home Assistant's pins). UI: `components/EmulationSection.tsx` (cards, `lib/emulation.ts`
 `emulationProblems` / `exposureLines` (incl. the Docker userland-proxy / rootless gateway-IP note) / `statusSummary` /

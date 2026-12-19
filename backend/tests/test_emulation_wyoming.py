@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import wave
 from datetime import datetime, timezone
 
@@ -470,3 +471,100 @@ async def test_only_what_the_acting_identity_may_use_is_offered_and_routed(app, 
         await client.send(Synthesize(text="Hi.", voice=SynthesizeVoice(name="en_US-lessac-medium")))
         await client.until("audio-stop")
     assert not f_stt.requests and [r["body"]["model"] for r in f_tts.requests] == ["kokoro"]  # an unknown voice: the first one allowed
+
+
+def _float_wav(samples: list[float], rate: int = 22050, channels: int = 1) -> bytes:
+    import struct
+
+    data = struct.pack(f"<{len(samples)}f", *samples)
+    fmt = struct.pack("<HHIIHH", 3, channels, rate, rate * 4 * max(channels, 1), 4 * max(channels, 1), 32)
+    return b"RIFF" + struct.pack("<I", 4 + 8 + len(fmt) + 8 + len(data)) + b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(data)) + data
+
+
+async def _exchange(port: int, *events: bytes, limit: int = 200, until=("audio-stop", "error", "info")) -> list:
+    """Send raw events and read what comes back, up to the first event of a type in `until` (or until RMT closes)."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        writer.write(b"".join(events))
+        await writer.drain()
+        out = []
+        while len(out) < limit and (event := await asyncio.wait_for(read_event(reader), 10)) is not None:
+            out.append(event)
+            if event.type in until:
+                break
+        return out
+    finally:
+        writer.close()
+
+
+def _errors(caplog) -> list:
+    return [r for r in caplog.records if r.name.startswith("rmt") and r.levelno >= logging.ERROR]
+
+
+async def test_float_speech_with_nan_or_infinite_samples_is_spoken(app, admin_client, make_backend, fake_transport, caplog):
+    port, _, f_tts, _ = await _setup(admin_client, make_backend, fake_transport)
+    f_tts.chunks = [_float_wav([0.5, float("nan"), float("inf"), float("-inf"), -0.5] * 100)]
+    events = await _exchange(port, encode_event("synthesize", {"text": "Hello there."}))
+    assert [e.type for e in events][0] == "audio-start" and events[-1].type == "audio-stop", [e.type for e in events]
+    pcm = b"".join(e.payload or b"" for e in events if e.type == "audio-chunk")
+    assert decode(pcm[:10], 2) == [16384, 0, 32767, -32767, -16384]  # NaN as silence, infinity clamped
+    assert not _errors(caplog)
+
+
+async def test_a_float_wav_with_an_unusable_format_is_refused_with_an_error_event(app, admin_client, make_backend, fake_transport, caplog):
+    port, _, f_tts, _ = await _setup(admin_client, make_backend, fake_transport)
+    for wav in (_float_wav([0.1] * 100, rate=0), _float_wav([0.1] * 100, channels=0)):
+        f_tts.chunks = [wav]
+        events = await _exchange(port, encode_event("synthesize", {"text": "Hello there."}))
+        assert events and events[-1].type == "error" and events[-1].data["code"] == "unsupported_audio", [e.type for e in events]
+        assert "audio-start" not in [e.type for e in events]
+    assert not _errors(caplog)
+
+
+async def test_a_client_hanging_up_mid_speech_is_an_info_line_not_an_error(app, admin_client, make_backend, fake_transport, caplog):
+    caplog.set_level(logging.INFO)
+    port, _, f_tts, _ = await _setup(admin_client, make_backend, fake_transport)
+    big = wav_file(tone(24000, 20.0), PcmFormat(24000, 2, 1))
+    f_tts.chunks = [big[i:i + 4096] for i in range(0, len(big), 4096)]
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(encode_event("synthesize", {"text": "Hello there."}))
+    await writer.drain()
+    assert (await asyncio.wait_for(read_event(reader), 5)).type == "audio-start"
+    writer.transport.abort()  # Home Assistant cancelled the pipeline
+    server = app.state.emulations.running["wyoming"].server
+    async with asyncio.timeout(5):
+        while server.active_connections:
+            await asyncio.sleep(0.02)
+    assert not _errors(caplog), [(r.getMessage(), r.exc_info) for r in _errors(caplog)]
+    assert any("closed the connection" in r.getMessage() and r.levelno == logging.INFO for r in caplog.records if r.name == "rmt.emulation")
+
+
+async def test_a_failure_inside_rmt_still_tells_the_client_and_never_logs_a_cut_reply_as_200(app, admin_client, make_backend, fake_transport, monkeypatch, caplog):
+    port, _, f_tts, _ = await _setup(admin_client, make_backend, fake_transport)
+
+    async def broken(self):
+        raise RuntimeError("a bug")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(wyoming_server.Connection, "info", broken)
+        events = await _exchange(port, encode_event("describe"))
+    assert events and events[-1].type == "error" and events[-1].data["code"] == "internal_error"
+    assert len(_errors(caplog)) == 1  # a bug is an ERROR with its traceback, once
+
+    original, calls = wyoming_server.Connection.stream_audio, []
+
+    async def second_sentence_breaks(self, routed, target=None):
+        calls.append(1)
+        if len(calls) == 2:
+            await routed.body_iter.close()
+            raise RuntimeError("a bug")
+        return await original(self, routed, target)
+
+    monkeypatch.setattr(wyoming_server.Connection, "stream_audio", second_sentence_breaks)
+    events = await _exchange(
+        port, encode_event("synthesize-start", {"voice": {"name": "kokoro"}}), encode_event("synthesize-chunk", {"text": FIRST + SECOND}),
+        encode_event("synthesize-stop"), limit=50, until=("error", "synthesize-stopped"),
+    )
+    assert events[-1].type == "error" and events[-1].data["code"] == "internal_error", [e.type for e in events]
+    (row,) = [r for r in await _logs(app) if r.detail]
+    assert row.status_code == 500 and row.detail["stopped"] == "internal_error" and row.detail["count"] == 2

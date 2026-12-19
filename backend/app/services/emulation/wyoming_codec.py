@@ -211,10 +211,11 @@ class WavReader:
             tag = struct.unpack("<H", raw[24:26])[0]
         if tag == 3 and bits == 32:
             self._float = True
-            return PcmFormat(rate, 2, channels)
-        if tag != 1 or bits not in (8, 16, 24, 32):
+            fmt = PcmFormat(rate, 2, channels)  # sent on as 16-bit
+        elif tag != 1 or bits not in (8, 16, 24, 32):
             raise BadAudio(f"The text to speech server's WAV is not plain PCM (format {tag}, {bits} bits).")
-        fmt = PcmFormat(rate, bits // 8, channels)
+        else:
+            fmt = PcmFormat(rate, bits // 8, channels)
         if not fmt.valid():
             raise BadAudio(f"The text to speech server's WAV has an unusable format ({rate} Hz, {channels} channels).")
         return fmt

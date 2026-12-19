@@ -71,12 +71,13 @@ def rescale(samples: list[int], src_width: int, dst_width: int) -> list[int]:
 
 
 def float32_to_s16(data: bytes) -> bytes:
-    """IEEE float samples (-1.0 .. 1.0, a WAV with format 3) as 16-bit integers."""
+    """IEEE float samples (-1.0 .. 1.0, a WAV with format 3) as 16-bit integers. Out of range is clamped (infinity
+    too) before converting, and NaN is silence: a broken sample never stops the speech."""
     samples = array("f")
     samples.frombytes(data[: len(data) - len(data) % 4])
     if sys.byteorder == "big":  # pragma: no cover
         samples.byteswap()
-    return encode([max(-32768, min(32767, int(round(v * 32767.0)))) for v in samples], 2)
+    return encode([0 if v != v else int(round(max(-1.0, min(1.0, v)) * 32767.0)) for v in samples], 2)
 
 
 class PcmConverter:
