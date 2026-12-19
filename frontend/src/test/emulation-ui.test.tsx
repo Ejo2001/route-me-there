@@ -16,7 +16,10 @@ const USERS = [
   { id: 1, username: "admin", role: "admin" },
   { id: 2, username: "homeassistant", role: "user" },
 ];
-const KEYS = [{ id: 7, name: "HA key", username: "homeassistant" }];
+const KEYS = [
+  { id: 7, name: "HA key", user_id: 2, username: "homeassistant" },
+  { id: 8, name: "Admin key", user_id: 1, username: "admin" },
+];
 
 function cards(): Emulation[] {
   return [
@@ -81,7 +84,7 @@ describe("<EmulationSection />", () => {
     expect(blockers).toHaveTextContent("choose who");
     fireEvent.change(within(wyoming).getByLabelText("Allow-list (one address or network per line)"), { target: { value: "192.168.1.20" } });
     const acting = within(wyoming).getByLabelText("Acts as") as HTMLSelectElement;
-    expect([...acting.options].map((o) => o.textContent)).toEqual(["Nobody chosen", "admin (admin: no limits)", "homeassistant", "HA key (homeassistant)"]);
+    expect([...acting.options].map((o) => o.textContent)).toEqual(["Nobody chosen", "admin (admin: no limits)", "homeassistant", "HA key (homeassistant)", "Admin key (admin)"]);
     fireEvent.change(acting, { target: { value: "user:2" } });
     expect(within(wyoming).getByTestId("emulation-wyoming-exposure")).toHaveTextContent("Anyone from 192.168.1.20 can use port 10300 of every IPv4 interface without a key, as user 'homeassistant'");
     expect(within(wyoming).getByTestId("emulation-wyoming-exposure")).toHaveTextContent("bridge gateway");
@@ -112,6 +115,23 @@ describe("<EmulationSection />", () => {
     fireEvent.change(within(ollama).getByLabelText("Port (default 11434)"), { target: { value: "11666" } });
     fireEvent.click(within(ollama).getByRole("button", { name: /Save Ollama API/ }));
     expect(await within(ollama).findByRole("alert")).toHaveTextContent("port: Port 11666 is already used by the Wyoming speech emulation.");
+  });
+
+  it("warns about an admin identity as it is picked, before saving", async () => {
+    stub();
+    render(<EmulationSection reservedPorts={[]} />);
+    const wyoming = await screen.findByRole("form", { name: "Wyoming speech" });
+    const acting = within(wyoming).getByLabelText("Acts as") as HTMLSelectElement;
+    const exposure = () => within(wyoming).getByTestId("emulation-wyoming-exposure");
+    fireEvent.click(within(wyoming).getByLabelText("Enable the Wyoming speech emulation"));
+    fireEvent.change(acting, { target: { value: "user:1" } });
+    expect(exposure()).toHaveTextContent("That account is an admin");
+    fireEvent.change(acting, { target: { value: "user:2" } });
+    expect(exposure()).not.toHaveTextContent("admin");
+    fireEvent.change(acting, { target: { value: "key:8" } });
+    expect(exposure()).toHaveTextContent("That key belongs to an admin");
+    fireEvent.change(acting, { target: { value: "key:7" } });
+    expect(exposure()).not.toHaveTextContent("belongs to an admin");
   });
 
   it("warns when the acting identity was deleted", async () => {

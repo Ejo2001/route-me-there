@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  ADMIN_KEY_WARNING,
+  ADMIN_USER_WARNING,
+  actingWarning,
   cidrProblem,
   clientAddress,
   draftOf,
@@ -67,9 +70,22 @@ describe("emulation helpers", () => {
     );
     expect(exposureLines({ ...draftOf(c), enabled: true, allow: "10.0.0.5" }, c, null).some((l) => l.includes("try keys"))).toBe(false);
     const admin = card({ acting_unrestricted: true });
-    expect(exposureLines({ ...draftOf(admin), enabled: true, auth_mode: "none", allow: "10.0.0.5", acting: "user:1" }, admin, "user 'admin'")).toContain(
-      "That account is an admin: no model access list and no quota limits it.",
-    );
+    const asAdmin = { ...draftOf(admin), enabled: true, auth_mode: "none" as const, allow: "10.0.0.5", acting: "user:1" };
+    expect(exposureLines(asAdmin, admin, "user 'admin'", ADMIN_USER_WARNING)).toContain("That account is an admin: no model access list and no quota limits it.");
+    // the saved card's flag is not what the box shows: only the warning for the choice being made
+    expect(exposureLines({ ...asAdmin, acting: "user:2" }, admin, "user 'homeassistant'", null).some((l) => l.includes("admin"))).toBe(false);
+  });
+
+  it("warns about the identity being chosen: an admin, or a key an admin owns", () => {
+    const users = [{ id: 1, role: "admin" as const }, { id: 2, role: "user" as const }];
+    const keys = [{ id: 7, user_id: 2 }, { id: 8, user_id: 1 }, { id: 9, user_id: null }];
+    expect(actingWarning("user:1", users, keys)).toBe(ADMIN_USER_WARNING);
+    expect(actingWarning("user:2", users, keys)).toBeNull();
+    expect(actingWarning("key:7", users, keys)).toBeNull();
+    expect(actingWarning("key:8", users, keys)).toBe(ADMIN_KEY_WARNING);
+    expect(actingWarning("key:9", users, keys)).toBe(ADMIN_KEY_WARNING); // a key from before accounts is an admin's
+    expect(actingWarning("", users, keys)).toBeNull();
+    expect(ADMIN_KEY_WARNING).toBe("That key belongs to an admin: no user quota limits it, only the key's own limits.");
   });
 
   it("tells what to enter in Home Assistant", () => {

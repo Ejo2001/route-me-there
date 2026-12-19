@@ -1,5 +1,5 @@
 /** Settings → Emulate other providers: the card's draft, its problems, what it exposes (pure, unit-tested). */
-import type { Emulation, EmulationPatch, EmulationStatus, WyomingOptions } from "@/lib/api";
+import type { ApiKey, Emulation, EmulationPatch, EmulationStatus, UserWithUsage, WyomingOptions } from "@/lib/api";
 
 export interface EmulationProblem {
   field: string;
@@ -99,8 +99,23 @@ function where(bindHost: string, port: number): string {
   return `${bindHost}:${port}`;
 }
 
-/** What the card exposes, in plain sentences (the "effective exposure" box). */
-export function exposureLines(draft: EmulationDraft, card: Emulation, actingLabel: string | null): string[] {
+export const ADMIN_USER_WARNING = "That account is an admin: no model access list and no quota limits it.";
+export const ADMIN_KEY_WARNING = "That key belongs to an admin: no user quota limits it, only the key's own limits.";
+
+/** Why the identity being chosen (the draft's "user:<id>" / "key:<id>") is not limited like an ordinary account, or
+ * null: an admin user, or a key an admin owns (a key without an owner predates accounts and is an admin's). */
+export function actingWarning(acting: string, users: Pick<UserWithUsage, "id" | "role">[], keys: Pick<ApiKey, "id" | "user_id">[]): string | null {
+  const [kind, value] = acting.split(":");
+  const id = Number(value);
+  if (kind === "user") return users.find((u) => u.id === id)?.role === "admin" ? ADMIN_USER_WARNING : null;
+  if (kind !== "key") return null;
+  const key = keys.find((k) => k.id === id);
+  if (!key) return null;
+  return key.user_id == null || users.find((u) => u.id === key.user_id)?.role === "admin" ? ADMIN_KEY_WARNING : null;
+}
+
+/** What the card exposes, in plain sentences (the "effective exposure" box). `warning`: actingWarning of the draft. */
+export function exposureLines(draft: EmulationDraft, card: Emulation, actingLabel: string | null, warning: string | null = null): string[] {
   const port = Number(draft.port) || card.port;
   const cidrs = parseCidrs(draft.allow);
   const lines: string[] = [];
@@ -117,7 +132,7 @@ export function exposureLines(draft: EmulationDraft, card: Emulation, actingLabe
     const who = actingLabel ?? "the chosen user or key";
     lines.push(`Anyone ${from} can use ${where(draft.bind_host, port)} without a key, as ${who}: its model access, quotas and logging apply.`);
   }
-  if (card.acting_unrestricted && draft.auth_mode === "none") lines.push("That account is an admin: no model access list and no quota limits it.");
+  if (warning && draft.auth_mode === "none") lines.push(warning);
   lines.push(`Docker: the port is reachable only if it is published (ports: "${port}:${port}"); with network_mode: host (the default compose file) it is reachable at once.`);
   if (cidrs.length) {
     lines.push(

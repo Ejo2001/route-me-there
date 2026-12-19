@@ -11,6 +11,7 @@ import {
   clientAddress,
   draftOf,
   emulationProblems,
+  actingWarning,
   exposureLines,
   formatVoiceSpeakers,
   parseVoiceSpeakers,
@@ -220,7 +221,7 @@ function EmulationCard({ card, users, keys, reservedPorts, onSaved }: { card: Em
       </Field>
 
       <div role="note" aria-label="Effective exposure" data-testid={`emulation-${card.kind}-exposure`} className="grid gap-1.5 rounded-md border border-border bg-muted/40 p-3 text-xs leading-relaxed text-muted-foreground">
-        {exposureLines(draft, card, actingLabel).map((line) => (
+        {exposureLines(draft, card, actingLabel, actingWarning(draft.acting, users, keys)).map((line) => (
           <p key={line}>{line}</p>
         ))}
         {draft.enabled && (

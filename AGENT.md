@@ -427,7 +427,8 @@ drain timeout to it; an INFO line, no traceback), any other exception (`internal
 Float WAV: `valid()` on its format, NaN = silence, ±inf clamped (`pcm.float32_to_s16`).
 `describe` lists `stt` / `tts` models the identity may use (cached 5 s). Dev-only test clients: `ollama==0.6.2`,
 `wyoming==1.11.0` (Home Assistant's pins). UI: `components/EmulationSection.tsx` (cards, `lib/emulation.ts`
-`emulationProblems` / `exposureLines` (incl. the Docker userland-proxy / rootless gateway-IP note) / `statusSummary` /
+`emulationProblems` / `exposureLines` (incl. the Docker userland-proxy / rootless gateway-IP note; the admin warning is
+`actingWarning` of the draft's choice: an admin user or a key an admin owns, never the saved `acting_unrestricted`) / `statusSummary` /
 `speakerWarnings`), logs *via Ollama/Wyoming* badge + Source filter + `SpeechSessionTable`, topology `backend-source-*`
 chip, activity feed only for `EMULATION_STATUS` with `changed: true`. Guide: `docs/HOME_ASSISTANT.md`.
 

@@ -37,7 +37,8 @@ async def _out(request: Request, session: AsyncSession, kind: str, row: Emulatio
     elif config.acting_kind == "key" and config.acting_api_key_id is not None:
         key = await session.get(ApiKey, config.acting_api_key_id)
         if key is not None and identity_ref("key", key) == config.acting_ref:
-            name = key.name
+            # A key an admin owns (or one from before accounts, which is an admin's) has no user quota above it.
+            name, unrestricted = key.name, key.user is None or key.user.is_admin
         else:
             missing = True
     manager = request.app.state.emulations

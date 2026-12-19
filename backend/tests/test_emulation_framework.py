@@ -463,3 +463,10 @@ async def test_the_wyoming_listener_answers_and_refuses_at_accept(app, admin_cli
     finally:
         writer.close()
     await _put(admin_client, "wyoming", enabled=False)
+
+
+async def test_a_key_owned_by_an_admin_is_flagged_like_an_admin_user(app, admin_client, make_api_key):
+    user = await _user(admin_client, "homeassistant")
+    for key, unrestricted in ((await make_api_key("admins"), True), (await make_api_key("users", user_id=user["id"]), False)):
+        assert (await _put(admin_client, "wyoming", allow_cidrs=["10.0.0.5"], acting_kind="key", acting_api_key_id=key["id"])).status_code == 200
+        assert (await _card(admin_client, "wyoming"))["acting_unrestricted"] is unrestricted, key["name"]
