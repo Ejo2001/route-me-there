@@ -180,15 +180,17 @@ class HttpServer:
         return len(self._server.server_state.connections) if self._server is not None else 0
 
     def configure(self, config: "EmulationConfig") -> None:
-        """New settings on the same address: the next request reads them; open keep-alive connections of peers the
-        allow-list no longer admits are closed."""
+        """New settings on the same address: the next request reads them. Every connection of a peer the allow-list no
+        longer admits is closed, a request in progress included (a stream ends there; the engine logs the hang-up)."""
         self.config = config
         if self._server is None:
             return
         for connection in list(self._server.server_state.connections):
             client = getattr(connection, "client", None)
             if not config.allows(client[0] if client else None):
-                connection.shutdown()
+                transport = getattr(connection, "transport", None)
+                if transport is not None and not transport.is_closing():
+                    transport.close()
 
     async def serve(self, sock: socket.socket) -> None:
         # No limit_concurrency: uvicorn counts idle connections against it and answers every request 503 once they
@@ -218,7 +220,13 @@ class TcpServer:
         self._refuse = refuse
         self._server: asyncio.Server | None = None
         self._connections: dict[asyncio.Task, asyncio.StreamWriter] = {}
+        # Why RMT cancelled a connection's task ("access_removed", "shutting_down"): the handler tells its client.
+        self._cut: dict[asyncio.Task, str] = {}
         self._stop = asyncio.Event()
+
+    def cut_reason(self, task: asyncio.Task | None) -> str | None:
+        """Why RMT cancelled `task`, or None when the cancellation is not RMT's (it must then propagate)."""
+        return self._cut.get(task) if task is not None else None
 
     @property
     def active_connections(self) -> int:
@@ -228,6 +236,7 @@ class TcpServer:
         self.config = config
         for task, writer in list(self._connections.items()):
             if not config.allows(peer_host(writer.transport)):
+                self._cut[task] = "access_removed"
                 task.cancel()
 
     async def serve(self, sock: socket.socket) -> None:
@@ -248,6 +257,7 @@ class TcpServer:
         if pending:
             _, still = await asyncio.wait(pending, timeout=STOP_GRACE_SECONDS)
             for task in still:
+                self._cut[task] = "shutting_down"
                 task.cancel()
             await asyncio.gather(*still, return_exceptions=True)
 
@@ -277,6 +287,7 @@ class TcpServer:
             log.exception("%s connection from %s failed", config.kind, host)
         finally:
             self._connections.pop(task, None)
+            self._cut.pop(task, None)
             writer.close()
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(writer.wait_closed(), 1.0)

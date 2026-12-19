@@ -425,7 +425,9 @@ events. Sessions (`synthesize-start`..`-stop`): `identity(count_use=True)` once,
 `finish_session` writes one row (`detail` = `{kind: "tts_session", count, failures, segments, stopped?}`, never text;
 200 only from `stop_session`, 499 when the client left, else the stop's status). `Connection.run` ends every way with
 an `error` event when the client is still there: `Stop` (its code), `ClientGone` (`send()` maps ConnectionError /
-drain timeout to it; an INFO line, no traceback), any other exception (`internal_error`, one `log.exception`).
+drain timeout to it; an INFO line, no traceback), any other exception (`internal_error`, one `log.exception`), RMT's own cancellation (`TcpServer.cut_reason`:
+`access_removed` → 403 `forbidden`, `shutting_down` → 503 `unavailable`; `uncancel()`, a 2 s farewell write). An
+allow-list change closes refused HTTP peers' transports too, a running stream included (`HttpServer.configure`).
 Float WAV: `valid()` on its format, NaN = silence, ±inf clamped (`pcm.float32_to_s16`).
 `describe` lists `stt` / `tts` models the identity may use (cached 5 s). Dev-only test clients: `ollama==0.6.2`,
 `wyoming==1.11.0` (Home Assistant's pins). UI: `components/EmulationSection.tsx` (cards, `lib/emulation.ts`

@@ -10,6 +10,8 @@ const STOPPED: Record<string, string> = {
   audio_too_long: "a sentence's audio was too long",
   unsupported_audio: "a server answered audio other than WAV",
   internal_error: "RMT failed (see its log)",
+  access_removed: "the client's address was removed from the allow-list",
+  shutting_down: "the emulation was stopped (switched off, or RMT shutting down)",
 };
 
 const formatOf = (f: { rate: number; width: number; channels: number }) => `${f.rate / 1000} kHz · ${f.width * 8}-bit · ${f.channels === 1 ? "mono" : `${f.channels} ch`}`;

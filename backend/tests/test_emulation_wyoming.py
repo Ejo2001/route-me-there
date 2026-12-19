@@ -568,3 +568,43 @@ async def test_a_failure_inside_rmt_still_tells_the_client_and_never_logs_a_cut_
     assert events[-1].type == "error" and events[-1].data["code"] == "internal_error", [e.type for e in events]
     (row,) = [r for r in await _logs(app) if r.detail]
     assert row.status_code == 500 and row.detail["stopped"] == "internal_error" and row.detail["count"] == 2
+
+
+async def test_a_reply_rmt_cuts_short_tells_the_client_why_and_is_logged_so(app, admin_client, make_backend, fake_transport, monkeypatch):
+    from app.services.emulation import listeners
+
+    monkeypatch.setattr(listeners, "STOP_GRACE_SECONDS", 0.5)
+    port, *_ = await _setup(admin_client, make_backend, fake_transport)
+
+    async def first_sentence_then(change) -> list:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        try:
+            writer.write(encode_event("synthesize-start", {"voice": {"name": "kokoro"}}) + encode_event("synthesize-chunk", {"text": FIRST + "And then "}))
+            await writer.drain()
+            events = []
+            while (event := await asyncio.wait_for(read_event(reader), 5)).type != "audio-stop":
+                events.append(event)
+            await change()  # the reply is still open: the client is waiting to send more text
+            while (event := await asyncio.wait_for(read_event(reader), 5)) is not None:
+                events.append(event)
+            return events
+        finally:
+            writer.close()
+
+    async def remove_the_address():
+        assert (await _put(admin_client, "wyoming", allow_cidrs=["10.9.9.9"])).status_code == 200
+
+    events = await first_sentence_then(remove_the_address)
+    assert events[-1].type == "error" and events[-1].data["code"] == "forbidden"
+    (row,) = [r for r in await _logs(app) if r.detail]
+    assert row.status_code == 403 and row.detail["stopped"] == "access_removed" and row.detail["count"] == 1
+
+    assert (await _put(admin_client, "wyoming", allow_cidrs=["127.0.0.1"])).status_code == 200
+
+    async def switch_off():
+        assert (await _put(admin_client, "wyoming", enabled=False)).status_code == 200
+
+    events = await first_sentence_then(switch_off)
+    assert events[-1].type == "error" and events[-1].data["code"] == "unavailable"
+    row = [r for r in await _logs(app) if r.detail][-1]
+    assert row.status_code == 503 and row.detail["stopped"] == "shutting_down"

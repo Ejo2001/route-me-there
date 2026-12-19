@@ -419,3 +419,22 @@ async def test_a_request_without_a_key_is_refused_before_its_body_is_read(app, a
         assert answer.startswith(b"HTTP/1.1 401 "), (path, answer)
         writer.close()
     await client.aclose()
+
+
+async def test_a_peer_removed_from_the_allow_list_loses_its_running_stream(app, admin_client, make_backend, make_route, make_api_key, fake_transport):
+    client, fb, _, _ = await _setup(admin_client, make_backend, make_route, make_api_key, fake_transport, allow_cidrs=["127.0.0.1"])
+    fb.chunks, fb.chunk_delay = default_chunks(n=40), 0.1  # four seconds of tokens
+    lines: list[dict] = []
+    async with client:
+        try:
+            async with client.stream("POST", "/api/chat", json={"model": "llama3", "messages": [{"role": "user", "content": "hi"}]}) as resp:
+                assert resp.status_code == 200
+                async for line in resp.aiter_lines():
+                    if line.strip():
+                        lines.append(json.loads(line))
+                    if len(lines) == 2:
+                        assert (await _put(admin_client, "ollama", allow_cidrs=["10.9.9.9"])).status_code == 200
+        except (httpx.RemoteProtocolError, httpx.ReadError):
+            pass  # the connection was closed mid-answer
+        assert len(lines) < 10 and not any(line.get("done") for line in lines)
+        assert (await client.get("/api/tags")).status_code == 403

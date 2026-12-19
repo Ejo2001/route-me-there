@@ -56,8 +56,8 @@ class Refusal(Exception):
 
 
 class AllowListCheck:
-    """The allow-list again, per request (the connection was already admitted at accept): a keep-alive connection
-    outliving a change of the list is refused from its next request on."""
+    """The allow-list again, per request (the connection was already admitted at accept). A change of the list closes
+    the refused peers' connections at once (`HttpServer.configure`); this catches a request racing that close."""
 
     def __init__(self, app: Any, server: HttpServer):
         self.app = app

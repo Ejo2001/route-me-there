@@ -56,6 +56,13 @@ log = logging.getLogger("rmt.emulation")
 
 SOURCE = "wyoming"
 WRITE_TIMEOUT_SECONDS = 30.0
+# The last word to a client whose connection RMT ends (an error event) waits no longer than this.
+FAREWELL_SECONDS = 2.0
+# Why RMT itself ended a connection (TcpServer.cut_reason) -> the reply's status, the client's text and error code.
+CUT_SHORT = {
+    "access_removed": (403, "This address may no longer use this Wyoming service.", "forbidden"),
+    "shutting_down": (503, "This Wyoming service is stopping; try again.", "unavailable"),
+}
 INFO_CACHE_SECONDS = 5.0
 # Bytes of PCM per audio-chunk sent to the client (a whole number of frames is sent).
 AUDIO_CHUNK_BYTES = 2048
@@ -81,19 +88,21 @@ async def wait_event(awaitable, timeout: float):
     return await asyncio.wait_for(awaitable, timeout)
 
 
-async def send(writer: asyncio.StreamWriter, kind: str, data: dict[str, Any] | None = None, payload: bytes | None = None) -> None:
-    """One event to the client; a client that hung up (or stopped reading for WRITE_TIMEOUT_SECONDS) is ClientGone."""
+async def send(
+    writer: asyncio.StreamWriter, kind: str, data: dict[str, Any] | None = None, payload: bytes | None = None, timeout: float = WRITE_TIMEOUT_SECONDS,
+) -> None:
+    """One event to the client; a client that hung up (or stopped reading for `timeout`) is ClientGone."""
     try:
         writer.write(encode_event(kind, data, payload))
-        await asyncio.wait_for(writer.drain(), WRITE_TIMEOUT_SECONDS)
+        await asyncio.wait_for(writer.drain(), timeout)
     except (ConnectionError, TimeoutError) as exc:
         raise ClientGone() from exc
 
 
-async def send_error(writer: asyncio.StreamWriter, text: str, code: str) -> None:
+async def send_error(writer: asyncio.StreamWriter, text: str, code: str, timeout: float = WRITE_TIMEOUT_SECONDS) -> None:
     """Wyoming's `error` event (Home Assistant shows its text); a peer that stopped reading is just dropped."""
     with contextlib.suppress(Exception):
-        await send(writer, "error", {"text": text, "code": code})
+        await send(writer, "error", {"text": text, "code": code}, timeout=timeout)
 
 
 async def refuse(writer: asyncio.StreamWriter, code: str) -> None:
@@ -255,6 +264,16 @@ class Connection:
         except ClientGone:
             ended = 499
             log.info("wyoming client %s closed the connection", self.client_ip)
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            why = self.server.cut_reason(task)
+            if why is None or task is None:
+                raise  # not RMT's own ending of this connection
+            task.uncancel()
+            status, text, code = CUT_SHORT[why]
+            if self.session is not None and self.session.stopped is None:
+                self.session.stopped = (status, why)
+            await send_error(self.writer, text, code, timeout=FAREWELL_SECONDS)
         except Exception:
             log.exception("wyoming connection from %s failed", self.client_ip)
             if self.session is not None and self.session.stopped is None:

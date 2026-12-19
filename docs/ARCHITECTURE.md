@@ -673,7 +673,9 @@ a uvicorn server of its own on that socket (`Server._serve(sockets=[sock])`, lif
 `server` header). Its connections are capped at accept, per address and in total, idle ones included (a fixed 503,
 nothing read; uvicorn's `limit_concurrency` is not used, as it counted idle sockets and then refused every request), a
 connection that has not sent a whole request head within 10 s is closed, and the key in the headers is checked
-before a request body is read or parsed. Wyoming is an `asyncio.start_server` with a connection cap. Reconcile runs at
+before a request body is read or parsed. Removing an address from the allow-list closes its connections at once, a
+running stream included; on Wyoming the client gets an `error` event (`forbidden`, or `unavailable` when the listener
+stops) and a streamed reply is logged 403 / 503 with `stopped` `access_removed` / `shutting_down`. Wyoming is an `asyncio.start_server` with a connection cap. Reconcile runs at
 start-up, after a save on this replica, when another replica announces one (`EMULATIONS_CHANGED` on the event bus,
 which Redis fans out) and every 30 s. Each replica opens its own sockets and reports its own state (`EMULATION_STATUS`,
 with `changed: true` on a change and as a 30 s heartbeat without it); every manager keeps the reports of the others
