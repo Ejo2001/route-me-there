@@ -467,7 +467,7 @@ async def test_only_what_the_acting_identity_may_use_is_offered_and_routed(app, 
         assert info.asr == [] and [v.name for v in info.tts[0].voices] == ["kokoro"]
         await client.send(Transcribe(), AudioStart(rate=16000, width=2, channels=1), AudioChunk(rate=16000, width=2, channels=1, audio=bytes(320)), AudioStop())
         events = await client.until("transcript")
-        assert Error.from_event(events[-1]).code == "no_model" and "homeassistant" in Error.from_event(events[-1]).text
+        assert Error.from_event(events[-1]).code == "no_model" and "homeassistant" not in Error.from_event(events[-1]).text  # never whose account
         await client.send(Synthesize(text="Hi.", voice=SynthesizeVoice(name="en_US-lessac-medium")))
         await client.until("audio-stop")
     assert not f_stt.requests and [r["body"]["model"] for r in f_tts.requests] == ["kokoro"]  # an unknown voice: the first one allowed
@@ -608,3 +608,18 @@ async def test_a_reply_rmt_cuts_short_tells_the_client_why_and_is_logged_so(app,
     assert events[-1].type == "error" and events[-1].data["code"] == "unavailable"
     row = [r for r in await _logs(app) if r.detail][-1]
     assert row.status_code == 503 and row.detail["stopped"] == "shutting_down"
+
+
+async def test_a_wyoming_refusal_never_names_the_acting_identity(app, admin_client, make_backend, fake_transport, caplog):
+    caplog.set_level(logging.INFO)
+    user = await _user(admin_client, "ops-acct-x7", rate_limit_rpm=1, allowed_models=["whisper-1", "kokoro"])
+    port, *_ = await _setup(admin_client, make_backend, fake_transport, acting={"acting_kind": "user", "acting_user_id": user["id"]})
+    synthesize = encode_event("synthesize", {"text": "Hello there.", "voice": {"name": "kokoro"}})
+    assert (await _exchange(port, synthesize))[-1].type == "audio-stop"
+    limited = (await _exchange(port, synthesize))[-1]  # the account's rate limit
+    assert limited.type == "error" and limited.data["code"] == "quota_exceeded" and "ops-acct-x7" not in json.dumps(limited.data)
+    assert (await admin_client.patch(f"/api/admin/users/{user['id']}", json={"allowed_models": ["whisper-1"], "rate_limit_rpm": None})).status_code == 200
+    no_voice = (await _exchange(port, synthesize))[-1]  # no voice this account may use
+    assert no_voice.type == "error" and no_voice.data["code"] == "no_model" and "ops-acct-x7" not in json.dumps(no_voice.data)
+    logged = " ".join(r.getMessage() for r in caplog.records if r.name == "rmt.emulation")
+    assert logged.count("ops-acct-x7") >= 2

@@ -393,7 +393,9 @@ nothing read)), `access.py` (`identity_for(state, config, token, client_ip, coun
 `check_key`, user → active + `enforce_user_quotas`; the row must match `acting_ref` (`identity_ref`: kind, id,
 `created_at` in UTC µs; SQLite reuses ids); `acting_kind` set with its id NULL (deleted, FK SET NULL) or no ref →
 refused, never anonymous; `recheck()` = same row (ref) + validity + `enforce_token_quotas` only, nothing counted;
-`_set_acting` refuses paused / expired / owner-disabled keys; refusals are
+`_set_acting` refuses paused / expired / owner-disabled keys; a refusal of the acting identity reaches the client as
+`ANONYMOUS_REFUSALS[code]` (status, code, Retry-After kept; /v1's texts name the user) and the log as the original;
+Wyoming's `_who()` is for log lines only; refusals are
 `EmulationRefused(status, message, code, retry_after)`). Only the TCP peer counts (never `X-Forwarded-For`, the k8s
 ConfigMap trusts `*`). Requests are normal `ProxyRequest`s through `RouterEngine.handle` with `source` set; the engine
 fields added for this are all unset for /v1 (upgrade baseline unchanged): `source` (on events via `tags`, only when

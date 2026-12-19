@@ -12,11 +12,25 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 
 from app.api.v1_proxy import ApiKeyRejected, ClientIdentity, check_key, enforce_token_quotas, enforce_user_quotas, key_for_token
 from app.db.models import ApiKey, User
 from app.services.emulation.config import AUTH_API_KEY, EmulationConfig
+
+log = logging.getLogger("rmt.emulation")
+
+# What a client without a key is told when the emulation's acting identity is refused: why, never whose account (/v1's
+# texts name the user, "... exceeded for user 'x'", which only the key's holder sees there). The log keeps the original.
+ANONYMOUS_REFUSALS = {
+    "rate_limit_exceeded": "Rate limit exceeded; try again later.",
+    "token_quota_exceeded": "Token quota exhausted; try again later.",
+    "usage_limit_exceeded": "This service has reached its usage limit.",
+    "invalid_api_key": "The API key this service acts as is paused or revoked.",
+    "api_key_expired": "The API key this service acts as has expired.",
+    "account_disabled": "The account this service acts as is disabled.",
+}
 
 
 class EmulationRefused(Exception):
@@ -30,14 +44,19 @@ class EmulationRefused(Exception):
         self.retry_after = retry_after
 
 
-def refused(exc: ApiKeyRejected) -> EmulationRefused:
-    """/v1's rejection (an OpenAI-style error response) as an emulation's refusal."""
+def refused(exc: ApiKeyRejected, acting: bool = False) -> EmulationRefused:
+    """/v1's rejection (an OpenAI-style error response) as an emulation's refusal. `acting`: the refused identity is
+    the emulation's own, so the client gets a text without the account's name and the log gets the original."""
     code = "rejected"
     try:
         code = json.loads(bytes(exc.response.body))["error"]["code"] or code
     except (ValueError, KeyError, TypeError):
         pass
-    return EmulationRefused(exc.status or 401, exc.message, code, exc.retry_after)
+    message = exc.message
+    if acting:
+        log.info("emulation request refused for the identity it acts as: %s", message)
+        message = ANONYMOUS_REFUSALS.get(code, "This service cannot serve the request right now (see the RMT log).")
+    return EmulationRefused(exc.status or 401, message, code, exc.retry_after)
 
 
 def identity_ref(kind: str, row: ApiKey | User) -> str:
@@ -79,7 +98,7 @@ async def identity_for(state, config: EmulationConfig, token: str | None, client
                 return ClientIdentity(user=user, client_ip=client_ip)
             raise _identity_gone(config)
     except ApiKeyRejected as exc:
-        raise refused(exc) from None
+        raise refused(exc, acting=token is None) from None
 
 
 async def recheck(state, identity: ClientIdentity) -> None:
@@ -103,7 +122,7 @@ async def recheck(state, identity: ClientIdentity) -> None:
                     raise EmulationRefused(403, "The account this emulation acts as is disabled.", "account_disabled")
             await enforce_token_quotas(limiter, session, key, user)
     except ApiKeyRejected as exc:
-        raise refused(exc) from None
+        raise refused(exc, acting=True) from None  # only Wyoming sessions are rechecked, and they run as the acting identity
 
 
 def _identity_gone(config: EmulationConfig) -> EmulationRefused:

@@ -425,7 +425,8 @@ class Connection:
         name = self.asr.get("name")
         model = name if name in models else (self.options.stt_model if self.options.stt_model in models else (models[0] if models else None))
         if model is None:
-            await send_error(self.writer, f"No speech to text model is available to {_who(identity)}.", "no_model")
+            log.info("wyoming: no speech to text model is available to %s", _who(identity))
+            await send_error(self.writer, "No speech to text model is available to the account this service acts as.", "no_model")
             return
         language = transcription_language(self.asr.get("language"))
         fields = {"model": model, "response_format": "json", **({"language": language} if language else {})}
@@ -468,7 +469,8 @@ class Connection:
         identity = await self.identity(count_use=True)
         voices = await self.models(identity, "tts")
         if not voices:
-            await send_error(self.writer, f"No text to speech voice is available to {_who(identity)}.", "no_model")
+            log.info("wyoming: no text to speech voice is available to %s", _who(identity))
+            await send_error(self.writer, "No text to speech voice is available to the account this service acts as.", "no_model")
             return
         model, speaker = self._voice(voices, voice)
         routed = await self.route(self.proxy_request(identity, "audio.speech", self._speech(model, text, speaker)))
@@ -555,7 +557,8 @@ class Connection:
         identity = await self.identity(count_use=True)
         voices = await self.models(identity, "tts")
         if not voices:
-            raise Stop(f"No text to speech voice is available to {_who(identity)}.", "no_model")
+            log.info("wyoming: no text to speech voice is available to %s", _who(identity))
+            raise Stop("No text to speech voice is available to the account this service acts as.", "no_model")
         model, _ = self._voice(voices, voice)
         self.session = Session(uuid.uuid4().hex[:24], identity, voice, SentenceBuffer(int(self.options.max_sentence_chars)), model=model)
 
@@ -661,6 +664,7 @@ def _peer(writer: asyncio.StreamWriter) -> str | None:
 
 
 def _who(identity: ClientIdentity) -> str:
+    """The acting identity, for log lines only: a client is never told whose account the service runs as."""
     if identity.api_key is not None:
         return f"the API key '{identity.api_key_name}'"
     return f"the user '{identity.username}'" if identity.user is not None else "this client"

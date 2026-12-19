@@ -438,3 +438,29 @@ async def test_a_peer_removed_from_the_allow_list_loses_its_running_stream(app, 
             pass  # the connection was closed mid-answer
         assert len(lines) < 10 and not any(line.get("done") for line in lines)
         assert (await client.get("/api/tags")).status_code == 403
+
+
+async def test_a_refusal_never_names_the_acting_identity_to_a_client_without_a_key(app, admin_client, make_backend, make_route, make_api_key, fake_transport, caplog):
+    """Quota and rate-limit texts of /v1 name the account ("for user 'x'"); /v1 shows them only to the key's holder,
+    but an allow-listed peer without a key must not learn whose account the emulation runs as. The log keeps it."""
+    import logging
+
+    caplog.set_level(logging.INFO)
+    owner = await _user(admin_client, "owner-acct-q4", rate_limit_rpm=1)
+    user = await _user(admin_client, "ops-acct-x7", rate_limit_rpm=1)
+    key = await make_api_key("kitchen-key-z9", user_id=owner["id"])
+    chat = {"model": "llama3", "messages": [{"role": "user", "content": "hi"}], "stream": False}
+    client, _, _, _ = await _setup(admin_client, make_backend, make_route, make_api_key, fake_transport, auth_mode="none", allow_cidrs=["127.0.0.1"], acting_kind="user", acting_user_id=user["id"])
+    texts = []
+    async with httpx.AsyncClient(base_url=client.base_url, timeout=10) as anonymous:
+        assert (await anonymous.post("/api/chat", json=chat)).status_code == 200
+        texts.append(await anonymous.post("/api/chat", json=chat))  # the user's own rate limit
+        assert (await _put(admin_client, "ollama", acting_kind="key", acting_api_key_id=key["id"])).status_code == 200
+        assert (await anonymous.post("/api/chat", json=chat)).status_code == 200
+        texts.append(await anonymous.post("/api/chat", json=chat))  # the key's owner's rate limit
+    for resp in texts:
+        assert resp.status_code == 429 and resp.headers["retry-after"] and "Rate limit" in resp.json()["error"]
+        assert not any(name in resp.text for name in ("ops-acct-x7", "owner-acct-q4", "kitchen-key-z9")), resp.text
+    logged = " ".join(r.getMessage() for r in caplog.records if r.name == "rmt.emulation")
+    assert "ops-acct-x7" in logged and "owner-acct-q4" in logged
+    await client.aclose()
