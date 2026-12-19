@@ -46,7 +46,7 @@ describe("emulation helpers", () => {
     const draft = { ...draftOf(card()), enabled: true, port: "11500", allow: "10.0.0.5\n10.0.0.6", auth_mode: "none" as const, acting: "key:7" };
     expect(patchOf(draft)).toEqual({
       enabled: true, bind_host: "0.0.0.0", port: 11500, allow_cidrs: ["10.0.0.5", "10.0.0.6"], auth_mode: "none", acting_kind: "key", acting_user_id: null,
-      acting_api_key_id: 7, options: { v: 1, max_connections: 32, max_body_mb: 20 },
+      acting_api_key_id: 7, options: { v: 1, max_connections: 32, max_connections_per_address: 8, max_body_mb: 20 },
     });
     expect(patchOf({ ...draft, acting: "" }).acting_kind).toBeNull();
   });
@@ -61,6 +61,11 @@ describe("emulation helpers", () => {
     const keyed = exposureLines({ ...draftOf(c), enabled: true, bind_host: "127.0.0.1" }, c, null);
     expect(keyed[0]).toBe("Any client from any address with an RMT API key can use port 11434 of this host only (127.0.0.1); the key's own model access, quotas and logging apply.");
     expect(keyed.some((l) => l.includes("bridge gateway"))).toBe(false); // no list, nothing it could misread
+    // an empty list in API-key mode is not hidden behind "a key is still needed": anyone can connect and try keys
+    expect(keyed[1]).toBe(
+      "With an empty allow-list anyone who can reach this port can open connections and try keys. Requests without a valid key are refused before their body is read, and connections are capped per address and in total; list your clients' addresses when you can.",
+    );
+    expect(exposureLines({ ...draftOf(c), enabled: true, allow: "10.0.0.5" }, c, null).some((l) => l.includes("try keys"))).toBe(false);
     const admin = card({ acting_unrestricted: true });
     expect(exposureLines({ ...draftOf(admin), enabled: true, auth_mode: "none", allow: "10.0.0.5", acting: "user:1" }, admin, "user 'admin'")).toContain(
       "That account is an admin: no model access list and no quota limits it.",

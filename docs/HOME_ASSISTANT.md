@@ -33,8 +33,10 @@ what Home Assistant 2026.12 sends (checked against its source); RMT 1.4.0 or new
 1. Open **Settings → Emulate other providers → Ollama API**.
 2. Choose how Home Assistant authenticates:
    - **RMT API key required** (the default, recommended): Home Assistant's Ollama integration has an *API key* field.
-     Paste an RMT key there; the key's model access and quotas apply. The allow-list may stay empty (any address with
-     a valid key), or list Home Assistant's address for good measure.
+     Paste an RMT key there; the key's model access and quotas apply. With an empty allow-list anyone who can reach
+     the port can connect and try keys: a request without a valid key is refused before its body is read, and
+     connections are capped per address and in total (*Max connections*, *Max connections per address*), but listing
+     Home Assistant's address is better whenever you can.
    - **None: the allow-list decides**: list Home Assistant's address (e.g. `192.168.1.20`) and pick **Acts as**: the
      user or key whose model access, quotas and logging apply. Saving refuses this mode without both.
 3. Keep port **11434** unless something else uses it on that host (a real Ollama, e.g. Home Assistant OS's Ollama

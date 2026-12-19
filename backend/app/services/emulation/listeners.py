@@ -13,11 +13,14 @@ import contextlib
 import errno
 import logging
 import socket
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 import uvicorn
 from uvicorn.protocols.http.h11_impl import H11Protocol
+
+from app.services.emulation.config import peer_address
 
 if TYPE_CHECKING:
     from app.services.emulation.config import EmulationConfig
@@ -29,6 +32,10 @@ log = logging.getLogger("rmt.emulation")
 STOP_GRACE_SECONDS = 10.0
 # Largest HTTP request head (h11's incomplete event size) and Wyoming header line.
 MAX_HEAD_BYTES = 16 * 1024
+# An HTTP connection must deliver a whole request head this soon after it opens, and after an answer once it starts the
+# next request (uvicorn's keep-alive timer only runs between requests): a socket that sends nothing, or a head byte by
+# byte, is closed instead of holding a connection slot.
+HEAD_TIMEOUT_SECONDS = 10.0
 
 
 def bind_socket(host: str, port: int) -> socket.socket:
@@ -56,53 +63,117 @@ def peer_host(transport: Any) -> str | None:
     return peer[0] if isinstance(peer, tuple) and peer else None
 
 
+def _fixed_response(status: bytes, body: bytes) -> bytes:
+    return (
+        b"HTTP/1.1 " + status + b"\r\ncontent-type: application/json; charset=utf-8\r\nconnection: close\r\n"
+        + b"content-length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+    )
+
+
 FORBIDDEN_BODY = b'{"error":"forbidden: this address may not use this emulation"}'
-FORBIDDEN_RESPONSE = (
-    b"HTTP/1.1 403 Forbidden\r\ncontent-type: application/json; charset=utf-8\r\nconnection: close\r\n"
-    + b"content-length: " + str(len(FORBIDDEN_BODY)).encode() + b"\r\n\r\n" + FORBIDDEN_BODY
-)
+FORBIDDEN_RESPONSE = _fixed_response(b"403 Forbidden", FORBIDDEN_BODY)
+BUSY_RESPONSE = _fixed_response(b"503 Service Unavailable", b'{"error":"too many connections; try again"}')
 
 
 def gated_protocol(server: "HttpServer") -> type[H11Protocol]:
-    """uvicorn's h11 protocol, but a peer the allow-list refuses gets a fixed 403 and is closed in `connection_made`:
-    nothing it sent is parsed."""
+    """uvicorn's h11 protocol, but a peer the allow-list refuses gets a fixed 403, and one over the connection caps (per
+    address, in total) a fixed 503, and is closed in `connection_made`: nothing it sent is parsed. An admitted
+    connection that does not deliver a request head within HEAD_TIMEOUT_SECONDS is closed."""
 
     class GatedH11Protocol(H11Protocol):
         refused = False
+        admitted: str | None = None
+        head_timer: asyncio.TimerHandle | None = None
 
         def connection_made(self, transport):  # type: ignore[override]
             host = peer_host(transport)
             if not server.config.allows(host):
-                self.refused = True
-                transport.write(FORBIDDEN_RESPONSE)
-                transport.close()
-                server.manager.rejected(server.config.kind, host, "not in the allow-list")
+                self._refuse(transport, FORBIDDEN_RESPONSE, host, "not in the allow-list")
                 return
+            slot = server.admit(host)
+            if slot is None:
+                self._refuse(transport, BUSY_RESPONSE, host, "too many connections")
+                return
+            self.admitted = slot
             super().connection_made(transport)
+            self._arm_head_timer()
+
+        def _refuse(self, transport, response: bytes, host: str | None, reason: str) -> None:
+            self.refused = True
+            transport.write(response)
+            transport.close()
+            server.manager.rejected(server.config.kind, host, reason)
+
+        def _arm_head_timer(self) -> None:
+            self.head_timer = self.loop.call_later(HEAD_TIMEOUT_SECONDS, self._head_timeout)
+
+        def _cancel_head_timer(self) -> None:
+            if self.head_timer is not None:
+                self.head_timer.cancel()
+                self.head_timer = None
+
+        def _head_timeout(self) -> None:
+            self.head_timer = None
+            if not self.transport.is_closing():
+                self.transport.close()
 
         def data_received(self, data: bytes) -> None:
-            if not self.refused:
-                super().data_received(data)
+            if self.refused:
+                return
+            if self.head_timer is None and (self.cycle is None or self.cycle.response_complete):
+                self._arm_head_timer()  # the next request has begun: its head has the same deadline
+            super().data_received(data)
+
+        def handle_events(self) -> None:
+            super().handle_events()
+            if self.cycle is not None and not self.cycle.response_complete:
+                self._cancel_head_timer()  # a request head was parsed: its body and answer have limits of their own
 
         def eof_received(self) -> None:
             if not self.refused:
                 super().eof_received()
 
         def connection_lost(self, exc: Exception | None) -> None:
-            if not self.refused:
-                super().connection_lost(exc)
+            if self.refused:
+                return
+            self._cancel_head_timer()
+            if self.admitted is not None:
+                server.release(self.admitted)
+                self.admitted = None
+            super().connection_lost(exc)
 
     return GatedH11Protocol
 
 
 class HttpServer:
-    """An emulation spoken over HTTP (Ollama): `app` served by a uvicorn server of its own on a socket RMT bound."""
+    """An emulation spoken over HTTP (Ollama): `app` served by a uvicorn server of its own on a socket RMT bound. Open
+    connections are capped at accept, per address (`max_connections_per_address`) and in total (`max_connections`),
+    idle ones included, so neither file descriptors nor slots can be used up by sockets that send nothing."""
 
     def __init__(self, manager: "EmulationManager", config: "EmulationConfig", app_factory: Callable[["HttpServer"], Any]):
         self.manager = manager
         self.config = config
         self.app = app_factory(self)
         self._server: uvicorn.Server | None = None
+        self._open: Counter[str] = Counter()
+
+    def admit(self, host: str | None) -> str | None:
+        """A connection slot for `host` (the key to release it with), or None when a cap is reached."""
+        options = self.config.options
+        address = peer_address(host)
+        key = str(address) if address is not None else str(host or "unknown")
+        total = options.max_connections
+        # One address never holds every slot (when there is more than one): another address always finds one.
+        per_address = min(options.max_connections_per_address, max(1, total - 1))
+        if sum(self._open.values()) >= total or self._open[key] >= per_address:
+            return None
+        self._open[key] += 1
+        return key
+
+    def release(self, key: str) -> None:
+        self._open[key] -= 1
+        if self._open[key] <= 0:
+            del self._open[key]
 
     @property
     def active_connections(self) -> int:
@@ -114,18 +185,18 @@ class HttpServer:
         self.config = config
         if self._server is None:
             return
-        self._server.config.limit_concurrency = getattr(config.options, "max_connections", None)
         for connection in list(self._server.server_state.connections):
             client = getattr(connection, "client", None)
             if not config.allows(client[0] if client else None):
                 connection.shutdown()
 
     async def serve(self, sock: socket.socket) -> None:
-        options = self.config.options
+        # No limit_concurrency: uvicorn counts idle connections against it and answers every request 503 once they
+        # fill it; the caps are applied at accept instead (`admit`).
         config = uvicorn.Config(
             self.app, lifespan="off", proxy_headers=False, log_config=None, http=gated_protocol(self),
-            limit_concurrency=getattr(options, "max_connections", None), h11_max_incomplete_event_size=MAX_HEAD_BYTES,
-            timeout_keep_alive=5, timeout_graceful_shutdown=int(STOP_GRACE_SECONDS), server_header=False,
+            h11_max_incomplete_event_size=MAX_HEAD_BYTES, timeout_keep_alive=5,
+            timeout_graceful_shutdown=int(STOP_GRACE_SECONDS), server_header=False,
         )
         self._server = uvicorn.Server(config)
         # `_serve` (as __main__ uses it): no signal handlers of its own; RMT's shutdown stops it through `stop`.

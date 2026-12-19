@@ -108,6 +108,11 @@ export function exposureLines(draft: EmulationDraft, card: Emulation, actingLabe
   const from = cidrs.length ? `from ${cidrs.join(", ")}` : "from any address";
   if (draft.auth_mode === "api_key") {
     lines.push(`Any client ${from} with an RMT API key can use ${where(draft.bind_host, port)}; the key's own model access, quotas and logging apply.`);
+    if (!cidrs.length) {
+      lines.push(
+        "With an empty allow-list anyone who can reach this port can open connections and try keys. Requests without a valid key are refused before their body is read, and connections are capped per address and in total; list your clients' addresses when you can.",
+      );
+    }
   } else {
     const who = actingLabel ?? "the chosen user or key";
     lines.push(`Anyone ${from} can use ${where(draft.bind_host, port)} without a key, as ${who}: its model access, quotas and logging apply.`);

@@ -344,3 +344,78 @@ async def test_a_client_that_hangs_up_leaves_the_queue_as_499(app, admin_client,
     async with asyncio.timeout(5):
         while not [log for log in await _logs(app) if log.status_code == 499]:
             await asyncio.sleep(0.05)
+
+
+async def _raw(port: int, data: bytes = b"", source: str = "127.0.0.1"):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port, local_addr=(source, 0))
+    if data:
+        writer.write(data)
+        await writer.drain()
+    return reader, writer
+
+
+async def _closed(reader: asyncio.StreamReader, timeout: float = 3.0) -> bytes:
+    """What the server sent before closing the connection (fails if it is still open after `timeout`)."""
+    return await asyncio.wait_for(reader.read(), timeout)
+
+
+async def test_sockets_that_send_nothing_are_closed_and_never_lock_out_a_client(app, admin_client, make_backend, make_route, make_api_key, fake_transport, monkeypatch):
+    """An empty allow-list in API-key mode: anyone can connect. Idle connections without a request must not hold the
+    listener (uvicorn counted them against max_connections and kept them open until a first request)."""
+    from app.services.emulation import listeners
+
+    monkeypatch.setattr(listeners, "HEAD_TIMEOUT_SECONDS", 0.5, raising=False)
+    client, _, _, _ = await _setup(admin_client, make_backend, make_route, make_api_key, fake_transport, options={"max_connections": 4})
+    port = client.base_url.port
+    idle = [await _raw(port) for _ in range(3)]  # all one address may hold of 4
+    for reader, _ in idle:
+        assert await _closed(reader) == b""  # closed by RMT, nothing answered
+    async with client:
+        assert (await client.get("/api/tags")).status_code == 200
+    # a request head sent too slowly is cut the same way; one that arrives in time is served
+    reader, writer = await _raw(port, b"GET /api/tags HTTP/1.1\r\nHost: x\r\n")
+    assert await _closed(reader) == b""
+    writer.close()
+
+
+async def test_connections_are_capped_per_address_and_in_total(app, admin_client, make_backend, make_route, make_api_key, fake_transport):
+    client, _, key, _ = await _setup(admin_client, make_backend, make_route, make_api_key, fake_transport, options={"max_connections": 3, "max_connections_per_address": 2})
+    port = client.base_url.port
+    held = [await _raw(port) for _ in range(2)]
+    reader, _ = await _raw(port)  # a third from the same address: a fixed 503 at accept, nothing read
+    assert (await _closed(reader)).startswith(b"HTTP/1.1 503 ")
+    headers = {"Authorization": f"Bearer {key['raw_key']}"}
+    async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(local_address="127.0.0.2"), headers=headers, timeout=5) as other:
+        assert (await other.get(f"http://127.0.0.1:{port}/api/tags")).status_code == 200  # another address is still served
+    held.append(await _raw(port, source="127.0.0.2"))
+    reader, _ = await _raw(port, source="127.0.0.3")  # the total cap
+    assert (await _closed(reader)).startswith(b"HTTP/1.1 503 ")
+    status = next(e for e in (await admin_client.get("/api/admin/emulations")).json()["emulations"] if e["kind"] == "ollama")["status"][0]
+    assert status["last_rejected"]["reason"] == "too many connections"
+    for _, writer in held:
+        writer.close()
+    # one address never takes every slot, whatever the per-address setting: another address always finds one
+    assert (await _put(admin_client, "ollama", options={"max_connections": 3, "max_connections_per_address": 8})).status_code == 200
+    async with asyncio.timeout(5):
+        while app.state.emulations.running["ollama"].server.active_connections:
+            await asyncio.sleep(0.02)
+    held = [await _raw(port) for _ in range(2)]
+    reader, _ = await _raw(port)
+    assert (await _closed(reader)).startswith(b"HTTP/1.1 503 ")
+    async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(local_address="127.0.0.2"), headers=headers, timeout=5) as other:
+        assert (await other.get(f"http://127.0.0.1:{port}/api/tags")).status_code == 200
+    for _, writer in held:
+        writer.close()
+    await client.aclose()
+
+
+async def test_a_request_without_a_key_is_refused_before_its_body_is_read(app, admin_client, make_backend, make_route, make_api_key, fake_transport):
+    client, _, _, _ = await _setup(admin_client, make_backend, make_route, make_api_key, fake_transport)
+    port = client.base_url.port
+    for path in ("/api/chat", "/api/generate", "/api/embed", "/api/embeddings", "/api/show", "/api/pull"):
+        head = f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 10000000\r\n\r\n".encode()
+        reader, writer = await _raw(port, head + b'{"model": "llama3", ')  # the rest of the 10 MB never comes
+        answer = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 3)
+        assert answer.startswith(b"HTTP/1.1 401 "), (path, answer)
+        writer.close()
+    await client.aclose()

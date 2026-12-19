@@ -115,6 +115,11 @@ class OllamaApi:
         return request.client.host[:64] if request.client and request.client.host else None
 
     async def identity(self, request: Request, count_use: bool) -> ClientIdentity:
+        """Who the request runs as. A use is counted only with `count_use`; without it, the check `build_app` made
+        from the headers before the body was read is reused."""
+        checked = getattr(request.state, "identity", None)
+        if checked is not None and not count_use:
+            return checked
         try:
             return await identity_for(self.state, self.config, bearer_token(request.headers.get("authorization")), self.client_ip(request), count_use)
         except EmulationRefused as exc:
@@ -327,9 +332,13 @@ def _error_text(body: Any) -> str:
 def build_app(server: HttpServer) -> Any:
     api = OllamaApi(server)
 
-    def endpoint(handler):
+    def endpoint(handler, reads_body: bool = False):
         async def run(request: Request) -> Response:
             try:
+                if reads_body:
+                    # The key (or the acting identity) from the headers first: a caller RMT would refuse never gets
+                    # its body read or parsed. Nothing is counted here; the handler counts the use once it is known.
+                    request.state.identity = await api.identity(request, count_use=False)
                 return await handler(request)
             except Refusal as refusal:
                 return refusal.response
@@ -345,13 +354,13 @@ def build_app(server: HttpServer) -> Any:
         Route("/", endpoint(api.root), methods=["GET", "HEAD"]),
         Route("/api/version", endpoint(api.version), methods=["GET", "HEAD"]),
         Route("/api/tags", endpoint(api.tags), methods=["GET", "HEAD"]),
-        Route("/api/show", endpoint(api.show), methods=["POST"]),
+        Route("/api/show", endpoint(api.show, reads_body=True), methods=["POST"]),
         Route("/api/ps", endpoint(api.ps), methods=["GET"]),
-        Route("/api/chat", endpoint(api.chat), methods=["POST"]),
-        Route("/api/generate", endpoint(api.generate), methods=["POST"]),
-        Route("/api/embed", endpoint(api.embed), methods=["POST"]),
-        Route("/api/embeddings", endpoint(api.embeddings), methods=["POST"]),
-        Route("/api/pull", endpoint(api.pull), methods=["POST"]),
+        Route("/api/chat", endpoint(api.chat, reads_body=True), methods=["POST"]),
+        Route("/api/generate", endpoint(api.generate, reads_body=True), methods=["POST"]),
+        Route("/api/embed", endpoint(api.embed, reads_body=True), methods=["POST"]),
+        Route("/api/embeddings", endpoint(api.embeddings, reads_body=True), methods=["POST"]),
+        Route("/api/pull", endpoint(api.pull, reads_body=True), methods=["POST"]),
         Route("/api/push", endpoint(api.management), methods=["POST"]),
         Route("/api/create", endpoint(api.management), methods=["POST"]),
         Route("/api/copy", endpoint(api.management), methods=["POST"]),

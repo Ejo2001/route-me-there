@@ -55,8 +55,11 @@ class OllamaOptions(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     v: int = OPTIONS_VERSION
-    # Connections served at once (uvicorn's limit_concurrency: more get 503).
+    # Connections open at once, idle ones included; more are refused with 503 at accept, before anything is read.
     max_connections: int = Field(default=32, ge=1, le=256)
+    # The same from one address (never more than max_connections - 1), so sockets that never send a request from one
+    # address cannot take every slot.
+    max_connections_per_address: int = Field(default=8, ge=1, le=256)
     # Largest request body (images travel base64 inside the JSON), refused with 413 while it is read.
     max_body_mb: int = Field(default=20, ge=1, le=200)
 

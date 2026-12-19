@@ -56,6 +56,9 @@ describe("<EmulationSection />", () => {
     expect(within(ollama).getByTestId("emulation-ollama-status")).toHaveTextContent("Listening on 0.0.0.0:11434");
     expect(within(ollama).getByTestId("emulation-ollama-rejected")).toHaveTextContent("Last rejected: 172.17.0.1 (not in the allow-list)");
     expect(within(ollama).getByTestId("emulation-ollama-exposure")).toHaveTextContent("with an RMT API key");
+    expect(within(ollama).getByText(/Empty: anyone who can reach the port can connect and try keys/)).toBeInTheDocument();
+    expect(within(ollama).queryByText(/a key is still needed/)).toBeNull();
+    expect(within(ollama).getByLabelText("Max connections per address")).toBeInTheDocument();
     expect(within(ollama).getByTestId("emulation-ollama-exposure")).toHaveTextContent(`Enter in Home Assistant: http://${window.location.hostname}:11434`);
     // Ollama with a key: nobody to act as
     expect(within(ollama).getByLabelText("Acts as")).toBeDisabled();

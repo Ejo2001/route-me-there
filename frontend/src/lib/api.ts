@@ -592,6 +592,7 @@ export interface EmulationStatus {
 export interface OllamaOptions {
   v: number;
   max_connections: number;
+  max_connections_per_address: number;
   max_body_mb: number;
 }
 

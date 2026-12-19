@@ -32,7 +32,8 @@ const DESCRIPTIONS: Record<EmulationKind, string> = {
 
 type NumberOption = { key: string; label: string; min: number; max: number; hint?: string };
 const OLLAMA_NUMBERS: NumberOption[] = [
-  { key: "max_connections", label: "Max connections", min: 1, max: 256 },
+  { key: "max_connections", label: "Max connections", min: 1, max: 256, hint: "Open at once, idle ones included; more are refused." },
+  { key: "max_connections_per_address", label: "Max connections per address", min: 1, max: 256 },
   { key: "max_body_mb", label: "Max request body (MB)", min: 1, max: 200, hint: "Images travel inside the JSON body." },
 ];
 const WYOMING_NUMBERS: NumberOption[] = [
@@ -212,7 +213,9 @@ function EmulationCard({ card, users, keys, reservedPorts, onSaved }: { card: Em
       <Field label="Allow-list (one address or network per line)" htmlFor={id("allow")} hint={problem("allow_cidrs")}>
         <textarea id={id("allow")} rows={3} className={cn(fieldClass, "h-auto py-2 font-mono")} value={draft.allow} onChange={(e) => set({ allow: e.target.value })} placeholder={"192.168.1.20\n10.0.0.0/24"} />
         <p className="text-xs text-muted-foreground">
-          Checked against the connecting address before anything is read. {draft.auth_mode === "api_key" ? "Empty: any address (a key is still needed)." : "Required without authentication."}
+          Checked against the connecting address before anything is read. {draft.auth_mode === "api_key"
+            ? "Empty: anyone who can reach the port can connect and try keys (requests without a valid key are refused before their body is read). List your clients' addresses when you can."
+            : "Required without authentication."}
         </p>
       </Field>
 

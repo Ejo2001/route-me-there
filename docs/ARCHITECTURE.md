@@ -666,8 +666,11 @@ stops, 10 s grace), and anything else (allow-list, authentication, acting identi
 listener. RMT binds every socket itself (`listeners.bind_socket`): a taken port (`EADDRINUSE`, e.g. a real Ollama or
 another replica on the host), a port below 1024 or a foreign address becomes a status with a reason, retried by the
 30 s poll, never an exception (uvicorn left to bind would `sys.exit(1)`). The Ollama API is a Starlette app served by
-a uvicorn server of its own on that socket (`Server._serve(sockets=[sock])`, lifespan off, `limit_concurrency`, a 16 KiB
-request head, no `server` header); Wyoming is an `asyncio.start_server` with a connection cap. Reconcile runs at
+a uvicorn server of its own on that socket (`Server._serve(sockets=[sock])`, lifespan off, a 16 KiB request head, no
+`server` header). Its connections are capped at accept, per address and in total, idle ones included (a fixed 503,
+nothing read; uvicorn's `limit_concurrency` is not used, as it counted idle sockets and then refused every request), a
+connection that has not sent a whole request head within 10 s is closed, and the key in the headers is checked
+before a request body is read or parsed. Wyoming is an `asyncio.start_server` with a connection cap. Reconcile runs at
 start-up, after a save on this replica, when another replica announces one (`EMULATIONS_CHANGED` on the event bus,
 which Redis fans out) and every 30 s. Each replica opens its own sockets and reports its own state (`EMULATION_STATUS`,
 with `changed: true` on a change and as a 30 s heartbeat without it); every manager keeps the reports of the others

@@ -377,8 +377,12 @@ poll (`_poll`, not started under `disable_health_loop`); a save calls `notify_ch
 `STATUS_TTL_SECONDS` (90); `rejected()` records `last_rejected`, logs once per IP per minute, counts
 `rmt_emulation_rejected_total`; `ADMIN_ONLY_EVENTS` are hidden by `ws.event_visible` from standard accounts and never
 sent by the kiosk stream), `listeners.py` (`HttpServer`: a uvicorn server of its own via `Server._serve(sockets=)`,
-lifespan off, `log_config=None`, `limit_concurrency`, 16 KiB head, no `server` header, `http=gated_protocol(server)`:
-an h11 protocol answering a peer outside the allow-list a fixed 403 in `connection_made`, nothing parsed; `TcpServer`:
+lifespan off, `log_config=None`, no `limit_concurrency` (uvicorn counts idle sockets against it), 16 KiB head, no
+`server` header, `http=gated_protocol(server)`: an h11 protocol answering a peer outside the allow-list a fixed 403 and
+one over `HttpServer.admit`'s caps (`max_connections` open in total, `max_connections_per_address`) a fixed 503 in
+`connection_made`, nothing parsed, and closing a connection without a whole request head after
+`HEAD_TIMEOUT_SECONDS` (10 s; re-armed when the next request starts); `ollama_api.build_app` checks the key from the
+headers (`reads_body=True` routes, `request.state.identity`, nothing counted) before a body is read; `TcpServer`:
 `asyncio.start_server(limit=16 KiB)`, the allow-list and the connection cap at accept (one error event, then close,
 nothing read)), `access.py` (`identity_for(state, config, token, client_ip, count_use)`: a sent Bearer key →
 `v1_proxy.check_key`; `api_key` mode without one → 401; else the acting identity reloaded per request: key by id →
