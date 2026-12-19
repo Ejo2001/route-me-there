@@ -1,0 +1,25 @@
+{
+  "about": "Shared by backend/tests/test_emulation_framework.py and frontend/src/test/emulation.test.ts: whether an allow-list, taken as a whole, admits every IPv4 or every IPv6 address. Without authentication such a list is refused, however it is split.",
+  "cases": [
+    {"cidrs": ["0.0.0.0/0"], "everyone": true},
+    {"cidrs": ["::/0"], "everyone": true},
+    {"cidrs": ["0.0.0.0/1", "128.0.0.0/1"], "everyone": true},
+    {"cidrs": ["::/1", "8000::/1"], "everyone": true},
+    {"cidrs": ["::ffff:0.0.0.0/97", "::ffff:128.0.0.0/97"], "everyone": true},
+    {"cidrs": ["::ffff:0:0/96"], "everyone": true},
+    {"cidrs": ["128.0.0.0/1", "0.0.0.1/1"], "everyone": true},
+    {"cidrs": ["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/2"], "everyone": true},
+    {"cidrs": ["0.0.0.0/2", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3", "224.0.0.0/3"], "everyone": true},
+    {"cidrs": ["0.0.0.0/1", "128.0.0.0/1", "10.0.0.0/8", "192.168.1.20"], "everyone": true},
+    {"cidrs": ["::/2", "4000::/2", "8000::/1", "2001:db8::/32"], "everyone": true},
+    {"cidrs": [], "everyone": false},
+    {"cidrs": ["0.0.0.0/1"], "everyone": false},
+    {"cidrs": ["0.0.0.0/1", "128.0.0.0/2"], "everyone": false},
+    {"cidrs": ["0.0.0.0/1", "8000::/1"], "everyone": false},
+    {"cidrs": ["::/1", "128.0.0.0/1"], "everyone": false},
+    {"cidrs": ["192.168.1.0/24", "10.0.0.0/8"], "everyone": false},
+    {"cidrs": ["10.0.0.5"], "everyone": false},
+    {"cidrs": ["::/1", "2001:db8::/32"], "everyone": false},
+    {"cidrs": ["0.0.0.0/2", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3", "224.0.0.0/4"], "everyone": false}
+  ]
+}

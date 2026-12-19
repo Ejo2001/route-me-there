@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ADMIN_KEY_WARNING,
@@ -5,6 +7,7 @@ import {
   actingWarning,
   cidrProblem,
   clientAddress,
+  coversEveryone,
   draftOf,
   emulationProblems,
   exposureLines,
@@ -43,6 +46,18 @@ describe("emulation helpers", () => {
     expect(fields({ ...ok, enabled: true })).toEqual([]); // with an API key: no list needed
     const wyoming = card({ kind: "wyoming", auth_modes: ["none"], auth_mode: "none" });
     expect(fields({ ...draftOf(wyoming), auth_mode: "api_key" }, wyoming)).toEqual(["auth_mode"]);
+  });
+
+  it("refuses, without a key, an allow-list that as a whole admits everyone (the cases the backend checks too)", () => {
+    const file = path.resolve(__dirname, "../../../backend/tests/data/allow_list_everyone.json");
+    const { cases } = JSON.parse(readFileSync(file, "utf8")) as { cases: { cidrs: string[]; everyone: boolean }[] };
+    expect(cases.length).toBeGreaterThan(10);
+    const c = card();
+    for (const { cidrs, everyone } of cases) {
+      expect(coversEveryone(cidrs) !== null, cidrs.join(" + ")).toBe(everyone);
+      const draft = { ...draftOf(c), enabled: true, auth_mode: "none" as const, allow: cidrs.join("\n") || "10.0.0.5", acting: "user:2" };
+      expect(emulationProblems(draft, c).some((p) => p.field === "allow_cidrs"), cidrs.join(" + ")).toBe(everyone);
+    }
   });
 
   it("saves what the card holds", () => {

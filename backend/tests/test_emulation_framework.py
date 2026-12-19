@@ -470,3 +470,24 @@ async def test_a_key_owned_by_an_admin_is_flagged_like_an_admin_user(app, admin_
     for key, unrestricted in ((await make_api_key("admins"), True), (await make_api_key("users", user_id=user["id"]), False)):
         assert (await _put(admin_client, "wyoming", allow_cidrs=["10.0.0.5"], acting_kind="key", acting_api_key_id=key["id"])).status_code == 200
         assert (await _card(admin_client, "wyoming"))["acting_unrestricted"] is unrestricted, key["name"]
+
+
+def _everyone_cases() -> list[dict]:
+    import json
+    from pathlib import Path
+
+    return json.loads((Path(__file__).parent / "data" / "allow_list_everyone.json").read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", _everyone_cases(), ids=lambda c: " + ".join(c["cidrs"]) or "empty")
+def test_without_a_key_the_whole_allow_list_must_not_admit_everyone(case):
+    from app.services.emulation.config import SettingsProblem, check_cidrs, covers_everyone, normalise_cidr
+
+    assert (covers_everyone([normalise_cidr(c) for c in case["cidrs"]]) is not None) is case["everyone"]
+    if case["everyone"]:
+        with pytest.raises(SettingsProblem) as problem:
+            check_cidrs(case["cidrs"], "none")
+        assert problem.value.field == "allow_cidrs" and "every" in problem.value.message
+    else:
+        check_cidrs(case["cidrs"], "none")
+    check_cidrs(case["cidrs"], "api_key")  # with a key required, an open list is the admin's choice

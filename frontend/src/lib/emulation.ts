@@ -58,6 +58,69 @@ export function cidrProblem(value: string): string {
   return "";
 }
 
+function ipv4Value(text: string): bigint | null {
+  if (!IPV4.test(text)) return null;
+  return text.split(".").reduce((value, part) => (value << 8n) | BigInt(Number(part)), 0n);
+}
+
+function ipv6Value(text: string): bigint | null {
+  let head = text;
+  const last = text.slice(text.lastIndexOf(":") + 1);
+  if (last.includes(".")) {
+    const v4 = ipv4Value(last);
+    if (v4 === null) return null;
+    head = `${text.slice(0, text.lastIndexOf(":") + 1)}${(v4 >> 16n).toString(16)}:${(v4 & 0xffffn).toString(16)}`;
+  }
+  const halves = head.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const missing = 8 - left.length - right.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
+  let value = 0n;
+  for (const group of [...left, ...Array<string>(halves.length === 2 ? missing : 0).fill("0"), ...right]) {
+    if (!/^[0-9a-f]{1,4}$/i.test(group)) return null;
+    value = (value << 16n) | BigInt(parseInt(group, 16));
+  }
+  return value;
+}
+
+const MAPPED = 0xffffn << 32n; // ::ffff:0:0/96, IPv4 addresses on a dual-stack socket
+
+/** An allow-list entry as the range of addresses it admits ([family, first, last]); IPv4-mapped IPv6 networks count as
+ * the IPv4 networks they are, host bits are ignored (the server stores 10.0.0.0/8 for 10.0.0.1/8). */
+function cidrRange(value: string): [4 | 6, bigint, bigint] | null {
+  const [address, prefix] = value.split("/");
+  let family: 4 | 6 = address.includes(":") ? 6 : 4;
+  let ip = family === 4 ? ipv4Value(address) : ipv6Value(address);
+  let length = prefix === undefined ? (family === 4 ? 32 : 128) : Number(prefix);
+  if (ip === null || !Number.isInteger(length)) return null;
+  if (family === 6 && length >= 96 && ip >> 32n === 0xffffn) {
+    family = 4;
+    ip -= MAPPED;
+    length -= 96;
+  }
+  const size = 1n << BigInt((family === 4 ? 32 : 128) - length);
+  const first = ip - (ip % size);
+  return [family, first, first + size - 1n];
+}
+
+/** The IP version whose every address the allow-list admits as a whole, or null: 0.0.0.0/1 plus 128.0.0.0/1 is
+ * 0.0.0.0/0. The same cases as the server's `covers_everyone` (backend/tests/data/allow_list_everyone.json). */
+export function coversEveryone(cidrs: string[]): 4 | 6 | null {
+  const ranges = cidrs.map(cidrRange).filter((r): r is [4 | 6, bigint, bigint] => r !== null);
+  for (const family of [4, 6] as const) {
+    const top = (1n << BigInt(family === 4 ? 32 : 128)) - 1n;
+    let next = 0n; // the first address not admitted yet
+    for (const [, first, last] of ranges.filter((r) => r[0] === family).sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0))) {
+      if (first > next) break;
+      if (last + 1n > next) next = last + 1n;
+    }
+    if (next > top) return family;
+  }
+  return null;
+}
+
 export function emulationProblems(draft: EmulationDraft, card: Emulation, reservedPorts: number[] = []): EmulationProblem[] {
   const problems: EmulationProblem[] = [];
   const port = Number(draft.port);
@@ -67,7 +130,9 @@ export function emulationProblems(draft: EmulationDraft, card: Emulation, reserv
   const cidrs = parseCidrs(draft.allow);
   const bad = cidrs.map(cidrProblem).find(Boolean);
   if (bad) problems.push({ field: "allow_cidrs", message: bad });
-  else if (draft.auth_mode === "none" && cidrs.some((c) => /\/0$/.test(c))) problems.push({ field: "allow_cidrs", message: "Without authentication the allow-list must restrict who can connect (no /0)" });
+  else if (draft.auth_mode === "none" && coversEveryone(cidrs) !== null) {
+    problems.push({ field: "allow_cidrs", message: `Together these entries admit every IPv${coversEveryone(cidrs)} address: without authentication the allow-list must restrict who can connect` });
+  }
   if (!card.auth_modes.includes(draft.auth_mode)) problems.push({ field: "auth_mode", message: "The Wyoming protocol has no authentication: the allow-list decides who may connect" });
   if (draft.enabled && draft.auth_mode === "none") {
     if (!cidrs.length) problems.push({ field: "allow_cidrs", message: "Without authentication an allow-list is required: add the addresses that may connect (e.g. your Home Assistant's)" });

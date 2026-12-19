@@ -251,6 +251,21 @@ def check_bind_host(value: str) -> str:
         raise SettingsProblem("bind_host", "The bind address must be an IP address of this host (0.0.0.0 = every IPv4 interface, :: = every interface).") from None
 
 
+def covers_everyone(networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] | tuple) -> int | None:
+    """The IP version (4 or 6) whose every address the allow-list admits as a whole, or None: 0.0.0.0/1 plus
+    128.0.0.0/1 is 0.0.0.0/0. The frontend's coversEveryone follows the same cases (tests/data/allow_list_everyone.json)."""
+    for version in (4, 6):
+        family = [net for net in networks if net.version == version]
+        if any(net.prefixlen == 0 for net in ipaddress.collapse_addresses(family)):
+            return version
+    return None
+
+
+def everyone_problem(cidrs: list[str] | tuple[str, ...], version: int) -> str:
+    entries = ", ".join(c for c in cidrs if (":" in c) == (version == 6))
+    return f"{entries} admit every IPv{version} address: without authentication the allow-list must restrict who can connect."
+
+
 def check_cidrs(values: list[str], auth_mode: str) -> list[str]:
     if len(values) > MAX_CIDRS:
         raise SettingsProblem("allow_cidrs", f"At most {MAX_CIDRS} addresses or networks.")
@@ -262,10 +277,12 @@ def check_cidrs(values: list[str], auth_mode: str) -> list[str]:
             net = normalise_cidr(value)
         except ValueError:
             raise SettingsProblem("allow_cidrs", f"'{value}' is not an IP address or network (e.g. 192.168.1.0/24, 10.0.0.5).") from None
-        if net.prefixlen == 0 and auth_mode == AUTH_NONE:
-            raise SettingsProblem("allow_cidrs", f"'{net}' admits every address: without authentication the allow-list must restrict who can connect.")
         if str(net) not in out:
             out.append(str(net))
+    # The list as a whole, never one entry at a time: two halves admit as much as one /0.
+    version = covers_everyone([ipaddress.ip_network(c) for c in out]) if auth_mode == AUTH_NONE else None
+    if version is not None:
+        raise SettingsProblem("allow_cidrs", everyone_problem(out, version))
     return out
 
 

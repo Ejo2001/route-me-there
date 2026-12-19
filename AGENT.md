@@ -364,7 +364,9 @@ a Wyoming ASR + TTS service (`wyoming`, 10300) on ports of its own. **Every emul
 port (`test_emulation_guards`). `services/emulation/`: `config.py` (`EMULATIONS` registry: label, default port, auth
 modes (Ollama `api_key` (first-enable default) / `none`, Wyoming `none` only), pydantic options per kind with `extra=
 "forbid"`; `check_config` / `check_cidrs` / `check_bind_host` raise `SettingsProblem(field, message)` → FastAPI-style
-422 `detail` list; enabling with `none` needs a non-empty allow-list (no `/0`) **and** an acting identity; a port of
+422 `detail` list; enabling with `none` needs a non-empty allow-list that as a whole does not admit every IPv4 or IPv6 address
+(`covers_everyone`: collapsed per family, so `0.0.0.0/1` + `128.0.0.0/1` is `/0`; also checked at apply; the frontend's
+`coversEveryone` runs the same cases, `backend/tests/data/allow_list_everyone.json`) **and** an acting identity; a port of
 RMT's own or another enabled emulation's on an overlapping address is refused; the PUT merges `options` over the
 stored ones), `manager.py` (`EmulationManager`, `app.state.emulations`, created in `bootstrap.start_services` (whose
 `start()` is wrapped: an emulation never stops RMT starting) after

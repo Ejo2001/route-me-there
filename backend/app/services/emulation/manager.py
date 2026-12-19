@@ -25,7 +25,7 @@ from typing import Any, Callable
 from sqlalchemy import select
 
 from app.db.models import EmulationSettings
-from app.services.emulation.config import EMULATIONS, EmulationConfig, config_from_row
+from app.services.emulation.config import AUTH_NONE, EMULATIONS, EmulationConfig, config_from_row, covers_everyone, everyone_problem
 from app.services.emulation.listeners import bind_error, bind_socket
 from app.services.event_bus import make_event
 
@@ -115,6 +115,9 @@ class EmulationManager:
         what = self._reserved().get(config.port)
         if what is not None:
             return f"Port {config.port} is RMT's own {what}: this emulation stays off until you choose another port."
+        version = covers_everyone(config.networks) if config.auth_mode == AUTH_NONE else None
+        if version is not None:  # a row saved by an older build, or edited by hand
+            return f"{everyone_problem(config.allow_cidrs, version)} This emulation stays off until the list is narrowed."
         return None
 
     async def notify_changed(self) -> None:
