@@ -56,6 +56,14 @@ log = logging.getLogger("rmt.emulation")
 
 SOURCE = "wyoming"
 WRITE_TIMEOUT_SECONDS = 30.0
+# Every code a streamed reply's log row may carry as `detail.stopped` (a Stop's code, a refusal, RMT's own ending):
+# the Logs page has a sentence for each (frontend SpeechSessionTable STOPPED; tests/test_emulation_guards.py keeps
+# this list complete).
+STOP_CODES = frozenset({
+    "timeout", "malformed_event", "stopped", "session_too_long", "quota_exceeded", "not_permitted", "refused", "no_model",
+    "routing_error", "upstream_error", "unsupported_audio", "format_changed", "audio_too_long", "bad_audio_format",
+    "internal_error", "access_removed", "shutting_down",
+})
 # The last word to a client whose connection RMT ends (an error event) waits no longer than this.
 FAREWELL_SECONDS = 2.0
 # Why RMT itself ended a connection (TcpServer.cut_reason) -> the reply's status, the client's text and error code.

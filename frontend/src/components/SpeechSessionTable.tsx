@@ -1,7 +1,15 @@
 import type { SpeechSessionDetail } from "@/lib/api";
 import { formatMs } from "@/lib/utils";
 
+// Every code the server may store (wyoming_server.STOP_CODES; src/test/logs-page.test.tsx keeps them in step).
 const STOPPED: Record<string, string> = {
+  timeout: "the connection was idle too long, or open too long",
+  malformed_event: "the client sent an event that breaks the Wyoming format",
+  stopped: "the connection ended",
+  bad_audio_format: "the client's audio format was not usable",
+  no_model: "no voice was available to the account the service acts as",
+  refused: "the account the service acts as was refused",
+  routing_error: "no rule could route a sentence",
   session_too_long: "the reply was longer than the emulation's limits",
   quota_exceeded: "a quota ran out",
   not_permitted: "the identity was no longer allowed",

@@ -225,3 +225,21 @@ def test_the_kiosk_hides_the_source_of_a_request_together_with_the_models():
     assert "source" not in KioskPrivacy(row).event({"type": "REQUEST_STARTED", "endpoint": "chat", "model": "m", "source": "ollama"})
     row.kiosk_show_models = True
     assert KioskPrivacy(row).event(speech)["source"] == "wyoming"
+
+
+async def test_the_logs_source_filter_v1_means_no_emulation(app, admin_client, make_backend, make_route, fake_transport):
+    llm, _ = await _server(make_backend, fake_transport, "box")
+    await make_route(public_model_name="m", primary_backend_id=llm["id"], primary_upstream_model="m")
+    await _run(app)
+    await _run(app, source="ollama", request_id="req-2")
+    await _settled(app)
+
+    async def sources(query: str) -> list:
+        resp = await admin_client.get(f"/api/admin/logs{query}")
+        assert resp.status_code == 200, resp.text
+        return [item["source"] for item in resp.json()["items"]]
+
+    assert sorted(await sources(""), key=str) == [None, "ollama"]
+    assert await sources("?source=v1") == [None]
+    assert await sources("?source=ollama") == ["ollama"]
+    assert await sources("?source=wyoming") == []

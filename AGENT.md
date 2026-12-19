@@ -435,7 +435,8 @@ Float WAV: `valid()` on its format, NaN = silence, ±inf clamped (`pcm.float32_t
 `wyoming==1.11.0` (Home Assistant's pins). UI: `components/EmulationSection.tsx` (cards, `lib/emulation.ts`
 `emulationProblems` / `exposureLines` (incl. the Docker userland-proxy / rootless gateway-IP note; the admin warning is
 `actingWarning` of the draft's choice: an admin user or a key an admin owns, never the saved `acting_unrestricted`) / `statusSummary` /
-`speakerWarnings`), logs *via Ollama/Wyoming* badge + Source filter + `SpeechSessionTable`, topology `backend-source-*`
+`speakerWarnings`), logs *via Ollama/Wyoming* badge + Source filter (`v1` = `source IS NULL`) + `SpeechSessionTable` (a `STOPPED` sentence
+for every `wyoming_server.STOP_CODES` entry; guarded both ways: `test_emulation_guards.py`, `src/test/logs-page.test.tsx`), topology `backend-source-*`
 chip, activity feed only for `EMULATION_STATUS` with `changed: true`. Guide: `docs/HOME_ASSISTANT.md`.
 
 ### State shared via `app.state`

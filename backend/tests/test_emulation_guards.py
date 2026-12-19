@@ -91,3 +91,25 @@ def test_a_development_database_gains_the_identity_reference_and_the_save_counte
         setattr(stored, name, value)
     stored.allow_cidrs = ["10.0.0.5/32"]
     assert config_from_row("wyoming", stored).identity_missing is True
+
+
+def test_every_code_a_speech_session_may_be_stopped_with_is_listed():
+    """`detail.stopped` comes from a Stop's code, a refusal code or RMT's own ending of a connection; each must be in
+    STOP_CODES, which the Logs page has a sentence for (frontend/src/test/logs-page.test.tsx checks that side)."""
+    from app.services.emulation.wyoming_server import CUT_SHORT, STOP_CODES
+
+    tree = ast.parse((EMULATION / "wyoming_server.py").read_text(encoding="utf-8"))
+
+    def constants(node) -> set[str]:
+        return {n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+
+    found: set[str] = set(CUT_SHORT)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Stop" and len(node.args) > 1:
+            found |= constants(node.args[1])
+        elif isinstance(node, ast.Assign) and any(getattr(t, "attr", "") == "stopped" for t in node.targets):
+            if isinstance(node.value, ast.Tuple) and len(node.value.elts) == 2:
+                found |= constants(node.value.elts[1])
+        elif isinstance(node, ast.FunctionDef) and node.name == "_refusal_code":
+            found |= {c for r in ast.walk(node) if isinstance(r, ast.Return) for c in constants(r)}
+    assert found == set(STOP_CODES), (found - STOP_CODES, STOP_CODES - found)
