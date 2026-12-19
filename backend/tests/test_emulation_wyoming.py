@@ -298,6 +298,22 @@ async def test_a_pause_inside_a_reply_waits_longer_than_one_outside(app, admin_c
         closed = await client.read()
     assert gap.timeouts[1] == 30 and closed.type == "error" and Error.from_event(closed).code == "timeout"
 
+    # a reply cut off by its own idle limit is logged as such
+    async with asyncio.timeout(5):
+        while server.active_connections:
+            await asyncio.sleep(0.01)
+    gap = _Gap(monkeypatch, at=3, seconds=500)
+    async with Client(port) as client:
+        await client.send(SynthesizeStart(), SynthesizeChunk(text=FIRST))
+        events = await client.until("audio-stop")
+        closed = await client.read()
+    assert Error.from_event(closed).code == "timeout"
+    async with asyncio.timeout(5):
+        while not [r for r in await _logs(app) if r.status_code == 408]:
+            await asyncio.sleep(0.05)
+    row = [r for r in await _logs(app) if r.status_code == 408][0]
+    assert row.detail["stopped"] == "timeout" and row.detail["count"] == 1
+
 
 async def test_a_session_keeps_its_server_and_converts_a_fallback_with_another_rate(app, admin_client, make_backend, make_route, fake_transport):
     port, _, _, _ = await _setup(admin_client, make_backend, fake_transport)

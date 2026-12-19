@@ -194,6 +194,9 @@ class Connection:
                     return
                 await self.handle(event)
         except Stop as stop:
+            if self.session is not None and self.session.stopped is None:
+                # a reply ended by the connection's own limits (idle, total time, a malformed event): logged as such
+                self.session.stopped = (408 if stop.code == "timeout" else 400, stop.code or "stopped")
             if stop.code:
                 await send_error(self.writer, stop.text, stop.code)
         except ClientGone:
@@ -273,7 +276,10 @@ class Connection:
                 "name": PROGRAM, "attribution": ATTRIBUTION, "installed": True, "description": "Text to speech routed by Route Me There",
                 "version": version, "voices": voices, "supports_synthesize_streaming": bool(options.synthesize_streaming),
             })
-        _INFO_CACHE[key] = (time.monotonic(), info)
+        now = time.monotonic()
+        for stale in [k for k, (at, _) in _INFO_CACHE.items() if now - at >= INFO_CACHE_SECONDS]:
+            del _INFO_CACHE[stale]
+        _INFO_CACHE[key] = (now, info)
         return info
 
     # ------------------------------------------------------------------ routing
