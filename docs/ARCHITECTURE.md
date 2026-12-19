@@ -709,7 +709,9 @@ delete / blobs, is a 501. The full mapping table is in `ollama_codec.py`'s docst
 
 **Wyoming** (`wyoming_server.py`, `wyoming_codec.py`, `pcm.py`; Wyoming 1.12.0, Home Assistant pins 1.11.0). In-house,
 not the `wyoming` library, whose reads are unbounded: one header line of at most 16 KiB, `data_length` up to 64 KiB,
-`payload_length` up to 1 MiB, idle and total deadlines, malformed input ending only its connection. `describe` lists
+`payload_length` up to 1 MiB, events read ahead of a busy handler capped at 2 MiB (then RMT stops reading and TCP holds
+the peer back; event types RMT does not handle are dropped as read), idle and total deadlines, malformed input ending
+only its connection. `describe` lists
 the speech to text models and voices the acting identity may use (languages from Piper-style names or the configured
 lists; speakers from `voice_speakers`). Speech to text: the recorded PCM (capped) as a WAV upload
 (`multipart.upload_from_bytes`) to `audio.transcriptions`. Text to speech: `audio.speech` asking for WAV, read as it

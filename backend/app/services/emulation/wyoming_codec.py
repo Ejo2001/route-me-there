@@ -40,6 +40,8 @@ class Event:
     type: str
     data: dict[str, Any] = field(default_factory=dict)
     payload: bytes | None = None
+    # Bytes it took on the wire (header line, data segment, payload): what a queue of read-ahead events holds.
+    size: int = 0
 
 
 def _json_object(raw: bytes, what: str) -> dict[str, Any]:
@@ -92,7 +94,7 @@ async def read_event(reader: asyncio.StreamReader) -> Event | None:
         payload = await reader.readexactly(payload_length) if payload_length else None
     except asyncio.IncompleteReadError:
         raise MalformedEvent("the connection closed inside an event") from None
-    return Event(kind, data, payload)
+    return Event(kind, data, payload, len(line) + data_length + payload_length)
 
 
 def encode_event(kind: str, data: dict[str, Any] | None = None, payload: bytes | None = None) -> bytes:

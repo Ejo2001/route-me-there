@@ -406,7 +406,8 @@ Ollama NDJSON (tool calls complete in a `done: false` line, final metrics line, 
 pull of a visible model = Ollama's "already present" lines, else 501; push / create / copy / delete / blobs 501;
 `v1_proxy._route_while_connected(request, proxy_request, engine)` (499 on hang-up). **Wyoming** (`wyoming_server.py`,
 `wyoming_codec.py`, `pcm.py`; in-house, the `wyoming` library's reads are unbounded): `read_event` is the only reader
-(header ≤ 16 KiB, data ≤ 64 KiB, payload ≤ 1 MiB; a static test keeps it so), a reader task feeds a bounded queue,
+(header ≤ 16 KiB, data ≤ 64 KiB, payload ≤ 1 MiB; a static test keeps it so), a reader task feeds `EventQueue` (≤ `QUEUE_BYTES` 2 MiB and 256 events: when full it stops reading, TCP backpressure;
+event types outside `HANDLED_EVENTS` are dropped as read),
 `wait_event` / `clock` are module level so tests can stand in a clock; idle timeout `idle_timeout_s`, inside a session
 `session_idle_timeout_s`, total `max_connection_s`; `route()` cancels routing when the peer closes. STT: PCM capped
 (`max_audio_seconds`, `MAX_UPLOAD_MB`) → `wav_file` → `multipart.upload_from_bytes` → `audio.transcriptions`. TTS:

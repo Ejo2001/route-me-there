@@ -425,6 +425,38 @@ async def test_malformed_and_oversized_input_ends_the_connection_never_the_liste
     assert status["state"] == "listening" and status["last_rejected"]["reason"] == "too many connections"
 
 
+async def test_a_busy_connection_holds_a_few_mib_and_slows_its_peer_down(app, admin_client, make_backend, fake_transport, monkeypatch):
+    """While the handler waits (a slow or sleeping text to speech server), the reader stops once the events read ahead
+    reach QUEUE_BYTES: TCP then holds the peer back. Event types RMT does not handle are never kept."""
+    port, _, f_tts, _ = await _setup(admin_client, make_backend, fake_transport)
+    f_tts.ttfb = 8.0
+    made = []
+    original = wyoming_server.Connection.__init__
+
+    def record(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(wyoming_server.Connection, "__init__", record)
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    fmt = {"rate": 16000, "width": 2, "channels": 1}
+    writer.write(encode_event("synthesize", {"text": "Hello there."}) + encode_event("transcribe") + encode_event("audio-start", fmt))
+    chunk, junk = encode_event("audio-chunk", fmt, bytes(1024 * 1024)), encode_event("x-junk", None, bytes(1024 * 1024))
+    for i in range(40):
+        writer.write(chunk if i % 2 else junk)
+    try:
+        await asyncio.wait_for(writer.drain(), 3)
+        stalled = False
+    except asyncio.TimeoutError:
+        stalled = True
+    await asyncio.sleep(0.3)
+    connection = made[0]
+    assert stalled, "RMT kept reading everything the peer sent"
+    assert 0 < connection.events.bytes <= wyoming_server.QUEUE_BYTES
+    assert "x-junk" not in {event.type for event in connection.events.pending() if event is not None}
+    writer.transport.abort()
+
+
 async def test_only_what_the_acting_identity_may_use_is_offered_and_routed(app, admin_client, make_backend, fake_transport):
     user = await _user(admin_client, allowed_models=["kokoro"])
     port, f_stt, f_tts, _ = await _setup(admin_client, make_backend, fake_transport, acting={"acting_kind": "user", "acting_user_id": user["id"]})

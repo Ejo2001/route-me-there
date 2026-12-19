@@ -26,6 +26,7 @@ import json
 import logging
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,7 +63,16 @@ AUDIO_CHUNK_BYTES = 2048
 MAX_TRANSCRIPT_BYTES = 1024 * 1024
 ATTRIBUTION = {"name": "Route Me There", "url": "https://github.com/Ejo2001/route-me-there"}
 PROGRAM = "Route Me There"
+# Events read ahead of the handler (it may be waiting minutes for a server being woken): at most this many bytes, so
+# one connection holds a few MiB at most (this, one event being read, the StreamReader's buffer). Above it the reader
+# stops and TCP holds the peer back. One event is always admitted, so the largest allowed one passes.
+QUEUE_BYTES = 2 * 1024 * 1024
 EVENT_QUEUE = 256
+# What the handler acts on; anything else is dropped as it is read, never queued.
+HANDLED_EVENTS = frozenset({
+    "ping", "describe", "transcribe", "audio-start", "audio-chunk", "audio-stop", "synthesize", "synthesize-start",
+    "synthesize-chunk", "synthesize-stop",
+})
 # The clock and the wait for the client's next event, module level so a test can stand in a clock of its own.
 clock = time.monotonic
 
@@ -127,13 +137,44 @@ class Session:
     stopped: tuple[int, str] | None = None
 
 
+class EventQueue:
+    """The peer's events read ahead of the handler, bounded in bytes (QUEUE_BYTES) and in number (EVENT_QUEUE): `put`
+    waits while it is full, so the reader stops reading. Items are events, a MalformedEvent or None (closed)."""
+
+    def __init__(self, max_bytes: int = QUEUE_BYTES, max_items: int = EVENT_QUEUE):
+        self.max_bytes = max_bytes
+        self.max_items = max_items
+        self.bytes = 0
+        self._items: deque[tuple[Any, int]] = deque()
+        self._changed = asyncio.Condition()
+
+    def pending(self) -> list[Any]:
+        return [item for item, _ in self._items]
+
+    async def put(self, item: Any) -> None:
+        size = item.size if isinstance(item, Event) else 0
+        async with self._changed:
+            await self._changed.wait_for(lambda: not self._items or (self.bytes + size <= self.max_bytes and len(self._items) < self.max_items))
+            self._items.append((item, size))
+            self.bytes += size
+            self._changed.notify_all()
+
+    async def get(self) -> Any:
+        async with self._changed:
+            await self._changed.wait_for(lambda: bool(self._items))
+            item, size = self._items.popleft()
+            self.bytes -= size
+            self._changed.notify_all()
+            return item
+
+
 class Connection:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, server: TcpServer):
         self.reader = reader
         self.writer = writer
         self.server = server
         self.deadline = clock() + float(server.config.options.max_connection_s)
-        self.events: asyncio.Queue = asyncio.Queue(EVENT_QUEUE)
+        self.events = EventQueue()
         self.closed = asyncio.Event()
         self.client_ip = _peer(writer)
         self.asr: dict[str, Any] = {}
@@ -155,10 +196,13 @@ class Connection:
 
     # ------------------------------------------------------------------ event loop
     async def _read(self) -> None:
-        """Every event of the peer, one after the other, into the queue (bounded: a busy handler slows the peer)."""
+        """Every event of the peer, one after the other, into the queue (bounded in bytes: a busy handler slows the
+        peer down). Events the handler would ignore are dropped here."""
         try:
             while True:
                 event = await read_event(self.reader)
+                if event is not None and event.type not in HANDLED_EVENTS:
+                    continue
                 await self.events.put(event)
                 if event is None:
                     return
