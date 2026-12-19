@@ -682,8 +682,12 @@ appear as the bridge gateway; Settings shows the last refused address to diagnos
 (a Bearer RMT key through `v1_proxy.check_key`, exactly /v1's checks) or `none`; Wyoming `none` only (the protocol has
 none). In `none` mode an allow-list and an **acting identity** (a user or an API key) are required; every request runs
 as it, reloaded each time (`access.identity_for`): a key through `check_key` (found by id, not by its secret), a user
-through `enforce_user_quotas`. A deleted identity leaves `acting_kind` set with its id NULL: requests are refused
-(fail closed). Listings (`/api/tags`, `describe`) count no use, like `/v1/models`.
+through `enforce_user_quotas`. The row found must also carry the reference stored when it was chosen
+(`acting_ref` = kind, id and creation time, `access.identity_ref`): SQLite gives a deleted row's id to the next one, and
+that newcomer never inherits the role. A deleted identity (its id NULL, or a reference that no longer matches) and a
+paused, expired or disabled one are refused on the next request (fail closed); a paused, expired or owner-disabled key
+cannot be chosen. Replicas notice a save by `revision`, raised by one in SQL on every save (never `updated_at`, which
+MySQL keeps to the second). Listings (`/api/tags`, `describe`) count no use, like `/v1/models`.
 
 **Routing.** Every request is a normal `ProxyRequest` through `RouterEngine.handle` (rules per request type, Advanced
 Settings, races, fallback, WoL), tagged `source` ("ollama" / "wyoming") on its events and log row. Fields the engine
@@ -1049,7 +1053,7 @@ revision 0008): dropping a column would break a rollback to an older RMT.
 | `gateway_settings` | one row: API access mode, model emulation, chat-content logging, endpoint alias slug, Smart Auto-Routing, kiosk options, topology lane cap | mirrored in memory by `GatewayRuntime` |
 | `request_logs` | one row per request: endpoint, requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP, the emulation it came through (`source`, 0022) and a streamed-speech session's per-sentence calls (`detail`) | prompt and response text only when *Log chat prompts & responses* is on, for chat and completions only; `detail` holds counts, timings and formats, never text |
 | `media_jobs` | video jobs started through RMT: RMT's public id, server, the server's job id, models, key, user, the target's encrypted custom headers, expiry | purged once expired |
-| `emulation_settings` | one row per emulated provider (migration 0022): enabled, bind address, port, allow-list, auth mode, acting user or key, the kind's options | no row = the kind's defaults (off); a deleted acting identity keeps `acting_kind` with a NULL id (fail closed) |
+| `emulation_settings` | one row per emulated provider (migration 0022): enabled, bind address, port, allow-list, auth mode, acting user or key, the kind's options | no row = the kind's defaults (off); a deleted acting identity keeps `acting_kind` with a NULL id, and `acting_ref` tells a reused id from the identity chosen (fail closed); `revision` counts saves |
 
 ### 3.5 The data directory
 

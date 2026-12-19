@@ -367,7 +367,8 @@ modes (Ollama `api_key` (first-enable default) / `none`, Wyoming `none` only), p
 422 `detail` list; enabling with `none` needs a non-empty allow-list (no `/0`) **and** an acting identity; a port of
 RMT's own or another enabled emulation's on an overlapping address is refused; the PUT merges `options` over the
 stored ones), `manager.py` (`EmulationManager`, `app.state.emulations`, created in `bootstrap.start_services` after
-the router engine and stopped first in `stop_services`; `reconcile()` under a lock: disabled → stop, enabled and (not
+the router engine and stopped first in `stop_services`; `reconcile()` under a lock, skipped when no row's `revision`
+(raised by one in SQL on each PUT) changed: disabled → stop, enabled and (not
 running or address changed) → bind the new socket first (`listeners.bind_socket`; RMT binds itself because uvicorn
 would `sys.exit(1)` on `EADDRINUSE`), then stop the old listener; same address → `server.configure(config)` live;
 bind errors become a status (`listeners.bind_error`: in use / below 1024 / not an address here) retried by the 30 s
@@ -381,8 +382,10 @@ an h11 protocol answering a peer outside the allow-list a fixed 403 in `connecti
 `asyncio.start_server(limit=16 KiB)`, the allow-list and the connection cap at accept (one error event, then close,
 nothing read)), `access.py` (`identity_for(state, config, token, client_ip, count_use)`: a sent Bearer key →
 `v1_proxy.check_key`; `api_key` mode without one → 401; else the acting identity reloaded per request: key by id →
-`check_key`, user → active + `enforce_user_quotas`; `acting_kind` set with its id NULL (deleted, FK SET NULL) →
-refused, never anonymous; `recheck()` = validity + `enforce_token_quotas` only, nothing counted; refusals are
+`check_key`, user → active + `enforce_user_quotas`; the row must match `acting_ref` (`identity_ref`: kind, id,
+`created_at` in UTC µs; SQLite reuses ids); `acting_kind` set with its id NULL (deleted, FK SET NULL) or no ref →
+refused, never anonymous; `recheck()` = same row (ref) + validity + `enforce_token_quotas` only, nothing counted;
+`_set_acting` refuses paused / expired / owner-disabled keys; refusals are
 `EmulationRefused(status, message, code, retry_after)`). Only the TCP peer counts (never `X-Forwarded-For`, the k8s
 ConfigMap trusts `*`). Requests are normal `ProxyRequest`s through `RouterEngine.handle` with `source` set; the engine
 fields added for this are all unset for /v1 (upgrade baseline unchanged): `source` (on events via `tags`, only when

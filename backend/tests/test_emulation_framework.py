@@ -10,7 +10,8 @@ import socket
 import httpx
 import pytest
 
-from app.services.emulation.access import EmulationRefused, identity_for
+from app.db.models import ApiKey, User
+from app.services.emulation.access import EmulationRefused, identity_for, identity_ref
 from app.services.emulation.config import config_from_row
 from app.services.emulation.listeners import bind_error
 from app.services.emulation.manager import ADMIN_ONLY_EVENTS, EmulationManager
@@ -254,15 +255,19 @@ async def test_the_acting_identity_is_checked_like_v1_and_fails_closed(app, admi
             acting_kind = None
             acting_user_id = None
             acting_api_key_id = None
+            acting_ref = None
             options = None
             updated_at = None
+            revision = 1
 
         row = Row()
         for name, value in fields.items():
             setattr(row, name, value)
         return config_from_row("ollama", row)
 
-    as_user = config(acting_kind="user", acting_user_id=user["id"])
+    async with state.db.session_factory() as session:
+        refs = {"user": identity_ref("user", await session.get(User, user["id"])), "key": identity_ref("key", await session.get(ApiKey, key["id"]))}
+    as_user = config(acting_kind="user", acting_user_id=user["id"], acting_ref=refs["user"])
     identity = await identity_for(state, as_user, None, "10.0.0.2")
     assert identity.user_id == user["id"] and identity.api_key is None
     with pytest.raises(EmulationRefused) as rpm:  # the account's own rate limit
@@ -270,7 +275,7 @@ async def test_the_acting_identity_is_checked_like_v1_and_fails_closed(app, admi
     assert rpm.value.status == 429
     assert (await identity_for(state, as_user, None, "10.0.0.2", count_use=False)).user_id == user["id"]  # a listing counts nothing
 
-    as_key = config(acting_kind="key", acting_api_key_id=key["id"])
+    as_key = config(acting_kind="key", acting_api_key_id=key["id"], acting_ref=refs["key"])
     assert (await identity_for(state, as_key, None, "10.0.0.3")).api_key_id == key["id"]
     with pytest.raises(EmulationRefused) as used_up:
         await identity_for(state, as_key, None, "10.0.0.3")
@@ -285,6 +290,102 @@ async def test_the_acting_identity_is_checked_like_v1_and_fails_closed(app, admi
     with pytest.raises(EmulationRefused) as bad:
         await identity_for(state, config(auth_mode="api_key"), "rmt-sk-nope", "10.0.0.3")
     assert bad.value.status == 401 and bad.value.code == "invalid_api_key"
+
+
+@pytest.mark.parametrize("kind", ["key", "user"])
+async def test_a_deleted_acting_identity_is_never_inherited_by_a_reused_id(app, admin_client, make_api_key, kind):
+    """SQLite gives a deleted row's id to the next one: the emulation must not start acting as that newcomer."""
+    first = await make_api_key("ha-key") if kind == "key" else await _user(admin_client, "ha-user")
+    acting = {"acting_kind": kind, f"acting_{'api_key' if kind == 'key' else 'user'}_id": first["id"]}
+    resp = await _put(admin_client, "wyoming", enabled=True, bind_host="127.0.0.1", port=free_port(), allow_cidrs=["127.0.0.1"], **acting)
+    assert resp.status_code == 200, resp.text
+    path = f"/api/admin/keys/{first['id']}" if kind == "key" else f"/api/admin/users/{first['id']}"
+    assert (await admin_client.delete(path)).status_code in (200, 204)
+    await app.state.emulations.reconcile()  # what the 30 s poll does
+    second = await make_api_key("someone-else") if kind == "key" else await _user(admin_client, "someone-else")
+    assert second["id"] == first["id"]  # the id was reused: the case this guards
+    with pytest.raises(EmulationRefused) as refused:
+        await identity_for(app.state, app.state.emulations.running["wyoming"].server.config, None, "127.0.0.1", count_use=False)
+    assert refused.value.code == "no_acting_identity"
+    card = await _card(admin_client, "wyoming")
+    assert card["identity_missing"] is True and card["acting_name"] is None
+    await _put(admin_client, "wyoming", enabled=False)
+
+
+async def test_a_session_stops_when_its_acting_key_is_replaced_under_the_same_id(app, admin_client, make_api_key):
+    from app.services.emulation.access import recheck
+
+    first = await make_api_key("ha-key")
+    assert (await _put(admin_client, "wyoming", allow_cidrs=["127.0.0.1"], acting_kind="key", acting_api_key_id=first["id"])).status_code == 200
+    config = config_from_row("wyoming", await _row(app, "wyoming"))
+    identity = await identity_for(app.state, config, None, "127.0.0.1")
+    await recheck(app.state, identity)  # still the same key: fine
+    assert (await admin_client.delete(f"/api/admin/keys/{first['id']}")).status_code in (200, 204)
+    assert (await make_api_key("someone-else"))["id"] == first["id"]
+    with pytest.raises(EmulationRefused):
+        await recheck(app.state, identity)
+
+
+async def test_a_paused_expired_or_ownerless_key_cannot_be_chosen_and_stops_the_emulation(app, admin_client, make_api_key):
+    import sqlalchemy as sa
+    from datetime import datetime, timedelta, timezone
+
+    from app.db.models import ApiKey
+
+    owner = await _user(admin_client, "owner")
+    paused = await make_api_key("paused")
+    expired = await make_api_key("expired")
+    orphan = await make_api_key("orphan", user_id=owner["id"])
+    good = await make_api_key("good")
+    assert (await admin_client.patch(f"/api/admin/keys/{paused['id']}", json={"is_active": False})).status_code == 200
+    async with app.state.db.session_factory() as session:
+        await session.execute(sa.update(ApiKey).where(ApiKey.id == expired["id"]).values(expires_at=datetime.now(timezone.utc) - timedelta(days=1)))
+        await session.commit()
+    assert (await admin_client.patch(f"/api/admin/users/{owner['id']}", json={"is_active": False})).status_code == 200
+    for key in (paused, expired, orphan):
+        resp = await _put(admin_client, "wyoming", allow_cidrs=["127.0.0.1"], acting_kind="key", acting_api_key_id=key["id"])
+        assert resp.status_code == 422 and resp.json()["detail"][0]["loc"][-1] == "acting_api_key_id", (key["name"], resp.text)
+
+    # chosen while valid, paused afterwards: the very next request is refused
+    assert (await _put(admin_client, "wyoming", allow_cidrs=["127.0.0.1"], acting_kind="key", acting_api_key_id=good["id"])).status_code == 200
+    config = config_from_row("wyoming", await _row(app, "wyoming"))
+    assert (await identity_for(app.state, config, None, "127.0.0.1", count_use=False)).api_key_id == good["id"]
+    assert (await admin_client.patch(f"/api/admin/keys/{good['id']}", json={"is_active": False})).status_code == 200
+    with pytest.raises(EmulationRefused):
+        await identity_for(app.state, config, None, "127.0.0.1", count_use=False)
+
+
+async def test_a_replica_that_missed_the_announcement_applies_two_saves_in_one_second(app, admin_client):
+    """MySQL keeps `updated_at` to the second: two saves in one second must still look different to the 30 s poll."""
+    import sqlalchemy as sa
+    from datetime import datetime, timezone
+
+    from app.db.models import EmulationSettings
+
+    other = EmulationManager(app.state, app.state.settings, replica="rmt-b")
+    same_second = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone.utc)
+
+    async def save(cidr: str) -> None:
+        assert (await _put(admin_client, "wyoming", allow_cidrs=[cidr])).status_code == 200
+        async with app.state.db.session_factory() as session:
+            await session.execute(sa.update(EmulationSettings).values(updated_at=same_second))
+            await session.commit()
+
+    await save("10.0.0.1")
+    await other.reconcile()  # no bus event reached this replica: only its poll
+    assert other.configs["wyoming"].allow_cidrs == ("10.0.0.1/32",)
+    await save("10.0.0.2")
+    await other.reconcile()
+    assert other.configs["wyoming"].allow_cidrs == ("10.0.0.2/32",)
+
+
+async def _row(app, kind: str):
+    import sqlalchemy as sa
+
+    from app.db.models import EmulationSettings
+
+    async with app.state.db.session_factory() as session:
+        return (await session.execute(sa.select(EmulationSettings).where(EmulationSettings.kind == kind))).scalar_one()
 
 
 async def test_deleting_the_acting_key_is_shown_on_the_card(app, admin_client, make_api_key):

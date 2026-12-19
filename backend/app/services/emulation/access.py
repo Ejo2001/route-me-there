@@ -5,7 +5,9 @@
 * `none` mode (the allow-list admitted the peer): a key the client still sends is checked the same way, as on /v1;
   otherwise the request runs as the emulation's acting identity, reloaded every time, so pausing, expiring or
   deleting it takes effect at once (fail closed). An acting key goes through `check_key` (found by id, not by its
-  secret); an acting user through the account checks of the live test (`enforce_user_quotas`).
+  secret); an acting user through the account checks of the live test (`enforce_user_quotas`). The row found must
+  carry the reference stored when the identity was chosen (`identity_ref`): SQLite gives a deleted row's id to the
+  next one, and that newcomer must never inherit the role.
 """
 from __future__ import annotations
 
@@ -38,6 +40,15 @@ def refused(exc: ApiKeyRejected) -> EmulationRefused:
     return EmulationRefused(exc.status or 401, exc.message, code, exc.retry_after)
 
 
+def identity_ref(kind: str, row: ApiKey | User) -> str:
+    """An acting identity that a reused id cannot fake: its kind, id and the moment its row was created (as UTC, to the
+    microsecond the database keeps). Computed from rows read back from the database, so every reader agrees."""
+    created = row.created_at
+    if created.tzinfo is not None:
+        created = created.astimezone(timezone.utc).replace(tzinfo=None)
+    return f"{kind}:{row.id}:{created.isoformat(timespec='microseconds')}"
+
+
 def bearer_token(header: str | None) -> str | None:
     scheme, _, token = (header or "").partition(" ")
     return token.strip() if scheme.lower() == "bearer" and token.strip() else None
@@ -54,12 +65,12 @@ async def identity_for(state, config: EmulationConfig, token: str | None, client
                 raise EmulationRefused(401, "Missing API key. Use 'Authorization: Bearer rmt-sk-...'.", "missing_api_key")
             if config.acting_kind == "key" and config.acting_api_key_id is not None:
                 key = await session.get(ApiKey, config.acting_api_key_id)
-                if key is None:
+                if key is None or identity_ref("key", key) != config.acting_ref:
                     raise _identity_gone(config)
                 return await check_key(session, key, limiter, client_ip, count_use)
             if config.acting_kind == "user" and config.acting_user_id is not None:
                 user = await session.get(User, config.acting_user_id)
-                if user is None:
+                if user is None or identity_ref("user", user) != config.acting_ref:
                     raise _identity_gone(config)
                 if not user.is_active:
                     raise EmulationRefused(403, "The account this emulation acts as is disabled.", "account_disabled")
@@ -80,11 +91,15 @@ async def recheck(state, identity: ClientIdentity) -> None:
             key = user = None
             if identity.api_key is not None:
                 key = await session.get(ApiKey, identity.api_key.id)
+                if key is not None and identity_ref("key", key) != identity_ref("key", identity.api_key):
+                    key = None  # deleted, and its id given to another key since: not the key this session runs as
                 checked = await check_key(session, key, limiter, identity.client_ip, count_use=False)
                 user = checked.user
             elif identity.user is not None:
                 user = await session.get(User, identity.user.id)
-                if user is None or not user.is_active:
+                if user is None or identity_ref("user", user) != identity_ref("user", identity.user):
+                    raise EmulationRefused(403, "The account this emulation acts as was deleted.", "no_acting_identity")
+                if not user.is_active:
                     raise EmulationRefused(403, "The account this emulation acts as is disabled.", "account_disabled")
             await enforce_token_quotas(limiter, session, key, user)
     except ApiKeyRejected as exc:

@@ -118,7 +118,8 @@ class EmulationManager:
             except Exception:  # pragma: no cover - the database is away: keep what runs, try again on the next poll
                 log.warning("emulation settings could not be read; listeners left as they are", exc_info=True)
                 return
-            signature = tuple(sorted((kind, row.updated_at) for kind, row in rows.items()))
+            # The save counter, never `updated_at` (second precision on MySQL: two saves in one second look alike).
+            signature = tuple(sorted((kind, row.revision) for kind, row in rows.items()))
             retry = any(s["state"] == "error" for s in self.status.values())
             if not force and signature == self._signature and not retry:
                 return

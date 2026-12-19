@@ -55,3 +55,39 @@ def test_protocol_clients_are_test_dependencies_only():
     lock = (BACKEND / "uv.lock").read_text(encoding="utf-8")
     for name, version in DEV_ONLY.items():
         assert f'name = "{name}"\nversion = "{version}"' in lock, name
+
+
+def test_a_development_database_gains_the_identity_reference_and_the_save_counter(tmp_path):
+    """A table made by an earlier build of 0022 gets `acting_ref` and `revision` at startup; its acting identity has no
+    reference yet, so it fails closed until an admin picks it again."""
+    import sqlalchemy as sa
+
+    from app.db.schema_sync import apply_0022
+
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'dev.db'}")
+    with engine.begin() as conn:
+        for table in ("users", "api_keys", "request_logs"):
+            conn.exec_driver_sql(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+        conn.exec_driver_sql(
+            "CREATE TABLE emulation_settings (id INTEGER PRIMARY KEY, kind VARCHAR(32) NOT NULL, enabled BOOLEAN NOT NULL, bind_host VARCHAR(64) NOT NULL,"
+            " port INTEGER NOT NULL, allow_cidrs JSON NOT NULL, auth_mode VARCHAR(16) NOT NULL, acting_kind VARCHAR(8), acting_user_id INTEGER,"
+            " acting_api_key_id INTEGER, options JSON, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL)"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO emulation_settings (kind, enabled, bind_host, port, allow_cidrs, auth_mode, acting_kind, acting_user_id, created_at, updated_at)"
+            " VALUES ('wyoming', 1, '0.0.0.0', 10300, '[\"10.0.0.5/32\"]', 'none', 'user', 1, '2026-12-18 10:00:00', '2026-12-18 10:00:00')"
+        )
+        apply_0022(conn)
+        apply_0022(conn)  # idempotent
+        row = conn.execute(sa.text("SELECT * FROM emulation_settings")).mappings().one()
+    engine.dispose()
+    assert row["revision"] == 0 and row["acting_ref"] is None
+
+    class Row:
+        pass
+
+    stored = Row()
+    for name, value in row.items():
+        setattr(stored, name, value)
+    stored.allow_cidrs = ["10.0.0.5/32"]
+    assert config_from_row("wyoming", stored).identity_missing is True

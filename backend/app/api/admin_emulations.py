@@ -3,13 +3,17 @@ until an admin turns it on. A save is applied at once on this replica (the liste
 announced to the others (services/emulation/manager.py). Admin only, and only on the admin listener."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin
+from app.api.v1_proxy import _aware
 from app.api.schemas import EmulationList, EmulationOut, EmulationStatusOut, EmulationUpdate
 from app.db.models import ApiKey, EmulationSettings, User
+from app.services.emulation.access import identity_ref
 from app.services.emulation.config import EMULATIONS, SettingsProblem, check_bind_host, check_cidrs, check_config, config_from_row
 
 router = APIRouter(prefix="/api/admin/emulations", tags=["admin:emulations"], dependencies=[Depends(require_admin)])
@@ -23,21 +27,25 @@ async def _rows(session: AsyncSession) -> dict[str, EmulationSettings]:
 async def _out(request: Request, session: AsyncSession, kind: str, row: EmulationSettings | None) -> EmulationOut:
     spec = EMULATIONS[kind]
     config = config_from_row(kind, row)
-    name, unrestricted = None, False
+    name, unrestricted, missing = None, False, config.identity_missing
     if config.acting_kind == "user" and config.acting_user_id is not None:
         user = await session.get(User, config.acting_user_id)
-        if user is not None:
+        if user is not None and identity_ref("user", user) == config.acting_ref:
             name, unrestricted = user.username, user.is_admin
+        else:
+            missing = True  # deleted, and maybe its id given to someone else since
     elif config.acting_kind == "key" and config.acting_api_key_id is not None:
         key = await session.get(ApiKey, config.acting_api_key_id)
-        if key is not None:
+        if key is not None and identity_ref("key", key) == config.acting_ref:
             name = key.name
+        else:
+            missing = True
     manager = request.app.state.emulations
     return EmulationOut(
         kind=kind, label=spec.label, enabled=config.enabled, bind_host=config.bind_host, port=config.port, default_port=spec.default_port,
         allow_cidrs=list(config.allow_cidrs), auth_mode=config.auth_mode, auth_modes=list(spec.auth_modes), acting_kind=config.acting_kind,
         acting_user_id=config.acting_user_id, acting_api_key_id=config.acting_api_key_id, acting_name=name, acting_unrestricted=unrestricted,
-        identity_missing=config.identity_missing, options=config.options.model_dump(),
+        identity_missing=missing, options=config.options.model_dump(),
         status=[EmulationStatusOut(**status) for status in manager.replica_statuses(kind)], updated_at=row.updated_at if row else None,
     )
 
@@ -60,7 +68,7 @@ async def update_emulation(kind: str, body: EmulationUpdate, request: Request, s
     rows = await _rows(session)
     row = rows.get(kind)
     if row is None:
-        row = EmulationSettings(kind=kind, enabled=False, bind_host="0.0.0.0", port=spec.default_port, allow_cidrs=[], auth_mode=spec.default_auth)
+        row = EmulationSettings(kind=kind, enabled=False, bind_host="0.0.0.0", port=spec.default_port, allow_cidrs=[], auth_mode=spec.default_auth, revision=0)
         session.add(row)
     given = body.model_fields_set
     try:
@@ -94,6 +102,8 @@ async def update_emulation(kind: str, body: EmulationUpdate, request: Request, s
     except SettingsProblem as exc:
         await session.rollback()
         raise _problem(exc) from None
+    # In SQL, so two saves (on two replicas, or within MySQL's one second of `updated_at`) never share a revision.
+    row.revision = EmulationSettings.revision + 1 if row.id is not None else 1
     await session.commit()
     await session.refresh(row)
     await request.app.state.emulations.notify_changed()
@@ -102,7 +112,7 @@ async def update_emulation(kind: str, body: EmulationUpdate, request: Request, s
 
 async def _set_acting(session: AsyncSession, row: EmulationSettings, body: EmulationUpdate) -> None:
     if body.acting_kind is None:
-        row.acting_kind, row.acting_user_id, row.acting_api_key_id = None, None, None
+        row.acting_kind, row.acting_user_id, row.acting_api_key_id, row.acting_ref = None, None, None, None
         return
     if body.acting_kind == "user":
         user = await session.get(User, body.acting_user_id) if body.acting_user_id is not None else None
@@ -110,12 +120,20 @@ async def _set_acting(session: AsyncSession, row: EmulationSettings, body: Emula
             raise SettingsProblem("acting_user_id", "Choose an existing user to act as.")
         if not user.is_active:
             raise SettingsProblem("acting_user_id", f"The account '{user.username}' is disabled.")
-        row.acting_kind, row.acting_user_id, row.acting_api_key_id = "user", user.id, None
+        row.acting_kind, row.acting_user_id, row.acting_api_key_id, row.acting_ref = "user", user.id, None, identity_ref("user", user)
         return
     key = await session.get(ApiKey, body.acting_api_key_id) if body.acting_api_key_id is not None else None
     if key is None:
         raise SettingsProblem("acting_api_key_id", "Choose an existing API key to act as.")
-    row.acting_kind, row.acting_user_id, row.acting_api_key_id = "key", None, key.id
+    # The checks every use of the key makes (v1_proxy.check_key): a key that would refuse every request is no choice.
+    if not key.is_active:
+        raise SettingsProblem("acting_api_key_id", f"The API key '{key.name}' is paused or revoked.")
+    expires = _aware(key.expires_at)
+    if expires is not None and expires <= datetime.now(timezone.utc):
+        raise SettingsProblem("acting_api_key_id", f"The API key '{key.name}' has expired.")
+    if key.user is not None and not key.user.is_active:
+        raise SettingsProblem("acting_api_key_id", f"The account owning the API key '{key.name}' is disabled.")
+    row.acting_kind, row.acting_user_id, row.acting_api_key_id, row.acting_ref = "key", None, key.id, identity_ref("key", key)
 
 
 def _options_problem(exc: ValueError) -> SettingsProblem:

@@ -376,7 +376,10 @@ def apply_0022(conn: Connection) -> None:
         conn, "request_logs",
         [sa.Column("source", sa.String(length=32), nullable=True), sa.Column("detail", sa.JSON(), nullable=True)],
     )
+    # The acting identity's stable reference and the save counter (see models.EmulationSettings).
+    later = [sa.Column("acting_ref", sa.String(length=64), nullable=True), sa.Column("revision", sa.Integer(), nullable=False, server_default="0")]
     if sa.inspect(conn).has_table("emulation_settings"):
+        _add_columns(conn, "emulation_settings", later)  # a table made by a development build before these columns
         return
     metadata = sa.MetaData()
     for referenced in ("users", "api_keys"):  # stand-ins so the foreign keys compile
@@ -393,6 +396,7 @@ def apply_0022(conn: Connection) -> None:
         sa.Column("acting_kind", sa.String(length=8), nullable=True),
         sa.Column("acting_user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
         sa.Column("acting_api_key_id", sa.Integer(), sa.ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True),
+        *later,
         sa.Column("options", sa.JSON(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),

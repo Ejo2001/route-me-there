@@ -248,7 +248,7 @@ class Connection:
 
     async def info(self) -> dict[str, Any]:
         config = self.config
-        key = (config.acting_kind, config.acting_user_id, config.acting_api_key_id, config.updated_at, id(self.state))
+        key = (config.kind, config.revision, config.acting_ref, id(self.state))
         cached = _INFO_CACHE.get(key)
         if cached is not None and time.monotonic() - cached[0] < INFO_CACHE_SECONDS:
             return cached[1]

@@ -148,8 +148,11 @@ class EmulationConfig:
     acting_kind: str | None = None
     acting_user_id: int | None = None
     acting_api_key_id: int | None = None
+    # `access.identity_ref` of the acting identity when it was chosen; a row with another reference is someone else.
+    acting_ref: str | None = None
     options: Any = None
     updated_at: datetime | None = None
+    revision: int = 0
     networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = field(default=(), compare=False)
 
     @property
@@ -158,11 +161,12 @@ class EmulationConfig:
 
     @property
     def identity_missing(self) -> bool:
-        """An acting identity was chosen and has since been deleted (its id went NULL): fail closed."""
+        """An acting identity was chosen and has since been deleted (its id went NULL), or it has no reference to tell
+        it from a later row under the same id: fail closed."""
         if self.acting_kind == "user":
-            return self.acting_user_id is None
+            return self.acting_user_id is None or not self.acting_ref
         if self.acting_kind == "key":
-            return self.acting_api_key_id is None
+            return self.acting_api_key_id is None or not self.acting_ref
         return False
 
     def allows(self, host: str | None) -> bool:
@@ -219,8 +223,8 @@ def config_from_row(kind: str, row: Any | None) -> EmulationConfig:
         kind=kind, enabled=bool(row.enabled), bind_host=row.bind_host or "0.0.0.0", port=int(row.port or spec.default_port),
         allow_cidrs=cidrs, auth_mode=row.auth_mode if row.auth_mode in spec.auth_modes else spec.auth_modes[0],
         acting_kind=row.acting_kind if row.acting_kind in ACTING_KINDS else None, acting_user_id=row.acting_user_id,
-        acting_api_key_id=row.acting_api_key_id, options=options_for(kind, row.options), updated_at=row.updated_at,
-        networks=tuple(networks),
+        acting_api_key_id=row.acting_api_key_id, acting_ref=row.acting_ref, options=options_for(kind, row.options),
+        updated_at=row.updated_at, revision=int(row.revision or 0), networks=tuple(networks),
     )
 
 

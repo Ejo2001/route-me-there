@@ -547,6 +547,12 @@ class EmulationSettings(Base):
     acting_kind: Mapped[str | None] = mapped_column(String(8), nullable=True)
     acting_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     acting_api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True)
+    # The acting identity as it was chosen (`access.identity_ref`: kind, id and when its row was created). SQLite gives
+    # a deleted row's id to the next row, which never has this reference: the emulation fails closed instead.
+    acting_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Raised by one in SQL on every save, so no two saves look alike (MySQL keeps `updated_at` to the second): what
+    # every replica's poll compares.
+    revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     # The kind's own settings, versioned ({"v": 1, ...}); NULL = its defaults.
     options: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
