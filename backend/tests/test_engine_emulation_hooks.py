@@ -210,3 +210,18 @@ async def test_the_request_log_api_shows_and_filters_the_source(app, admin_clien
     for source, expected in (("ollama", ["req-2"]), ("wyoming", ["sess"]), ("v1", ["req-1"])):
         items = (await admin_client.get("/api/admin/logs", params={"source": source})).json()["items"]
         assert [i["request_id"] for i in items] == expected, source
+
+
+def test_the_kiosk_hides_the_source_of_a_request_together_with_the_models():
+    """"via Wyoming" says a request is speech as plainly as its endpoint: with "show models" off neither reaches the
+    kiosk (live events and the in-flight snapshot both go through KioskPrivacy.event)."""
+    from app.api.kiosk import KioskPrivacy
+    from app.db.models import GatewaySettings
+
+    row = GatewaySettings(kiosk_show_models=False, kiosk_show_users=True, kiosk_shown_users=[], kiosk_show_keys=False, kiosk_hidden_keys=[])
+    speech = {"type": "ROUTE_DECISION", "endpoint": "audio.speech", "model": "kokoro", "source": "wyoming"}
+    hidden = KioskPrivacy(row).event(speech)
+    assert "source" not in hidden and "endpoint" not in hidden
+    assert "source" not in KioskPrivacy(row).event({"type": "REQUEST_STARTED", "endpoint": "chat", "model": "m", "source": "ollama"})
+    row.kiosk_show_models = True
+    assert KioskPrivacy(row).event(speech)["source"] == "wyoming"

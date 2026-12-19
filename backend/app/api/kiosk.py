@@ -193,6 +193,8 @@ class KioskPrivacy:
             # endpoint names it.
             if out.get("endpoint") and str(out["endpoint"]) not in TEXT_ENDPOINTS:
                 out.pop("endpoint", None)
+            # And the emulation a request came through ("via Wyoming" is speech): /v1 requests carry no source.
+            out.pop("source", None)
         return out
 
 

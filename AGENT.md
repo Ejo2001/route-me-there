@@ -486,8 +486,8 @@ mount and shows the keypad unless the server says the token is valid; when the l
 `GET /api/kiosk/topology` (snapshot + stats) and the WebSocket `/api/kiosk/topology/stream`; `KioskPrivacy` strips
 users not in `GatewaySettings.kiosk_shown_users` ("Show Specific Users on Kiosk": ticked = shown, so new accounts
 stay hidden until ticked; migration 0010 filled it from the old `kiosk_hidden_users`, which is no longer read),
-hidden keys (and model names, plus `applied_params` / `applied_headers`, when `kiosk_show_models` is off, MAC addresses
-always) server side. The
+hidden keys (and model names, plus `applied_params` / `applied_headers`, a media leg's `endpoint` and an emulated
+request's `source`, when `kiosk_show_models` is off, MAC addresses always) server side. The
 privacy switches live only in Settings → Kiosk Display Mode (users on, keys hidden by default). "Lock / Exit
 Kiosk" calls `/api/auth/kiosk-logout` and goes to `/login` (back to the keypad inside a frame: only the kiosk may be
 embedded, see §6.3 **Web UI headers**). Every control and the cursor are hidden until the
