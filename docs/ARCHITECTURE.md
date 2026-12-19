@@ -665,7 +665,10 @@ an enabled one is bound when it is not running or its address changed (the new s
 stops, 10 s grace), and anything else (allow-list, authentication, acting identity, options) is handed to the running
 listener. RMT binds every socket itself (`listeners.bind_socket`): a taken port (`EADDRINUSE`, e.g. a real Ollama or
 another replica on the host), a port below 1024 or a foreign address becomes a status with a reason, retried by the
-30 s poll, never an exception (uvicorn left to bind would `sys.exit(1)`). The Ollama API is a Starlette app served by
+30 s poll, never an exception (uvicorn left to bind would `sys.exit(1)`). RMT's own ports are checked on every apply,
+start-up included, not only when saving: an emulation saved on 8443 before TLS was switched on (which moves the admin
+port there) stays off with that reason instead of taking the port before the admin listener binds it, and a failure
+of the emulation manager at start-up is logged, never a reason for RMT not to start. The Ollama API is a Starlette app served by
 a uvicorn server of its own on that socket (`Server._serve(sockets=[sock])`, lifespan off, a 16 KiB request head, no
 `server` header). Its connections are capped at accept, per address and in total, idle ones included (a fixed 503,
 nothing read; uvicorn's `limit_concurrency` is not used, as it counted idle sockets and then refused every request), a

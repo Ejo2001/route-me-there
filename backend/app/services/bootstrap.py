@@ -66,7 +66,10 @@ async def start_services(app: FastAPI) -> None:
     # Emulated providers (all off unless an admin turned one on): their listeners run in this loop, next to the admin
     # and inference listeners; the poll and the cross-replica announcements are background work like the health loop.
     state.emulations = EmulationManager(state, settings)
-    await state.emulations.start(background=not getattr(state, "disable_health_loop", False))
+    try:
+        await state.emulations.start(background=not getattr(state, "disable_health_loop", False))
+    except Exception:  # an emulation never stops RMT or its admin UI from starting
+        log.exception("the emulated providers could not be started; RMT runs without them")
     if not getattr(state, "disable_health_loop", False):
         await state.health_worker.start()
         await state.media_jobs.start()

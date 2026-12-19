@@ -159,6 +159,45 @@ async def test_a_taken_port_is_a_status_and_the_next_poll_recovers(app, admin_cl
     await _put(admin_client, "ollama", enabled=False)
 
 
+async def test_a_port_of_rmts_own_is_refused_whenever_settings_are_applied(app, admin_client, monkeypatch):
+    """Saved on a free port, which later becomes RMT's own (TLS switched on moves the admin port to 8443, API_PORT
+    changed): the emulation stays off with a reason, and RMT's listener gets the port."""
+    taken, other = free_port(), free_port()
+    assert (await _put(admin_client, "wyoming", enabled=True, bind_host="127.0.0.1", port=taken, allow_cidrs=["127.0.0.1"])).status_code == 422  # no identity
+    user = await _user(admin_client)
+    assert (await _put(admin_client, "wyoming", enabled=True, bind_host="127.0.0.1", port=taken, allow_cidrs=["127.0.0.1"], acting_kind="user", acting_user_id=user["id"])).status_code == 200
+    assert (await _put(admin_client, "ollama", enabled=True, bind_host="127.0.0.1", port=other)).status_code == 200
+    monkeypatch.setattr(app.state.settings, "port", taken)
+    await app.state.emulations.reconcile(force=True)  # what start-up (or the next save, or the poll) does
+    status = (await _card(admin_client, "wyoming"))["status"][0]
+    assert status["state"] == "error" and status["error"].startswith(f"Port {taken} is RMT's own admin port")
+    with socket.socket() as sock:  # free for RMT's own listener
+        sock.bind(("127.0.0.1", taken))
+    assert (await _card(admin_client, "ollama"))["status"][0]["state"] == "listening"  # the other one is untouched
+    monkeypatch.setattr(app.state.settings, "api_port", other)
+    await app.state.emulations.reconcile(force=True)
+    assert (await _card(admin_client, "ollama"))["status"][0]["error"].startswith(f"Port {other} is RMT's own inference port")
+    assert "ollama" not in app.state.emulations.running
+    await _put(admin_client, "ollama", enabled=False)
+    await _put(admin_client, "wyoming", enabled=False)
+
+
+async def test_an_emulation_that_cannot_start_never_stops_rmt_starting(settings, fake_transport, monkeypatch):
+    from asgi_lifespan import LifespanManager
+
+    from app.main import create_app
+    from app.services.emulation import manager
+
+    async def broken(self, background=True):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(manager.EmulationManager, "start", broken)
+    application = create_app(settings, http_transport=fake_transport, disable_health_loop=True)
+    async with LifespanManager(application, startup_timeout=30, shutdown_timeout=30):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://testserver") as client:
+            assert (await client.get("/healthz")).status_code == 200
+
+
 def test_a_port_that_cannot_be_opened_is_explained():
     assert "already in use" in bind_error(OSError(errno.EADDRINUSE, "in use"), "0.0.0.0", 11434)
     assert "1024 or higher" in bind_error(OSError(errno.EACCES, "denied"), "0.0.0.0", 80)

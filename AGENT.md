@@ -366,10 +366,12 @@ modes (Ollama `api_key` (first-enable default) / `none`, Wyoming `none` only), p
 "forbid"`; `check_config` / `check_cidrs` / `check_bind_host` raise `SettingsProblem(field, message)` → FastAPI-style
 422 `detail` list; enabling with `none` needs a non-empty allow-list (no `/0`) **and** an acting identity; a port of
 RMT's own or another enabled emulation's on an overlapping address is refused; the PUT merges `options` over the
-stored ones), `manager.py` (`EmulationManager`, `app.state.emulations`, created in `bootstrap.start_services` after
+stored ones), `manager.py` (`EmulationManager`, `app.state.emulations`, created in `bootstrap.start_services` (whose
+`start()` is wrapped: an emulation never stops RMT starting) after
 the router engine and stopped first in `stop_services`; `reconcile()` under a lock, skipped when no row's `revision`
 (raised by one in SQL on each PUT) changed: disabled → stop, enabled and (not
-running or address changed) → bind the new socket first (`listeners.bind_socket`; RMT binds itself because uvicorn
+running or address changed) → `apply_problem` (a port of RMT's own per the settings now, e.g. TLS turned on moved the
+admin port to 8443: status error, the listener stopped, nothing bound) → bind the new socket first (`listeners.bind_socket`; RMT binds itself because uvicorn
 would `sys.exit(1)` on `EADDRINUSE`), then stop the old listener; same address → `server.configure(config)` live;
 bind errors become a status (`listeners.bind_error`: in use / below 1024 / not an address here) retried by the 30 s
 poll (`_poll`, not started under `disable_health_loop`); a save calls `notify_changed()` → reconcile + bus event

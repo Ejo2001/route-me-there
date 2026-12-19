@@ -99,10 +99,23 @@ class EmulationManager:
     @property
     def reserved_ports(self) -> set[int]:
         """RMT's own listeners: no emulation may take their port."""
-        ports = {self.settings.effective_port}
+        return set(self._reserved())
+
+    def _reserved(self) -> dict[int, str]:
+        ports = {self.settings.effective_port: "admin port (the web UI)"}
         if self.settings.effective_api_port is not None:
-            ports.add(self.settings.effective_api_port)
+            ports[self.settings.effective_api_port] = "inference port (/v1)"
         return ports
+
+    def apply_problem(self, config: EmulationConfig) -> str | None:
+        """Why an enabled emulation must not listen although it was saved: the settings it was checked against changed
+        since (TLS switched on moves the admin port to 8443; PORT / API_PORT changed). Checked on every apply, start-up
+        included, before any socket is bound: RMT's own listeners bind after the emulations, and uvicorn exits when
+        its port is taken."""
+        what = self._reserved().get(config.port)
+        if what is not None:
+            return f"Port {config.port} is RMT's own {what}: this emulation stays off until you choose another port."
+        return None
 
     async def notify_changed(self) -> None:
         """A save on this replica: apply it here at once and tell the other replicas."""
@@ -139,6 +152,14 @@ class EmulationManager:
             if running is not None:
                 await self._stop_listener(kind)
             await self._set_status(kind, "off")
+            return
+        problem = self.apply_problem(config)
+        if problem is not None:
+            if running is not None:
+                await self._stop_listener(kind)
+            if self.status[kind].get("error") != problem:
+                log.warning("%s emulation: %s", EMULATIONS[kind].label, problem)
+            await self._set_status(kind, "error", config, error=problem)
             return
         if running is not None and running.address == config.address and not running.task.done():
             running.server.configure(config)
