@@ -73,7 +73,7 @@ async def test_root_version_tags_show_and_ps(app, admin_client, make_backend, ma
         assert card["model_info"] == {} and card["capabilities"] == ["completion", "tools", "embedding"] and "Route Me There" in card["modelfile"]
         assert (await client.post("/api/show", json={"name": "qwen3:4b"})).status_code == 200  # the legacy field
         unknown = await client.post("/api/show", json={"model": "nope"})
-        assert unknown.status_code == 400 and unknown.json() == {"error": "model 'nope' not found"}
+        assert unknown.status_code == 404 and unknown.json() == {"error": "model 'nope' not found"}
         assert (await client.get("/api/ps")).json() == {"models": []}
         assert (await client.get("/api/nothing")).json() == {"error": "not found"}
         assert "inference port" in (await client.post("/v1/chat/completions", json={})).json()["error"]

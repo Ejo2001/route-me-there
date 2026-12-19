@@ -182,7 +182,7 @@ class OllamaApi:
     async def show(self, request: Request) -> Response:
         body = await self.body(request)
         identity = await self.identity(request, count_use=False)
-        name = await self.model_for(identity, body.get("model") or body.get("name"), TEXT_CAPABILITIES, status=400)
+        name = await self.model_for(identity, body.get("model") or body.get("name"), TEXT_CAPABILITIES)  # 404, like writeShowError (server/show_manifest.go, v0.40.24)
         model = (await self.visible(identity, TEXT_CAPABILITIES))[name]
         entry = codec.tag_entry(name, model["created"])
         return JSONResponse({
