@@ -319,3 +319,16 @@ def test_media_caps_are_documented_and_wired_everywhere():
         assert compose.get(name) == f"${{{name}:-{default}}}", f"compose does not pass {name} on"
         assert config.get(name) == default, f"{name} missing from the k8s ConfigMap"
         assert f"| `{name}` | `{default}` |" in (DEPLOY / "README.md").read_text()
+
+
+def test_kubernetes_source_address_rewriting_is_explained_next_to_the_allow_list():
+    """A NodePort or LoadBalancer Service with externalTrafficPolicy: Cluster (the default) shows clients as a node IP:
+    allowing that address admits everyone who reaches the Service. The manifest and the guides say so where the
+    emulation ports and the allow-list advice are."""
+    service = (DEPLOY / "k8s" / "base" / "service.yaml").read_text()
+    comment = service[service.index("# Emulated providers"):]
+    assert "externalTrafficPolicy: Local" in comment and "node" in comment
+    docs = DEPLOY.parent / "docs"
+    for guide in ("HOME_ASSISTANT.md", "ARCHITECTURE.md"):
+        text = (docs / guide).read_text(encoding="utf-8")
+        assert "externalTrafficPolicy: Local" in text and "kube-proxy" in text, guide

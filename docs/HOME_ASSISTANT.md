@@ -130,6 +130,12 @@ Docker's userland proxy or by rootless Docker, which hide the real client. Do no
 client reaching the published port would then be admitted. Use host networking (the default Compose file), or for the
 Ollama emulation an API key with an empty allow-list.
 
+**On Kubernetes, refused with a node's address.** A NodePort or LoadBalancer Service with `externalTrafficPolicy:
+Cluster` (the default) lets kube-proxy replace every client's address with a node IP, so *Last rejected* shows a node
+and allowing it would admit everyone who can reach the Service. Set `externalTrafficPolicy: Local` on the Service that
+exposes the emulation port (clients keep their own address; only nodes running an RMT pod answer, so run one on each
+node the load balancer sends to), or use the Ollama emulation with an API key.
+
 **"Port 11434 is already in use".** Another program listens there, often a real Ollama on the same host. Choose
 another port on the card and use it in Home Assistant's URL. RMT retries the port every 30 s, so freeing it also works.
 

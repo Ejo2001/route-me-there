@@ -24,6 +24,11 @@ spec:
     # Emulated providers (Settings → Emulate other providers, off by default): uncomment a port (and add the matching
     # containerPort to the Deployment) only for an emulation you turned on, and expose it to the clients' network
     # only. Every replica opens the port itself; Settings shows each replica's state.
+    # The allow-list sees the TCP peer. Exposed through a NodePort or a LoadBalancer with externalTrafficPolicy: Cluster
+    # (the default), kube-proxy rewrites every client's address to a node IP, so allowing the address shown as "Last
+    # rejected" would admit everyone who can reach the Service. Set externalTrafficPolicy: Local on the Service that
+    # exposes an emulation port (clients keep their address; only nodes running an RMT pod answer), or use the Ollama
+    # emulation with an API key.
     # - name: ollama
     #   port: 11434
     #   targetPort: 11434

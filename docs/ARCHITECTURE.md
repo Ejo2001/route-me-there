@@ -686,7 +686,9 @@ read: the HTTP listener's uvicorn protocol (`listeners.gated_protocol`) answers 
 closes, the Wyoming listener writes one `error` event and closes; the Ollama app checks again per request (a keep-alive
 connection outliving a change of the list). Emulation ports never honour `X-Forwarded-For` (the k8s ConfigMap trusts
 `*`, and a forged header would bypass the list). With Docker's userland proxy or rootless Docker every client can
-appear as the bridge gateway; Settings shows the last refused address to diagnose it. Authentication: Ollama `api_key`
+appear as the bridge gateway; Settings shows the last refused address to diagnose it. On Kubernetes, a NodePort or
+LoadBalancer Service with `externalTrafficPolicy: Cluster` (the default) has kube-proxy rewrite every client to a node
+IP: `externalTrafficPolicy: Local` keeps the client's address (or use the Ollama emulation with an API key). Authentication: Ollama `api_key`
 (a Bearer RMT key through `v1_proxy.check_key`, exactly /v1's checks) or `none`; Wyoming `none` only (the protocol has
 none). In `none` mode an allow-list and an **acting identity** (a user or an API key) are required, and the list taken
 as a whole must not admit every IPv4 or every IPv6 address (`0.0.0.0/1` plus `128.0.0.0/1` is refused like
