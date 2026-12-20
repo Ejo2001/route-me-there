@@ -148,8 +148,15 @@ def test_alembic_downgrades_keep_every_row_when_sqlite_has_foreign_keys_on(datab
     config = _alembic(url)
     command.upgrade(config, "head")
     plain = sa.create_engine(sync_url(url))
+    with plain.begin() as conn:  # a logged request of a key and its owner: 0022's downgrade rebuilds request_logs
+        conn.execute(sa.text(
+            "INSERT INTO request_logs (timestamp, public_model_name, routing_mode, routed_backend_id, fallback_used, race_candidates_count, "
+            "wol_triggered, status_code, prompt_tokens, completion_tokens, total_tokens, tokens_estimated, api_key_id, user_id, endpoint, "
+            "streamed, source) VALUES ('2026-12-18 10:00:00.000000', 'model-a', 'PRIMARY_FALLBACK', 1, 0, 0, 0, 200, 1, 2, 3, 0, 1, 1, 'chat', 0, 'ollama')"
+        ))
     with plain.connect() as conn:
         members, routes = _count(conn, "model_route_race_targets"), conn.execute(sa.text("SELECT id, primary_backend_id, fallback_backend_id FROM model_routes ORDER BY id")).all()
+        logs = conn.execute(sa.text("SELECT id, routed_backend_id, api_key_id, user_id FROM request_logs ORDER BY id")).all()
     sa.event.listen(sa.Engine, "connect", _foreign_keys_on)
     try:
         command.downgrade(config, "0016")
@@ -159,5 +166,6 @@ def test_alembic_downgrades_keep_every_row_when_sqlite_has_foreign_keys_on(datab
         assert _count(conn, "backend_servers") == len(BACKENDS)
         assert _count(conn, "model_route_race_targets") == members
         assert conn.execute(sa.text("SELECT id, primary_backend_id, fallback_backend_id FROM model_routes ORDER BY id")).all() == routes
+        assert conn.execute(sa.text("SELECT id, routed_backend_id, api_key_id, user_id FROM request_logs ORDER BY id")).all() == logs
         assert conn.exec_driver_sql("PRAGMA foreign_key_check").all() == []
     plain.dispose()

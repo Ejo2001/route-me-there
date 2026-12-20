@@ -65,6 +65,8 @@ export interface InFlightStream {
   tuned?: Record<number, TunedLeg>;
   /** The endpoint it was sent to (chat, audio.speech, images.generations, ...): media legs carry an icon. */
   endpoint?: string;
+  /** The emulation it came through ("ollama", "wyoming"); absent for /v1. */
+  source?: string;
 }
 
 /** What a target's Advanced Settings applied to one leg: parameter names and how many custom headers (never names). */
@@ -293,7 +295,7 @@ export function formatElapsed(ms: number): string {
   return elapsed >= COARSE_ELAPSED_MS ? `${(Math.floor(elapsed / 100) / 10).toFixed(1)}s` : `${(Math.floor(elapsed / 10) / 100).toFixed(2)}s`;
 }
 
-const SILENT_EVENTS = new Set(["HEARTBEAT", "SNAPSHOT", "BACKEND_LATENCY", "HARDWARE"]);
+const SILENT_EVENTS = new Set(["HEARTBEAT", "SNAPSHOT", "BACKEND_LATENCY", "HARDWARE", "EMULATIONS_CHANGED"]);
 
 /** A hardware reading from the gateway (snake_case on the wire), or null when it is missing or malformed. */
 export function hardwareOf(value: unknown): HardwareSample | null {
@@ -377,6 +379,8 @@ export function keepAlive(state: RealtimeState, ids: unknown, now: number): Real
 export function isNoteworthy(event: LiveEvent): boolean {
   if (SILENT_EVENTS.has(event.type)) return false;
   if (event.type === "BACKEND_STATUS") return event.changed === true && event.status !== event.previous_status;
+  // an emulation listener's heartbeat repeats its state; only a change (started, stopped, failed) is news
+  if (event.type === "EMULATION_STATUS") return event.changed === true;
   return true;
 }
 
@@ -475,6 +479,7 @@ function requestOf(state: RealtimeState, event: LiveEvent, now: number): InFligh
       startedAt: now,
       lastActivity: now,
       ...(str(event.endpoint) ? { endpoint: String(event.endpoint) } : {}),
+      ...(str(event.source) ? { source: String(event.source) } : {}),
     }
   );
 }

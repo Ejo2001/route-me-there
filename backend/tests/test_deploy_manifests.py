@@ -114,6 +114,31 @@ def test_docker_compose_is_zero_config():
     assert (DEPLOY / ".env.example").read_text().startswith("#")
 
 
+EMULATION_PORTS = ("11434", "10300")
+
+
+def test_emulation_ports_are_documented_but_never_published():
+    """An emulated provider is off until an admin turns it on, and its port is never published by default: in the
+    compose file only as a commented line, never EXPOSEd by the image (`docker run -P` would publish it), only as
+    comments in the k8s Service and Deployments."""
+    text = (DEPLOY / "docker-compose.yml").read_text()
+    svc = yaml.safe_load(text)["services"]["rmt"]
+    published = " ".join(svc.get("ports", []) or [])
+    for port in EMULATION_PORTS:
+        assert port not in published
+        assert f'#   - "{port}:{port}"' in text
+    assert "bridge gateway" in text and "Last rejected" in text
+    expose = next(line for line in (DEPLOY / "Dockerfile").read_text().splitlines() if line.startswith("EXPOSE"))
+    assert not any(port in expose for port in EMULATION_PORTS)
+    service = yaml.safe_load((DEPLOY / "k8s" / "base" / "service.yaml").read_text())
+    assert not any(str(p["port"]) in EMULATION_PORTS for p in service["spec"]["ports"])
+    assert "# - name: ollama" in (DEPLOY / "k8s" / "base" / "service.yaml").read_text()
+    for flavour in ("standard", "ha"):
+        deployment = yaml.safe_load((DEPLOY / "k8s" / flavour / "deployment.yaml").read_text())
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        assert not any(str(p["containerPort"]) in EMULATION_PORTS for p in container["ports"]), flavour
+
+
 def test_empty_admin_env_does_not_bootstrap_user(tmp_path, monkeypatch):
     """Compose passes empty strings; Settings must treat them as unset so the setup wizard is used."""
     from app.core.config import Settings
@@ -294,3 +319,16 @@ def test_media_caps_are_documented_and_wired_everywhere():
         assert compose.get(name) == f"${{{name}:-{default}}}", f"compose does not pass {name} on"
         assert config.get(name) == default, f"{name} missing from the k8s ConfigMap"
         assert f"| `{name}` | `{default}` |" in (DEPLOY / "README.md").read_text()
+
+
+def test_kubernetes_source_address_rewriting_is_explained_next_to_the_allow_list():
+    """A NodePort or LoadBalancer Service with externalTrafficPolicy: Cluster (the default) shows clients as a node IP:
+    allowing that address admits everyone who reaches the Service. The manifest and the guides say so where the
+    emulation ports and the allow-list advice are."""
+    service = (DEPLOY / "k8s" / "base" / "service.yaml").read_text()
+    comment = service[service.index("# Emulated providers"):]
+    assert "externalTrafficPolicy: Local" in comment and "node" in comment
+    docs = DEPLOY.parent / "docs"
+    for guide in ("HOME_ASSISTANT.md", "ARCHITECTURE.md"):
+        text = (docs / guide).read_text(encoding="utf-8")
+        assert "externalTrafficPolicy: Local" in text and "kube-proxy" in text, guide

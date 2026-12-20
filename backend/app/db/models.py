@@ -487,6 +487,11 @@ class RequestLog(Base):
     # Only populated when the admin enables "Log chat prompts & responses" (off by default).
     request_content: Mapped[str | None] = mapped_column(Text, nullable=True)
     response_content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The emulation the request came through ("ollama", "wyoming"; migration 0022). NULL = /v1 or the live test.
+    source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # A streamed-speech session's per-sentence upstream calls (counts, timings, sizes, formats; never text). NULL for
+    # every other request.
+    detail: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
     api_key: Mapped[ApiKey | None] = relationship("ApiKey", lazy="selectin")
     user: Mapped[User | None] = relationship("User", lazy="selectin")
@@ -519,3 +524,36 @@ class MediaJob(Base):
     target_slot: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class EmulationSettings(Base):
+    """One emulated provider (migration 0022): RMT listening on a port of its own as an Ollama server or a Wyoming
+    speech service, turning every request into a normal routed one. No row = the kind's defaults, which are off
+    (`services/emulation/config.py` validates and reads these rows)."""
+
+    __tablename__ = "emulation_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    bind_host: Mapped[str] = mapped_column(String(64), default="0.0.0.0", nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Normalised CIDRs; matched against the TCP peer before anything is read.
+    allow_cidrs: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    # "none" (the allow-list admits, requests run as the acting identity) or "api_key" (an RMT key is required).
+    auth_mode: Mapped[str] = mapped_column(String(16), default="none", nullable=False)
+    # Who unauthenticated requests run as: "user" or "key" with the matching id. A kind set while its id is NULL means
+    # the identity was deleted (SET NULL), and every request is refused until the admin picks another.
+    acting_kind: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    acting_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    acting_api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True)
+    # The acting identity as it was chosen (`access.identity_ref`: kind, id and when its row was created). SQLite gives
+    # a deleted row's id to the next row, which never has this reference: the emulation fails closed instead.
+    acting_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Raised by one in SQL on every save, so no two saves look alike (MySQL keeps `updated_at` to the second): what
+    # every replica's poll compares.
+    revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # The kind's own settings, versioned ({"v": 1, ...}); NULL = its defaults.
+    options: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)

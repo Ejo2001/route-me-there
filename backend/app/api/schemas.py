@@ -1204,6 +1204,10 @@ class RequestLogOut(BaseModel):
     client_ip: str | None = None
     endpoint: str
     streamed: bool
+    # The emulation the request came through ("ollama", "wyoming"); None = /v1 or the live test.
+    source: str | None = None
+    # A streamed-speech session's per-sentence calls (counts, timings, sizes, formats; never text); None otherwise.
+    detail: dict[str, Any] | None = None
     # Present only when chat logging was enabled at the time of the request.
     has_content: bool = False
     request_content: str | None = None
@@ -1253,3 +1257,71 @@ class StatsOut(BaseModel):
     # Per-key / per-user spend: {id: {"prompt": n, "completion": n, "total": n}}
     tokens_by_api_key: dict[int, dict[str, int]] = Field(default_factory=dict)
     tokens_by_user: dict[int, dict[str, int]] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------- emulated providers
+class EmulationUpdate(BaseModel):
+    """A save of one emulation's card. Fields left out are kept; `options` is merged over the stored options."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool | None = None
+    bind_host: str | None = Field(default=None, max_length=64)
+    port: int | None = None
+    allow_cidrs: list[str] | None = Field(default=None, max_length=200)
+    auth_mode: str | None = Field(default=None, max_length=16)
+    # "user" / "key" with the matching id; null clears the acting identity.
+    acting_kind: Literal["user", "key"] | None = None
+    acting_user_id: int | None = None
+    acting_api_key_id: int | None = None
+    options: dict[str, Any] | None = None
+
+
+class EmulationStatusOut(BaseModel):
+    kind: str
+    replica: str
+    state: str
+    address: str | None = None
+    port: int | None = None
+    error: str | None = None
+    since: float | None = None
+    active_connections: int = 0
+    last_rejected: dict[str, Any] | None = None
+
+
+class EmulationOut(BaseModel):
+    kind: str
+    label: str
+    enabled: bool
+    bind_host: str
+    port: int
+    default_port: int
+    allow_cidrs: list[str]
+    auth_mode: str
+    auth_modes: list[str]
+    acting_kind: str | None = None
+    acting_user_id: int | None = None
+    acting_api_key_id: int | None = None
+    # Who that is, for the card ("homeassistant", "HA key"), and whether no ACL or quota applies (an admin account).
+    acting_name: str | None = None
+    acting_unrestricted: bool = False
+    # An acting identity was chosen and later deleted: every request is refused until an admin picks another.
+    identity_missing: bool = False
+    options: dict[str, Any]
+    # This replica's listener first, then every other replica heard from recently.
+    status: list[EmulationStatusOut]
+    updated_at: datetime | None = None
+
+
+class EmulationVisibleOut(BaseModel):
+    """What a client of an emulation gets when it runs as one user or API key (the card's preview)."""
+
+    identity: str
+    # Why every request of that identity would be refused (a paused key, a disabled account), or null.
+    refused: str | None = None
+    # Capability -> names as the client is told them: Ollama {"chat"}, Wyoming {"stt", "tts"}.
+    models: dict[str, list[str]]
+
+
+class EmulationList(BaseModel):
+    emulations: list[EmulationOut]
+    replica: str

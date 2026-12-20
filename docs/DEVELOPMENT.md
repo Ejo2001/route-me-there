@@ -125,7 +125,9 @@ cp ../.env.example .env      # local settings; most importantly RMT_DATA_DIR=./.
 ```
 
 - `uv sync` reads `backend/.python-version`, downloads CPython 3.12 if needed, creates `backend/.venv` and installs
-  exactly what `uv.lock` lists, including the `dev` group (pytest, pytest-asyncio, asgi-lifespan, PyYAML).
+  exactly what `uv.lock` lists, including the `dev` group (pytest, pytest-asyncio, asgi-lifespan, PyYAML, and the
+  protocol clients `ollama` and `wyoming`, pinned at the versions Home Assistant pins, for the emulation tests only;
+  they never reach the image, which installs with `--no-dev`).
 - **Copy the `.env`.** Settings are read from the environment and from `.env` in the working directory. Without it
   the data directory defaults to `/data`, which a normal user cannot create. The example file sets
   `RMT_DATA_DIR=./.data` (that is `backend/.data`, ignored by Git) and leaves everything else at its default.
@@ -294,6 +296,7 @@ How the suite works:
 | Security and offline guarantees | `test_security_hardening.py`, `test_offline_assets.py`, `test_dual_port.py` |
 | Real-time topology | `test_in_flight_snapshot.py`, `test_ws_handshake.py`, `test_hardware_telemetry.py` |
 | Wake-on-LAN, metrics | `test_wol_and_metrics.py` |
+| Emulated providers (Ollama API, Wyoming) | `test_emulation_framework.py` (settings, live listeners, ports, replicas, acting identity), `test_emulation_ollama.py`, `test_emulation_ollama_client.py` (the official client, Home Assistant's calls), `test_emulation_wyoming.py`, `test_emulation_pcm.py` (PCM, WAV, framing), `test_emulation_guards.py`, `test_engine_emulation_hooks.py` |
 | Deployment artefacts | `test_deploy_manifests.py` (Dockerfile digests, Compose, Kubernetes consistency), `test_static_ui.py` |
 | Versioning and releases | `test_version.py` (`/api/version`, `--version`, API docs), `test_versioning_scripts.py` (bump, changelog and release-tag scripts), `test_banner.py`, `test_pin_check.py` (pin-check exceptions and `*_IMAGE` rule) |
 

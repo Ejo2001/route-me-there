@@ -17,6 +17,7 @@ from sqlalchemy import select
 from app.api.deps import websocket_user
 from app.db.models import BackendServer, User
 from app.services.avatars import avatar_url
+from app.services.emulation.manager import ADMIN_ONLY_EVENTS
 from app.services.event_bus import make_event
 
 log = logging.getLogger("rmt.ws")
@@ -28,7 +29,9 @@ ALWAYS_FORWARD = {"HEARTBEAT", "SNAPSHOT", "HARDWARE"}
 
 
 def event_visible(event: dict, user: User) -> bool:
-    """Scope rule for standard users: own traffic, permitted servers, nothing else."""
+    """Scope rule for standard users: own traffic, permitted servers, nothing else (no emulation listener news)."""
+    if event.get("type") in ADMIN_ONLY_EVENTS:
+        return user.is_admin
     if user.is_admin or event.get("type") in ALWAYS_FORWARD:
         return True
     if "user_id" in event:

@@ -272,3 +272,18 @@ describe("gateway hardware and requests held at the gateway", () => {
     expect(state.inFlight.q2.touched).toEqual([1, 2]); // both wires still go dark when it ends
   });
 });
+
+describe("emulated providers in the realtime state", () => {
+  it("keeps the emulation a request came through, and none for /v1", () => {
+    let state = apply(initialRealtimeState, ev("REQUEST_STARTED", { request_id: "r1", model: "llama3", source: "ollama", endpoint: "chat" }));
+    state = apply(state, ev("REQUEST_STARTED", { request_id: "r2", model: "m" }));
+    expect(state.inFlight.r1.source).toBe("ollama");
+    expect("source" in state.inFlight.r2).toBe(false);
+  });
+
+  it("shows an emulation listener's changes in the activity feed, never its heartbeat or a settings ping", () => {
+    expect(isNoteworthy(ev("EMULATION_STATUS", { kind: "ollama", state: "listening", changed: true }))).toBe(true);
+    expect(isNoteworthy(ev("EMULATION_STATUS", { kind: "ollama", state: "listening" }))).toBe(false);
+    expect(isNoteworthy(ev("EMULATIONS_CHANGED", { replica: "rmt-a" }))).toBe(false);
+  });
+});

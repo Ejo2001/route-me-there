@@ -17,7 +17,7 @@ backend/  FastAPI (async) + SQLAlchemy 2.0 async + httpx         frontend/  Reac
    app/main.py          create_app(): routers, lifespan, state      src/auth.tsx          AuthProvider (session cookie)
    app/services/ports.py InferenceApp: /v1-only ASGI wrapper        src/lib/api.ts        typed client + endpointUrls()
    app/services/alias.py /api/<slug>/v1 alias + admin-port guard    src/lib/events.ts     pure realtime reducer (in-flight streams)
-   app/api/v1_proxy.py  authorize_request: keys, quotas, ACLs       src/lib/flow.ts       pure flow model + layout + compile
+   app/api/v1_proxy.py  _authorize / check_key: keys, quotas, ACLs  src/lib/flow.ts       pure flow model + layout + compile
    app/api/v1_media.py  /v1/audio/*, /v1/images/*, /v1/videos       src/lib/media.ts      capabilities, scopes, endpoint icons
    app/db/provider_matrix.py  capability matrix per provider        src/lib/providers.ts  the matrix, read from the API
    app/services/router_engine.py  routing / fallback / race         src/components/FlowCanvas.tsx   visual builder
@@ -32,6 +32,7 @@ backend/  FastAPI (async) + SQLAlchemy 2.0 async + httpx         frontend/  Reac
    app/services/wol_service.py    magic packets + webhooks + detect_mac                                SecurityAndLogs, Users, Settings, Setup
    app/services/event_bus.py      in-memory / Redis pub-sub         deploy/   Dockerfile, docker-compose.yml, k8s/{base,standard,ha}
    app/services/avatars.py        avatar uploads + /api/avatars                                        (kustomize)
+   app/services/emulation/        Ollama API + Wyoming listeners    src/components/EmulationSection.tsx (+ lib/emulation.ts)
    app/db/models.py     ORM models · alembic/ migrations
 ```
 
@@ -355,11 +356,106 @@ on the topology's legs and backend lines (gated by `showModels`), request log ba
 `tests/data/upgrade_baseline.json`, recorded on main 934fd37 with `RMT_RECORD_UPGRADE_BASELINE=1`; only additive
 `endpoint` / `capabilities` / `manual_models` fields may differ), `src/test/media.test.tsx`.
 
+### Emulated providers (Ollama API, Wyoming)
+Settings → *Emulate other providers* (`api/admin_emulations.py`: `GET` / `PUT /api/admin/emulations[/{kind}]`, admin
+only; schemas `EmulationOut` / `EmulationUpdate`; `GET /api/admin/emulations/{kind}/visible?user_id=|api_key_id=`
+(`EmulationVisibleOut`, read only, nothing counted or remembered about the key): what a client running as that identity
+is offered, from the same `access.visible_models` the emulations list with (`PREVIEWS`: Ollama `advertised`, the chat
+models as `/api/tags` names them; Wyoming `advertised`, the `stt` models and `tts` voices describe lists), plus
+`refused` (`_key_problem`, shared with choosing an acting key); the card's `VisiblePreview` shows it folded and warns
+when nothing is offered): RMT answers as an Ollama server (`ollama`, default port 11434) and a Wyoming ASR + TTS
+service (`wyoming`, 10300) on ports of its own. **Every emulation is OFF by default**: no `emulation_settings` row
+(migration 0022) = `config.config_from_row(kind, None)` = off; an upgraded install opens no
+port (`test_emulation_guards`). `services/emulation/`: `config.py` (`EMULATIONS` registry: label, default port, auth
+modes (Ollama `api_key` (first-enable default) / `none`, Wyoming `none` only), pydantic options per kind with `extra=
+"forbid"`; `check_config` / `check_cidrs` / `check_bind_host` raise `SettingsProblem(field, message)` → FastAPI-style
+422 `detail` list; enabling with `none` needs a non-empty allow-list that as a whole does not admit every IPv4 or IPv6 address
+(`covers_everyone`: collapsed per family, so `0.0.0.0/1` + `128.0.0.0/1` is `/0`; also checked at apply; the frontend's
+`coversEveryone` runs the same cases, `backend/tests/data/allow_list_everyone.json`) **and** an acting identity; a port of
+RMT's own or another enabled emulation's on an overlapping address is refused; the PUT merges `options` over the
+stored ones), `manager.py` (`EmulationManager`, `app.state.emulations`, created in `bootstrap.start_services` (whose
+`start()` is wrapped: an emulation never stops RMT starting) after
+the router engine and stopped first in `stop_services`; `reconcile()` under a lock, skipped when no row's `revision`
+(raised by one in SQL on each PUT) changed: disabled → stop, enabled and (not
+running or address changed) → `apply_problem` (a port of RMT's own per the settings now, e.g. TLS turned on moved the
+admin port to 8443: status error, the listener stopped, nothing bound) → bind the new socket first (`listeners.bind_socket`; RMT binds itself because uvicorn
+would `sys.exit(1)` on `EADDRINUSE`), then stop the old listener; same address → `server.configure(config)` live;
+bind errors become a status (`listeners.bind_error`: in use / below 1024 / not an address here) retried by the 30 s
+poll (`_poll`, not started under `disable_health_loop`); a save calls `notify_changed()` → reconcile + bus event
+`EMULATIONS_CHANGED`; `_listen` reconciles on other replicas' saves and stores their `EMULATION_STATUS` reports for
+`STATUS_TTL_SECONDS` (90); `rejected(code=)` records `last_rejected` (`ip` as the allow-list compares it, `reason`,
+`code` `not_allowed` / `busy`: the card's *Allow this address* is offered for `not_allowed` only), logs once per IP per
+minute, counts `rmt_emulation_rejected_total`; `refused_request()` records a refused Ollama request the same way with
+its HTTP `status` (`OllamaApi.identity`: every `EmulationRefused`, its admin-facing `detail`; `model_for`:
+`model_not_permitted`; `pull`: `model_not_offered`), never a key and never counted in the metric; `ADMIN_ONLY_EVENTS`
+are hidden by `ws.event_visible` from standard accounts and never sent by the kiosk stream), `listeners.py`
+(`HttpServer`: a uvicorn server of its own via `Server._serve(sockets=)`,
+lifespan off, `log_config=None`, no `limit_concurrency` (uvicorn counts idle sockets against it), 16 KiB head, no
+`server` header, `http=gated_protocol(server)`: an h11 protocol answering a peer outside the allow-list a fixed 403 and
+one over `HttpServer.admit`'s caps (`max_connections` open in total, `max_connections_per_address`) a fixed 503 in
+`connection_made`, nothing parsed, and closing a connection without a whole request head after
+`HEAD_TIMEOUT_SECONDS` (10 s; re-armed when the next request starts); `ollama_api.build_app` checks the key from the
+headers (`reads_body=True` routes, `request.state.identity`, nothing counted) before a body is read; `TcpServer`:
+`asyncio.start_server(limit=16 KiB)`, the allow-list and the connection cap at accept (one error event, then close,
+nothing read)), `access.py` (`identity_for(state, config, token, client_ip, count_use)`: a sent Bearer key →
+`v1_proxy.check_key`; `api_key` mode without one → 401; else the acting identity reloaded per request: key by id →
+`check_key`, user → active + `enforce_user_quotas`; the row must match `acting_ref` (`identity_ref`: kind, id,
+`created_at` in UTC µs; SQLite reuses ids); `acting_kind` set with its id NULL (deleted, FK SET NULL) or no ref →
+refused, never anonymous; `recheck()` = same row (ref) + validity + `enforce_token_quotas` only, nothing counted;
+`_set_acting` refuses paused / expired / owner-disabled keys; a refusal of the acting identity reaches the client as
+`ANONYMOUS_REFUSALS[code]` (status, code, Retry-After kept; /v1's texts name the user) and the card as the original;
+an emulation log line names a key or user only as `log_ref()` ("key #3" / "user #7") with the reason code, never a
+name, a key or another field of the row (CodeQL py/clear-text-logging; `test_emulation_guards.LogFlow` follows log
+arguments through helpers, local names and logging parameters); Ollama's `_who()` names it for the card only;
+refusals are `EmulationRefused(status, message, code, retry_after, detail, ref)`). Only the TCP peer counts (never `X-Forwarded-For`, the k8s
+ConfigMap trusts `*`). Requests are normal `ProxyRequest`s through `RouterEngine.handle` with `source` set; the engine
+fields added for this are all unset for /v1 (upgrade baseline unchanged): `source` (on events via `tags`, only when
+set, and `RequestLog.source`), `thinking` (`target_settings.resolve(client_thinking=)`: a target's thinking setting wins
+in either mode; else `UpstreamOverrides(client_thinking=True)`: an "off" goes only to a model on the translators'
+allow-lists (`_ANTHROPIC_DISABLE` / Sonnet 5.5 `between_tools`, `_OPENAI_OFF`, `_gemini_takes_off`; template
+providers and Ollama always), never to Opus 5.5 / Fable / gpt-4o / Gemini 2.5 Pro / unknown models), `soft_params` (dropped per `UNSUPPORTED_PARAMS` on the attempt's copy),
+`affinity` (`Affinity(route_id, slot, backend_id)` tried first in `_route_primary_fallback` / `_route_group` /
+`_route_auto_pool`, then the normal order without retrying it (`ctx.fallback_tried`); `ROUTE_DECISION.affinity`;
+`RoutedResponse.affinity` "hit"/"miss"; media streaming responses now carry `backend_id` / `route_id` / `target_slot`),
+`session` (`RequestSession`: `_record` builds the row dict and hands it to the session instead of `write_log`).
+`list_public_models(allowed, capabilities=)` adds per-name `capabilities` (a rule taking the type and a capable target,
+or capable hosting servers outside strict mode). **Ollama** (`ollama_api.py` Starlette app + `ollama_codec.py` pure,
+Ollama v0.40.24, ollama-python 0.6.2): `/api/tags` lists `codec.listed_name` (untagged → `name:latest`, Home
+Assistant's `config_flow.py` compares exactly and else pulls); `resolve_model` maps `name:latest` ⇄ `name` for every
+endpoint; chat / generate (raw or suffix → completions) / embed / embeddings; `NdjsonWriter` turns the SSE answer into
+Ollama NDJSON (tool calls complete in a `done: false` line, final metrics line, mid-stream error = one error line);
+pull of a visible model = Ollama's "already present" lines, else 501; push / create / copy / delete / blobs 501;
+`v1_proxy._route_while_connected(request, proxy_request, engine)` (499 on hang-up). **Wyoming** (`wyoming_server.py`,
+`wyoming_codec.py`, `pcm.py`; in-house, the `wyoming` library's reads are unbounded): `read_event` is the only reader
+(header ≤ 16 KiB, data ≤ 64 KiB, payload ≤ 1 MiB; a static test keeps it so), a reader task feeds `EventQueue` (≤ `QUEUE_BYTES` 2 MiB and 256 events: when full it stops reading, TCP backpressure;
+event types outside `HANDLED_EVENTS` are dropped as read),
+`wait_event` / `clock` are module level so tests can stand in a clock; idle timeout `idle_timeout_s`, inside a session
+`session_idle_timeout_s`, total `max_connection_s`; `route()` cancels routing when the peer closes. STT: PCM capped
+(`max_audio_seconds`, `MAX_UPLOAD_MB`) → `wav_file` → `multipart.upload_from_bytes` → `audio.transcriptions`. TTS:
+`audio.speech` with `response_format: wav` → `WavReader` (compressed answers refused via `refuse_compressed`) → audio
+events. Sessions (`synthesize-start`..`-stop`): `identity(count_use=True)` once, `recheck` per sentence,
+`SentenceBuffer` cuts, sentence caps, affinity from sentence 1, `PcmConverter` to the first format (in a thread),
+`finish_session` writes one row (`detail` = `{kind: "tts_session", count, failures, segments, stopped?}`, never text;
+200 only from `stop_session`, 499 when the client left, else the stop's status). `Connection.run` ends every way with
+an `error` event when the client is still there: `Stop` (its code), `ClientGone` (`send()` maps ConnectionError /
+drain timeout to it; an INFO line, no traceback), any other exception (`internal_error`, one `log.exception`), RMT's own cancellation (`TcpServer.cut_reason`:
+`access_removed` → 403 `forbidden`, `shutting_down` → 503 `unavailable`; `uncancel()`, a 2 s farewell write). An
+allow-list change closes refused HTTP peers' transports too, a running stream included (`HttpServer.configure`).
+Float WAV: `valid()` on its format, NaN = silence, ±inf clamped (`pcm.float32_to_s16`).
+`describe` lists `stt` / `tts` models the identity may use (cached 5 s). Dev-only test clients: `ollama==0.6.2`,
+`wyoming==1.11.0` (Home Assistant's pins). UI: `components/EmulationSection.tsx` (cards, `lib/emulation.ts`
+`emulationProblems` / `exposureLines` (incl. the Docker userland-proxy / rootless gateway-IP note; the admin warning is
+`actingWarning` of the draft's choice: an admin user or a key an admin owns, never the saved `acting_unrestricted`) / `statusSummary` /
+`speakerWarnings`), logs *via Ollama/Wyoming* badge + Source filter (`v1` = `source IS NULL`) + `SpeechSessionTable` (a `STOPPED` sentence
+for every `wyoming_server.STOP_CODES` entry; guarded both ways: `test_emulation_guards.py`, `src/test/logs-page.test.tsx`), topology `backend-source-*`
+chip, activity feed only for `EMULATION_STATUS` with `changed: true`. Guide: `docs/HOME_ASSISTANT.md`.
+
 ### State shared via `app.state`
 `settings`, `db` (engine + session factory), `secret` (the application secret: JWTs, setup code), `secret_box` (Fernet),
 `login_limiter` / `kiosk_limiter` (`auth.LoginRateLimiter`), `hardware` (`services/hardware.HardwareMonitor`), `gateway` (`GatewayRuntime`, in-memory mirror of
 the single `gateway_settings` row, updated by the settings API), `gateway_slug`, `router_engine`, `health_worker`,
-`wol_service`, `event_bus`, `metrics`, `api_key_limiter`, `media_jobs` (`MediaJobJanitor`).
+`wol_service`, `event_bus`, `metrics`, `api_key_limiter`, `media_jobs` (`MediaJobJanitor`), `emulations`
+(`EmulationManager`).
 
 ### Auth & RBAC
 Session cookie JWT (`deps.get_current_user`). `require_user` (any active account), `require_admin` (role admin),
@@ -408,8 +504,8 @@ mount and shows the keypad unless the server says the token is valid; when the l
 `GET /api/kiosk/topology` (snapshot + stats) and the WebSocket `/api/kiosk/topology/stream`; `KioskPrivacy` strips
 users not in `GatewaySettings.kiosk_shown_users` ("Show Specific Users on Kiosk": ticked = shown, so new accounts
 stay hidden until ticked; migration 0010 filled it from the old `kiosk_hidden_users`, which is no longer read),
-hidden keys (and model names, plus `applied_params` / `applied_headers`, when `kiosk_show_models` is off, MAC addresses
-always) server side. The
+hidden keys (and model names, plus `applied_params` / `applied_headers`, a media leg's `endpoint` and an emulated
+request's `source`, when `kiosk_show_models` is off, MAC addresses always) server side. The
 privacy switches live only in Settings → Kiosk Display Mode (users on, keys hidden by default). "Lock / Exit
 Kiosk" calls `/api/auth/kiosk-logout` and goes to `/login` (back to the keypad inside a frame: only the kiosk may be
 embedded, see §6.3 **Web UI headers**). Every control and the cursor are hidden until the
@@ -874,7 +970,9 @@ the Dockerfile copies must still get through).
    New Python dependencies go into `backend/pyproject.toml` (exact `==` pin) and `uv.lock` (`uv lock`); new frontend
    dependencies are pinned to an exact version in `frontend/package.json` (`frontend/.npmrc` sets `save-exact`). See
    §6 **Dependency Locking**.
-4. **Keep the dual-port contract**: anything that is not inference must stay unreachable on the inference port.
+4. **Keep the dual-port contract**: anything that is not inference must stay unreachable on the inference port. An
+   emulation port serves only its own protocol, opens only once an admin turns it on, and checks its allow-list
+   before reading anything.
 5. **Run the checks before declaring work done**: `uv run pytest`, `npm test`, `npx tsc --noEmit`, `npm run build`.
 6. **No breaking changes, offline-first & privacy**: see §6 Strict constraints.
 

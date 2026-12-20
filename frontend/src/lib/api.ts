@@ -531,11 +531,140 @@ export interface RequestLogEntry {
   username: string | null;
   request_id: string | null;
   client_ip: string | null;
+  /** The emulation the request came through ("ollama", "wyoming"); null = /v1 or the live test. */
+  source?: string | null;
+  /** A streamed-speech session's per-sentence calls. */
+  detail?: SpeechSessionDetail | null;
   endpoint: string;
   streamed: boolean;
   has_content: boolean;
   request_content: string | null;
   response_content: string | null;
+}
+
+/** One upstream call of a streamed-speech session (Wyoming): counts, timings, sizes and formats, never text. */
+export interface SpeechSegment {
+  backend: string | null;
+  upstream_model: string | null;
+  status: number;
+  fallback: boolean;
+  /** "hit": the server of the reply's first sentence answered again; "miss": another one did; null: the first sentence. */
+  affinity: "hit" | "miss" | null;
+  ttft_ms: number | null;
+  duration_ms: number | null;
+  chars: number | null;
+  audio_bytes: number | null;
+  converted?: { from: AudioFormat; to: AudioFormat };
+}
+
+export interface AudioFormat {
+  rate: number;
+  width: number;
+  channels: number;
+}
+
+export interface SpeechSessionDetail {
+  kind: "tts_session";
+  count: number;
+  failures: number;
+  segments: SpeechSegment[];
+  /** Why the reply ended early (session_too_long, quota_exceeded, ...). */
+  stopped?: string;
+}
+
+// ---------------------------------------------------------------- emulated providers
+export type EmulationKind = "ollama" | "wyoming";
+export type EmulationAuth = "none" | "api_key";
+
+export interface EmulationStatus {
+  kind: EmulationKind;
+  replica: string;
+  state: "off" | "listening" | "error" | "stopping";
+  address: string | null;
+  port: number | null;
+  error: string | null;
+  since: number | null;
+  active_connections: number;
+  /** The last connection refused before anything was read (`code` "not_allowed": the allow-list, "busy": a connection
+   * cap), or the last request refused (Ollama: a missing or invalid key, a model not permitted, ...; with its HTTP
+   * `status`). `code` is absent from a replica running an older build. */
+  last_rejected: { ip: string; at: number; reason: string; code?: string; status?: number } | null;
+}
+
+export interface OllamaOptions {
+  v: number;
+  max_connections: number;
+  max_connections_per_address: number;
+  max_body_mb: number;
+}
+
+export interface WyomingOptions {
+  v: number;
+  stt_model: string;
+  stt_languages: string[];
+  tts_languages: string[];
+  default_speaker: string;
+  voice_speakers: Record<string, string[]>;
+  synthesize_streaming: boolean;
+  max_audio_seconds: number;
+  max_text_chars: number;
+  max_sentence_chars: number;
+  max_session_sentences: number;
+  idle_timeout_s: number;
+  session_idle_timeout_s: number;
+  max_connection_s: number;
+  max_connections: number;
+}
+
+export interface Emulation {
+  kind: EmulationKind;
+  label: string;
+  enabled: boolean;
+  bind_host: string;
+  port: number;
+  default_port: number;
+  allow_cidrs: string[];
+  auth_mode: EmulationAuth;
+  auth_modes: EmulationAuth[];
+  acting_kind: "user" | "key" | null;
+  acting_user_id: number | null;
+  acting_api_key_id: number | null;
+  acting_name: string | null;
+  /** The acting user is an admin: no model ACL and no quota applies. */
+  acting_unrestricted: boolean;
+  /** The acting user or key was deleted: every request is refused until another is chosen. */
+  identity_missing: boolean;
+  options: OllamaOptions | WyomingOptions;
+  /** This replica first, then every other replica heard from recently. */
+  status: EmulationStatus[];
+  updated_at: string | null;
+}
+
+/** What an emulation offers a client running as one user or API key (the card's preview). */
+export interface EmulationVisible {
+  /** "the API key 'HA'", "the user 'homeassistant'". */
+  identity: string;
+  /** Why every request of that identity would be refused (a paused key, a disabled account), or null. */
+  refused: string | null;
+  /** Capability -> names as the client is told them: Ollama `chat`, Wyoming `stt` and `tts`. */
+  models: Record<string, string[]>;
+}
+
+export interface EmulationList {
+  emulations: Emulation[];
+  replica: string;
+}
+
+export interface EmulationPatch {
+  enabled?: boolean;
+  bind_host?: string;
+  port?: number;
+  allow_cidrs?: string[];
+  auth_mode?: EmulationAuth;
+  acting_kind?: "user" | "key" | null;
+  acting_user_id?: number | null;
+  acting_api_key_id?: number | null;
+  options?: Partial<OllamaOptions> | Partial<WyomingOptions>;
 }
 
 export interface RequestLogPage {
@@ -906,6 +1035,15 @@ export const api = {
   },
   logs: {
     list: (params: Record<string, string | number | boolean | undefined | null>) => request<RequestLogPage>(`/api/admin/logs${query(params)}`),
+  },
+  emulations: {
+    list: () => request<EmulationList>("/api/admin/emulations"),
+    update: (kind: EmulationKind, patch: EmulationPatch) => request<Emulation>(`/api/admin/emulations/${kind}`, { method: "PUT", json: patch }),
+    /** `acting`: "user:<id>" or "key:<id>". */
+    visible: (kind: EmulationKind, acting: string) => {
+      const [what, id] = acting.split(":");
+      return request<EmulationVisible>(`/api/admin/emulations/${kind}/visible?${what === "user" ? "user_id" : "api_key_id"}=${encodeURIComponent(id)}`);
+    },
   },
   stats: () => request<Stats>("/api/admin/stats"),
   version: () => request<VersionInfo>("/api/version"),

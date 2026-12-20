@@ -13,6 +13,10 @@
 #   8443  Admin Web UI + management API (HTTPS, self-signed certificate generated on first start)
 #   8000  Dedicated inference API: ONLY /v1/*, /api/<slug>/v1/* and /healthz (plain HTTP by default).
 #         Expose this one on your LAN / through your firewall; keep 8443 private.
+# Emulated providers (Settings → Emulate other providers, every one OFF by default; nothing listens until an admin
+# turns one on there):
+#   11434 Ollama API emulation   (Home Assistant's Ollama integration, Ollama apps)
+#   10300 Wyoming speech service (Home Assistant's voice pipeline: speech to text + text to speech)
 #
 # SQLite, the encryption secret and the auto-generated self-signed TLS certificate live in the rmt_data volume.
 # Optional overrides can be placed in deploy/.env (see .env.example); nothing in it is required.
@@ -33,10 +37,17 @@ services:
     # RMT directly on the host's ports 8443 (admin UI) and 8000 (inference API). On Docker Desktop
     # (macOS/Windows) host networking is not available: comment out `network_mode: host` and uncomment the
     # `ports:` block instead (WoL then needs a webhook relay per backend).
+    # With host networking an emulation you enable listens on the host at once: its allow-list or API key is what
+    # protects it. With the `ports:` block it is reachable only once its line below is uncommented. Ports published
+    # through Docker's userland proxy (or by rootless Docker) can make every client appear as the bridge gateway
+    # (e.g. 172.17.0.1), so an allow-list sees that address: Settings shows it as "Last rejected"; prefer host
+    # networking or an API key then (docs/HOME_ASSISTANT.md).
     network_mode: host
     # ports:
     #   - "8443:8443"   # Admin UI (HTTPS)
     #   - "8000:8000"   # Inference API (/v1 only)
+    #   - "11434:11434" # Ollama emulation (only when enabled in Settings)
+    #   - "10300:10300" # Wyoming emulation (only when enabled in Settings)
     environment:
       TLS_ENABLED: ${TLS_ENABLED:-true}
       PORT: ${PORT:-8443}

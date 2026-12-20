@@ -1,9 +1,10 @@
 """OpenAI-compatible gateway: /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/classify, /v1/models.
 
-Every request is authorised by `authorize_request`, which enforces (in this order): API key validity, expiry,
-max uses, per-key and per-user rate limits (429), per-key and per-user token quotas (429) and finally, once the
-requested model is known, the model / backend ACLs of both the key and its owner (403). When the admin turns
-"Require API keys" off, requests without an Authorization header are served anonymously (homelab mode).
+Every request is authorised by `_authorize`, which finds the key of the Authorization header and hands it to
+`check_key`: API key validity, expiry, max uses, per-key and per-user rate limits (429), per-key and per-user token
+quotas (429); once the requested model is known, the model / backend ACLs of both the key and its owner (403). When
+the admin turns "Require API keys" off, requests without an Authorization header are served anonymously (homelab
+mode). The emulations (services/emulation) run their keys and acting identities through the same `check_key`.
 """
 from __future__ import annotations
 
@@ -151,29 +152,42 @@ async def _tokens_since(session: AsyncSession, column, value: int, since: dateti
     return int((await session.execute(select(func.coalesce(func.sum(RequestLog.total_tokens), 0)).where(column == value, RequestLog.timestamp >= since))).scalar_one())
 
 
-async def _enforce_quotas(request: Request, session: AsyncSession, key: ApiKey, user: User | None, now: datetime) -> None:
-    limiter: ApiKeyRateLimiter = request.app.state.api_key_limiter
+async def _enforce_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession, key: ApiKey, user: User | None, now: datetime) -> None:
     allowed, retry_after = limiter.allow(f"key:{key.id}", key.rate_limit_rpm)
     if not allowed:
         raise _rejected(429, f"Rate limit of {key.rate_limit_rpm} requests/min exceeded for this API key.", "rate_limit_exceeded", "rate_limit_error", retry_after)
     if key.rate_limit_rpd and await _count_since(session, RequestLog.api_key_id, key.id, now - timedelta(days=1)) >= key.rate_limit_rpd:
         raise _rejected(429, f"Daily limit of {key.rate_limit_rpd} requests exceeded for this API key.", "rate_limit_exceeded", "rate_limit_error", 3600)
+    await _key_token_quotas(session, key, now)
+    await enforce_user_quotas(limiter, session, user, now)
+
+
+async def _key_token_quotas(session: AsyncSession, key: ApiKey, now: datetime) -> None:
     if key.token_limit_day and await _tokens_since(session, RequestLog.api_key_id, key.id, now - timedelta(days=1)) >= key.token_limit_day:
         raise _rejected(429, f"Daily token quota of {key.token_limit_day} tokens exhausted for this API key.", "token_quota_exceeded", "rate_limit_error", 3600)
     if key.token_limit_month and await _tokens_since(session, RequestLog.api_key_id, key.id, now - timedelta(days=30)) >= key.token_limit_month:
         raise _rejected(429, f"Monthly token quota of {key.token_limit_month} tokens exhausted for this API key.", "token_quota_exceeded", "rate_limit_error", 86400)
-    await enforce_user_quotas(limiter, session, user, now)
 
 
-async def enforce_user_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession, user: User | None, now: datetime) -> None:
+async def enforce_token_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession, key: ApiKey | None, user: User | None) -> None:
+    """Only the token quotas of a key and of its owner: no rate limit is touched and no request is counted (a
+    streamed-speech session checks them again before every sentence of a reply it already counted once)."""
+    now = datetime.now(timezone.utc)
+    if key is not None:
+        await _key_token_quotas(session, key, now)
+    await enforce_user_quotas(limiter, session, user, now, tokens_only=True)
+
+
+async def enforce_user_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession, user: User | None, now: datetime, tokens_only: bool = False) -> None:
     """A standard account's own rate limits and token quotas (admins have none), counted over every request logged
     for it: /v1 with any of its keys and the live test (POST /api/admin/routes/test*), which checks them the same way.
-    Raises ApiKeyRejected (429)."""
+    `tokens_only`: the token quotas alone (nothing is counted). Raises ApiKeyRejected (429)."""
     if user is None or user.is_admin:
         return
-    allowed, retry_after = limiter.allow(f"user:{user.id}", user.rate_limit_rpm)
-    if not allowed:
-        raise _rejected(429, f"Rate limit of {user.rate_limit_rpm} requests/min exceeded for user '{user.username}'.", "rate_limit_exceeded", "rate_limit_error", retry_after)
+    if not tokens_only:
+        allowed, retry_after = limiter.allow(f"user:{user.id}", user.rate_limit_rpm)
+        if not allowed:
+            raise _rejected(429, f"Rate limit of {user.rate_limit_rpm} requests/min exceeded for user '{user.username}'.", "rate_limit_exceeded", "rate_limit_error", retry_after)
     windows = (
         ("rate_limit_rph", timedelta(hours=1), "hourly", "requests", False, 300),
         ("rate_limit_rpd", timedelta(days=1), "daily", "requests", False, 3600),
@@ -184,7 +198,7 @@ async def enforce_user_quotas(limiter: ApiKeyRateLimiter, session: AsyncSession,
     )
     for field, span, label, unit, is_tokens, retry in windows:
         limit = getattr(user, field)
-        if not limit:
+        if not limit or (tokens_only and not is_tokens):
             continue
         used = await (_tokens_since if is_tokens else _count_since)(session, RequestLog.user_id, user.id, now - span)
         if used >= limit:
@@ -202,7 +216,21 @@ async def _authorize(request: Request, session: AsyncSession, count_use: bool) -
         if not header and not gateway.require_api_keys:
             return ClientIdentity(client_ip=client_ip)
         raise _rejected(401, "Missing API key. Use 'Authorization: Bearer rmt-sk-...'.", "missing_api_key", "authentication_error")
-    key = (await session.execute(select(ApiKey).where(ApiKey.key_hash == hash_api_key(token)))).scalar_one_or_none()
+    key = await key_for_token(session, token)
+    return await check_key(session, key, request.app.state.api_key_limiter, client_ip, count_use)
+
+
+async def key_for_token(session: AsyncSession, token: str) -> ApiKey | None:
+    """The stored key a client's secret belongs to (only its hash is stored), or None."""
+    return (await session.execute(select(ApiKey).where(ApiKey.key_hash == hash_api_key(token)))).scalar_one_or_none()
+
+
+async def check_key(
+    session: AsyncSession, key: ApiKey | None, limiter: ApiKeyRateLimiter, client_ip: str | None, count_use: bool
+) -> ClientIdentity:
+    """Everything a use of an API key must pass, wherever the key came from (a client's Authorization header, or an
+    emulation acting as the key): enabled, not expired, owner not disabled and, with `count_use`, max uses, rate
+    limits and token quotas of the key and its owner, after which the use is counted. Raises ApiKeyRejected."""
     if key is None or not key.is_active:
         raise _rejected(401, "Invalid or revoked API key.", "invalid_api_key", "authentication_error")
     now = datetime.now(timezone.utc)
@@ -215,7 +243,7 @@ async def _authorize(request: Request, session: AsyncSession, count_use: bool) -
     if count_use:
         if key.max_uses is not None and key.uses_count >= key.max_uses:
             raise _rejected(429, f"This API key has reached its maximum of {key.max_uses} uses.", "usage_limit_exceeded", "rate_limit_error")
-        await _enforce_quotas(request, session, key, user, now)
+        await _enforce_quotas(limiter, session, key, user, now)
         key.uses_count = (key.uses_count or 0) + 1
         key.last_used_at = now
         key.remember_ip(client_ip, now)
@@ -303,11 +331,12 @@ async def _until_disconnected(request: Request) -> None:
         pass
 
 
-async def _route_while_connected(request: Request, proxy_request: ProxyRequest) -> RoutedResponse | None:
+async def _route_while_connected(request: Request, proxy_request: ProxyRequest, engine=None) -> RoutedResponse | None:
     """Route the request, but give up the moment the client hangs up: a request waiting at the gateway for a free
     slot (or for a wake-up, or a slow first token) must never reach the server once nobody is left to read the
-    answer. None = the client is gone (the engine closed the request as 499)."""
-    routing = asyncio.ensure_future(request.app.state.router_engine.handle(proxy_request))
+    answer. None = the client is gone (the engine closed the request as 499). `engine`: the router engine when the
+    request is not RMT's own app's (an emulation's listener)."""
+    routing = asyncio.ensure_future((engine or request.app.state.router_engine).handle(proxy_request))
     watcher = asyncio.ensure_future(_until_disconnected(request))
     try:
         await asyncio.wait({routing, watcher}, return_when=asyncio.FIRST_COMPLETED)

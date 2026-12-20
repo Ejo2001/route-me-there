@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import observability, v1_media, v1_proxy, ws
 from app.api.v1_proxy import ApiKeyRateLimiter, ApiKeyRejected
 from app.core.config import Settings
+from app.services.emulation.manager import EmulationManager
 from app.services.event_bus import create_event_bus
 from app.services.gateway_state import GatewayRuntime
 from app.services.hardware import HardwareMonitor
@@ -62,6 +63,13 @@ async def start_services(app: FastAPI) -> None:
     state.hardware = HardwareMonitor()
     state.media_jobs = MediaJobJanitor(state.db.session_factory)
     await load_gateway_state(app)
+    # Emulated providers (all off unless an admin turned one on): their listeners run in this loop, next to the admin
+    # and inference listeners; the poll and the cross-replica announcements are background work like the health loop.
+    state.emulations = EmulationManager(state, settings)
+    try:
+        await state.emulations.start(background=not getattr(state, "disable_health_loop", False))
+    except Exception:  # an emulation never stops RMT or its admin UI from starting
+        log.exception("the emulated providers could not be started; RMT runs without them")
     if not getattr(state, "disable_health_loop", False):
         await state.health_worker.start()
         await state.media_jobs.start()
@@ -98,6 +106,8 @@ async def swap_database(app: FastAPI, new_db) -> None:
 
 async def stop_services(app: FastAPI) -> None:
     state = app.state
+    if getattr(state, "emulations", None):
+        await state.emulations.stop()
     if getattr(state, "health_worker", None):
         await state.health_worker.stop()
     if getattr(state, "media_jobs", None):

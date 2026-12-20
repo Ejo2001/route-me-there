@@ -22,6 +22,9 @@
    10. [Observability endpoints and metrics](#110-observability-endpoints-and-metrics)
    11. [Per-target Advanced Settings](#111-per-target-advanced-settings)
    12. [Media endpoints: speech, images and video jobs](#112-media-endpoints-speech-images-and-video-jobs)
+   13. [Classification: `POST /v1/classify`](#113-classification-post-v1classify)
+   14. [The live test for every kind of request](#114-the-live-test-for-every-kind-of-request)
+   15. [Emulated providers: Ollama API and Wyoming](#115-emulated-providers-ollama-api-and-wyoming)
 2. [Concurrency & Queuing](#2-concurrency--queuing)
    1. [Design goals](#21-design-goals)
    2. [Why not `asyncio.Semaphore`?](#22-why-not-asynciosemaphore)
@@ -165,6 +168,9 @@ What sharing one process and one loop means in practice:
   `terminationGracePeriodSeconds: 60` before the pod is killed.
 - **Forwarded headers are not Uvicorn's job.** Both `uvicorn.Config`s use `proxy_headers=False`; the application
   resolves `X-Forwarded-*` itself (see [4.5](#45-client-identity-and-x-forwarded-for-spoofing)).
+- **Emulation listeners join the same loop.** An emulated provider an admin turns on (Ollama API, Wyoming speech; all
+  off by default) is a further listener started and stopped at runtime by `EmulationManager`, inside the admin
+  listener's lifespan (see [1.15](#115-emulated-providers-ollama-api-and-wyoming)).
 
 ### 1.3 The ASGI stack
 
@@ -406,6 +412,9 @@ keeps every server:
 | `rmt_tokens_processed_total` | counter | `model`, `backend`, `direction` | tokens processed |
 | `rmt_backend_up` | gauge | `backend`, `provider_type` | `1` online, `0` offline, `2` waking |
 | `rmt_wol_triggers_total` | counter | `backend`, `result` | Wake-on-LAN triggers |
+| `rmt_emulation_listener_up` | gauge | `kind` | `1` while an emulation listens on this replica |
+| `rmt_emulation_connections_active` | gauge | `kind` | open emulation connections (updated every 30 s) |
+| `rmt_emulation_rejected_total` | counter | `kind`, `reason` | connections refused at accept (allow-list, connection cap) |
 
 The `model` label is the matched rule's name (`*` for the catch-all rule) or a model a server reported
 (`RequestContext.metric_model`), never the free-form name a client sent, so clients cannot add series. A requested
@@ -641,6 +650,96 @@ classification labels and probabilities, the audio as base64, the image as base6
 bytes; an image the server hands out as a URL is never fetched or passed on) or the transcript. The permissions are the
 chat test's: the account's model ACL, and a draft needs *Manage Model Routes*. Only a chat test may leave content in
 the request log: every other mode sets `ProxyRequest.store_content = False`.
+
+### 1.15 Emulated providers: Ollama API and Wyoming
+
+Some clients speak only another provider's protocol: Home Assistant's Ollama integration and Ollama apps speak
+Ollama's REST API, Home Assistant's voice pipeline speaks Wyoming. RMT can answer as those servers on ports of its own
+(Settings → *Emulate other providers*), so those clients get RMT's routing, fallback, Wake-on-LAN, ACLs, quotas and
+logging. **Every emulation is off until an admin turns it on**: an install without an `emulation_settings` row (every
+upgraded one) opens no port.
+
+**Listeners** (`app/services/emulation/`). `EmulationManager` (`app.state.emulations`, created by
+`bootstrap.start_services` after the router engine) reconciles the table with what runs: a disabled kind is stopped,
+an enabled one is bound when it is not running or its address changed (the new socket first, then the old listener
+stops, 10 s grace), and anything else (allow-list, authentication, acting identity, options) is handed to the running
+listener. RMT binds every socket itself (`listeners.bind_socket`): a taken port (`EADDRINUSE`, e.g. a real Ollama or
+another replica on the host), a port below 1024 or a foreign address becomes a status with a reason, retried by the
+30 s poll, never an exception (uvicorn left to bind would `sys.exit(1)`). RMT's own ports are checked on every apply,
+start-up included, not only when saving: an emulation saved on 8443 before TLS was switched on (which moves the admin
+port there) stays off with that reason instead of taking the port before the admin listener binds it, and a failure
+of the emulation manager at start-up is logged, never a reason for RMT not to start. The Ollama API is a Starlette app served by
+a uvicorn server of its own on that socket (`Server._serve(sockets=[sock])`, lifespan off, a 16 KiB request head, no
+`server` header). Its connections are capped at accept, per address and in total, idle ones included (a fixed 503,
+nothing read; uvicorn's `limit_concurrency` is not used, as it counted idle sockets and then refused every request), a
+connection that has not sent a whole request head within 10 s is closed, and the key in the headers is checked
+before a request body is read or parsed. Removing an address from the allow-list closes its connections at once, a
+running stream included; on Wyoming the client gets an `error` event (`forbidden`, or `unavailable` when the listener
+stops) and a streamed reply is logged 403 / 503 with `stopped` `access_removed` / `shutting_down`. Wyoming is an `asyncio.start_server` with a connection cap. Reconcile runs at
+start-up, after a save on this replica, when another replica announces one (`EMULATIONS_CHANGED` on the event bus,
+which Redis fans out) and every 30 s. Each replica opens its own sockets and reports its own state (`EMULATION_STATUS`,
+with `changed: true` on a change and as a 30 s heartbeat without it); every manager keeps the reports of the others
+for 90 s, so Settings shows "listening on 1 of 2 replicas" with each replica's error.
+
+**Access.** The allow-list is matched against the **TCP peer** when the connection is accepted, before a byte of it is
+read: the HTTP listener's uvicorn protocol (`listeners.gated_protocol`) answers a refused peer with a fixed 403 and
+closes, the Wyoming listener writes one `error` event and closes; the Ollama app checks again per request (a keep-alive
+connection outliving a change of the list). Emulation ports never honour `X-Forwarded-For` (the k8s ConfigMap trusts
+`*`, and a forged header would bypass the list). With Docker's userland proxy or rootless Docker every client can
+appear as the bridge gateway; Settings shows the last refused address to diagnose it. On Kubernetes, a NodePort or
+LoadBalancer Service with `externalTrafficPolicy: Cluster` (the default) has kube-proxy rewrite every client to a node
+IP: `externalTrafficPolicy: Local` keeps the client's address (or use the Ollama emulation with an API key). Authentication: Ollama `api_key`
+(a Bearer RMT key through `v1_proxy.check_key`, exactly /v1's checks) or `none`; Wyoming `none` only (the protocol has
+none). In `none` mode an allow-list and an **acting identity** (a user or an API key) are required, and the list taken
+as a whole must not admit every IPv4 or every IPv6 address (`0.0.0.0/1` plus `128.0.0.0/1` is refused like
+`0.0.0.0/0`; the backend and the Settings card check the same cases); every request runs
+as it, reloaded each time (`access.identity_for`): a key through `check_key` (found by id, not by its secret), a user
+through `enforce_user_quotas`. The row found must also carry the reference stored when it was chosen
+(`acting_ref` = kind, id and creation time, `access.identity_ref`): SQLite gives a deleted row's id to the next one, and
+that newcomer never inherits the role. A deleted identity (its id NULL, or a reference that no longer matches) and a
+paused, expired or disabled one are refused on the next request (fail closed); a paused, expired or owner-disabled key
+cannot be chosen. Replicas notice a save by `revision`, raised by one in SQL on every save (never `updated_at`, which
+MySQL keeps to the second). Listings (`/api/tags`, `describe`) count no use, like `/v1/models`.
+
+**Routing.** Every request is a normal `ProxyRequest` through `RouterEngine.handle` (rules per request type, Advanced
+Settings, races, fallback, WoL), tagged `source` ("ollama" / "wyoming") on its events and log row. Fields the engine
+gained for this, all unset for /v1: `thinking` (Ollama's `think`, mapped per provider like a target's thinking setting,
+which wins over it in either mode; `target_settings.resolve(client_thinking=)`; an "off" goes only to a model known to
+take it, `UpstreamOverrides.client_thinking`: Claude `disabled` (3.7, 4.x, Opus 5, Sonnet 5, Haiku 5.5) or
+`between_tools` (Sonnet 5.5), OpenAI `none` (gpt-5.1 and later 5.x), Gemini 2.5 Flash budget 0 / 3.x Flash before 3.7
+`MINIMAL`, template servers and Ollama always; elsewhere, unknown models included, the field is left out), `soft_params` (body fields left out for
+providers in `UNSUPPORTED_PARAMS`: Ollama's `top_k`, `min_p`, `repeat_penalty`), `affinity` and `session` (below).
+`list_public_models(capabilities=)` lists the models a caller may use for the request types asked for.
+
+**Ollama** (`ollama_api.py`, `ollama_codec.py`; Ollama v0.40.24's API, ollama-python 0.6.2). `/api/tags` lists names as
+Ollama does (an untagged name as `name:latest`, which Home Assistant's exact model check needs); one resolver maps
+`name:latest` ⇄ `name` for every endpoint. `/api/chat` and `/api/generate` (raw or with a suffix: completions) become
+chat requests; NDJSON streams as Ollama sends them (complete tool calls in a `done: false` line, a final `done: true`
+line with the metrics, an error mid-stream as one `{"error": ...}` line); `stream: false` gives one object. A pull of a
+model the caller may use answers like Ollama for a model it already has; anything else, and push / create / copy /
+delete / blobs, is a 501. The full mapping table is in `ollama_codec.py`'s docstring.
+
+**Wyoming** (`wyoming_server.py`, `wyoming_codec.py`, `pcm.py`; Wyoming 1.12.0, Home Assistant pins 1.11.0). In-house,
+not the `wyoming` library, whose reads are unbounded: one header line of at most 16 KiB, `data_length` up to 64 KiB,
+`payload_length` up to 1 MiB, events read ahead of a busy handler capped at 2 MiB (then RMT stops reading and TCP holds
+the peer back; event types RMT does not handle are dropped as read), idle and total deadlines, malformed input ending
+only its connection. `describe` lists
+the speech to text models and voices the acting identity may use (languages from Piper-style names or the configured
+lists; speakers from `voice_speakers`). Speech to text: the recorded PCM (capped) as a WAV upload
+(`multipart.upload_from_bytes`) to `audio.transcriptions`. Text to speech: `audio.speech` asking for WAV, read as it
+arrives (`WavReader`; MP3 / Ogg / FLAC / AAC are refused with a reason, never decoded) and sent as audio events. A
+streamed reply (`synthesize-start` ... `synthesize-stop`) is a **session**: the identity is counted once at its start
+(rpm, rpd, max uses) and re-checked before each sentence without spending anything (`access.recheck`); sentences are
+routed one by one with `ProxyRequest.session` collecting their log rows, and one row is written for the reply (`detail`:
+the per-sentence calls); sentences 2..n carry `ProxyRequest.affinity` (sentence 1's rule, slot and server, tried first,
+like a video job's target), and a sentence that still comes back in another format is converted to the reply's
+(`pcm.PcmConverter`: width, channels, linear-interpolation resampling, off the event loop). Between events of a
+session the wait is `session_idle_timeout_s` (120 s), for a local LLM pausing mid-answer.
+
+| Emulation | Default port | Auth modes | Settings beyond the common ones |
+|---|---|---|---|
+| Ollama API | 11434 | `api_key` (the first-enable default), `none` | max connections, max body (MB) |
+| Wyoming speech | 10300 | `none` | speech to text model and languages, voice languages, default speaker, speakers per voice, streaming, audio / text / sentence / session caps, idle and session idle timeouts, max connection time, max connections |
 
 ---
 
@@ -930,10 +1029,10 @@ Schema changes are **additive only** (RMT is at V1, see [CONTRIBUTING.md](../CON
 existing databases two ways:
 
 1. **At startup**, `Database.init_schema` runs `Base.metadata.create_all` (creates missing tables) and then
-   `schema_sync.sync_schema`, a sequence of idempotent `apply_NNNN(conn)` steps (`apply_0005` … `apply_0021`) that add
+   `schema_sync.sync_schema`, a sequence of idempotent `apply_NNNN(conn)` steps (`apply_0005` … `apply_0022`) that add
    missing columns and flip defaults. A database created by any older RMT version is brought up to date without
    Alembic.
-2. **With Alembic** (`backend/alembic/versions/0001` … `0021`), for operators who manage migrations explicitly:
+2. **With Alembic** (`backend/alembic/versions/0001` … `0022`), for operators who manage migrations explicitly:
    `uv run alembic upgrade head`. Each revision calls the same `apply_NNNN` step, so both paths produce the same schema.
 
 The one step that is not purely additive is `apply_0021`: it replaces the unique index on
@@ -943,6 +1042,9 @@ valid (unique names, scope `""`). The old index or constraint is found by inspec
 with foreign keys off: `schema_sync.sqlite_foreign_keys_off`, which Alembic's env uses for every SQLite migration too),
 and its Alembic downgrade refuses while two rules share a name; 0019's refuses while any rule has an `applies_to`
 (dropping it would make that rule take every request type). 0020 adds `backend_servers.health_check_path_custom`.
+0022 creates `emulation_settings` (no rows: every emulation off) and adds `request_logs.source` and
+`request_logs.detail` (NULL for every existing row); its downgrade drops them without refusing (emulations are then
+simply off).
 
 Where a refused downgrade stops depends on the engine. PostgreSQL has transactional DDL, so Alembic runs the whole
 downgrade in one transaction and a refusal rolls back every step before it too: `alembic downgrade 0016` refused at
@@ -963,8 +1065,9 @@ revision 0008): dropping a column would break a rollback to an older RMT.
 | `model_routes` | routing rules: public model name, routing mode, primary / fallback, offline policy, timeout switch, race strategy, workspace, Advanced Settings of the primary and the fallback, "Handles" (`applies_to`, migration 0019) and its `scope_key` (0021) | `*` is the catch-all rule; custom header values encrypted; NULL `applies_to` = every (other) request type; unique per (`public_model_name`, `scope_key`) |
 | `model_route_race_targets` | members of race, group and load-balancer rules, each with its own Advanced Settings | unique per (`route_id`, `backend_id`) |
 | `gateway_settings` | one row: API access mode, model emulation, chat-content logging, endpoint alias slug, Smart Auto-Routing, kiosk options, topology lane cap | mirrored in memory by `GatewayRuntime` |
-| `request_logs` | one row per request: endpoint, requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP | prompt and response text only when *Log chat prompts & responses* is on, for chat and completions only |
+| `request_logs` | one row per request: endpoint, requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP, the emulation it came through (`source`, 0022) and a streamed-speech session's per-sentence calls (`detail`) | prompt and response text only when *Log chat prompts & responses* is on, for chat and completions only; `detail` holds counts, timings and formats, never text |
 | `media_jobs` | video jobs started through RMT: RMT's public id, server, the server's job id, models, key, user, the target's encrypted custom headers, expiry | purged once expired |
+| `emulation_settings` | one row per emulated provider (migration 0022): enabled, bind address, port, allow-list, auth mode, acting user or key, the kind's options | no row = the kind's defaults (off); a deleted acting identity keeps `acting_kind` with a NULL id, and `acting_ref` tells a reused id from the identity chosen (fail closed); `revision` counts saves |
 
 ### 3.5 The data directory
 
@@ -1227,6 +1330,12 @@ fails if the page references anything outside the app. The docs are reachable on
 The rule "anything that is not inference must stay unreachable on the inference port" is a project invariant
 (AGENT.md §5.4) and is covered by `backend/tests/test_dual_port.py`; the Docker CI workflow re-checks it against the
 built image. Expose `8000` to clients and keep `8443` on a management network or behind an authenticating proxy.
+
+Emulated providers (Ollama API on 11434, Wyoming on 10300 by default) are further ports, opened only once an admin
+turns one on, serving only their protocol (never `/api/admin`, never `/v1`) behind an allow-list checked at accept and,
+for Ollama, optionally an RMT API key; see [1.15](#115-emulated-providers-ollama-api-and-wyoming). Docker publishes
+none of them by default (`deploy/docker-compose.yml` lists them as commented lines; the image does not `EXPOSE` them),
+but with `network_mode: host` an enabled emulation is reachable on the host at once.
 
 ### 4.5 Client identity and X-Forwarded-For spoofing
 
@@ -1639,6 +1748,11 @@ visibility, and **Max Connection Visuals**. Controls and the cursor fade out 5 s
 | `BACKEND_STATUS`, `BACKEND_LATENCY` | `HealthWorker` | health transitions and probe latency |
 | `MODELS_SYNCED` | `HealthWorker`, admin API | a server's discovered model list changed |
 | `SNAPSHOT`, `HEARTBEAT`, `HARDWARE` | the WebSocket endpoints | see [5.2](#52-websocket-endpoints-and-frames) |
+| `EMULATION_STATUS` | `EmulationManager` | an emulation listener's state on one replica (`kind`, `replica`, `state`, `address`, `port`, `error`, `active_connections`, `last_rejected`; `changed: true` on a change, none on the 30 s heartbeat). Admins only, never the kiosk |
+| `EMULATIONS_CHANGED` | `EmulationManager` | an admin saved emulation settings on `replica`: the other replicas reconcile at once. Admins only, never the kiosk |
+
+Request events of a request that came through an emulation also carry `source` (`ollama`, `wyoming`); /v1 events have
+no such field.
 
 ## Appendix B: Operational configuration reference
 
@@ -1691,6 +1805,8 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `backend/app/services/event_bus.py`, `in_flight.py`, `hardware.py` | event fan-out, late-joiner state, host metrics |
 | `backend/app/services/ports.py`, `alias.py` | inference-port wrapper, endpoint alias and admin-port guard |
 | `backend/app/services/bootstrap.py` | service wiring, SPA serving |
+| `backend/app/services/emulation/` | emulated providers: settings and validation (`config.py`), listener lifecycle (`manager.py`, `listeners.py`), acting identity (`access.py`), Ollama (`ollama_api.py`, `ollama_codec.py`), Wyoming (`wyoming_server.py`, `wyoming_codec.py`, `pcm.py`) |
+| `backend/app/api/admin_emulations.py` | `GET` / `PUT /api/admin/emulations`, `GET /api/admin/emulations/{kind}/visible` (what a user or key would be offered) (admin only) |
 | `backend/app/vendor/swagger-ui/` | vendored Swagger UI |
 | `frontend/src/hooks/useRealtimeEvents.ts` | WebSocket lifecycle |
 | `frontend/src/lib/events.ts` | pure real-time reducer, lane capping, arm geometry helpers |
@@ -1699,4 +1815,5 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `frontend/src/components/FlowCanvas.tsx`, `lib/flow.ts` | visual routing builder |
 | `frontend/src/components/AdvancedSettingsDrawer.tsx`, `lib/advanced.ts` | the Advanced Settings drawer of a target |
 | `frontend/src/lib/media.ts` | capabilities and endpoint icons |
+| `frontend/src/components/EmulationSection.tsx`, `lib/emulation.ts` | Settings → Emulate other providers: cards, problems, effective exposure |
 | `deploy/` | Dockerfile, Compose, Kubernetes manifests, container health check |

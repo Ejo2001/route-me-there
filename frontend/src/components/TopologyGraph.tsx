@@ -847,6 +847,11 @@ function BackendNodeComponent({ data }: NodeProps<BackendNodeType>) {
                     {icon}
                   </span>
                 )}
+                {s.source && (
+                  <span className="mr-1.5 rounded border border-violet-500/50 px-1 text-lg text-violet-600 dark:text-violet-400" data-testid={`backend-source-${backend.id}`} title={`Came in through the ${s.source} emulation`}>
+                    {s.source}
+                  </span>
+                )}
                 {line}
                 <span className="text-muted-foreground"> · {elapsedLabel(s.startedAt, now)}</span>
               </li>

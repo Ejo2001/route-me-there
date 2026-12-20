@@ -28,26 +28,9 @@ from app.db.provider_matrix import CAPABILITIES, CAPABILITY_LABELS, scope_key
 from app.services import target_settings
 from app.services.multipart import UploadError, spool_upload
 from app.services.router_engine import ProxyRequest, RoutingError
-from app.services.translators import extract_delta_text
+from app.services.translators import extract_delta_text, extract_reasoning_text
 
 log = logging.getLogger("rmt.routes")
-
-# Where reasoning models put their thinking: llama.cpp / vLLM / DeepSeek `reasoning_content`, Ollama / OpenRouter
-# `reasoning`, some servers `thinking`.
-REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
-
-
-def extract_reasoning_text(obj: dict) -> str:
-    """Reasoning ("thought") text of one streamed chunk or one complete response, "" when there is none."""
-    choices = obj.get("choices") or []
-    if not choices or not isinstance(choices[0], dict):
-        return ""
-    part = choices[0].get("delta")
-    if not isinstance(part, dict):
-        part = choices[0].get("message")
-    if not isinstance(part, dict):
-        return ""
-    return "".join(part[key] for key in REASONING_FIELDS if isinstance(part.get(key), str))
 
 # Every logged-in account may read the rules; changing them needs the `can_manage_routes` ACL (admins always have it).
 router = APIRouter(prefix="/api/admin/routes", tags=["admin:routes"], dependencies=[Depends(require_user)])

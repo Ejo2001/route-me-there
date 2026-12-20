@@ -1,8 +1,9 @@
-import { AlertCircle, Check, Copy, Globe, Info, KeyRound, Loader2, Lock, Save, Server, ShieldCheck, Tv, UserRound, Waypoints, type LucideIcon } from "lucide-react";
+import { AlertCircle, Cable, Check, Copy, Globe, Info, KeyRound, Loader2, Lock, Save, Server, ShieldCheck, Tv, UserRound, Waypoints, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useOptionalAuth } from "@/auth";
 import { AvatarUpload } from "@/components/Avatar";
+import { EmulationSection } from "@/components/EmulationSection";
 import { KIOSK_CHANGED_EVENT } from "@/components/Navbar";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -11,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
-import { api, ApiError, endpointUrls, type ApiKey, type GatewaySettings, type GatewaySettingsPatch, type VersionInfo } from "@/lib/api";
+import { api, ApiError, endpointUrls, isAdmin, type ApiKey, type GatewaySettings, type GatewaySettingsPatch, type VersionInfo } from "@/lib/api";
 import { APP_VERSION, versionLabel } from "@/lib/version";
 
 /** One switch row inside a section card: label + explanation on the left, the switch on the right. */
@@ -474,6 +475,15 @@ export default function Settings() {
           warn="Prompts and completions are now written to the database in clear text. Turn off again to return to metadata-only logging."
           onCheckedChange={(v) => void apply({ log_chat_content: v }, v ? "Chat content logging enabled" : "Chat content logging disabled (metadata only)")}
         />
+      </Section>
+
+      <Section
+        icon={Cable}
+        accent="bg-sky-500/15 text-sky-500"
+        title="Emulate other providers"
+        description="RMT can also answer as another provider's server on a port of its own, for clients that speak only that protocol. Every emulation is off until you turn it on."
+      >
+        <EmulationSection reservedPorts={[settings.admin_port, ...(settings.api_port ? [settings.api_port] : [])]} isAdmin={isAdmin(auth?.user)} />
       </Section>
 
       <KioskSection settings={settings} apply={apply} />
