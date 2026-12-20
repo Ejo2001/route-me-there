@@ -20,6 +20,7 @@ from app.api.schemas import (
     StatsOut,
 )
 from app.core.security import display_api_key, generate_api_key, hash_api_key
+from app.db import references
 from app.db.models import ApiKey, BackendServer, BackendStatus, RequestLog, User
 
 router = APIRouter(prefix="/api/admin", tags=["admin:keys"], dependencies=[Depends(require_user)])
@@ -163,11 +164,13 @@ async def create_key(body: ApiKeyCreate, session: AsyncSession = Depends(get_db)
         owner_id = body.user_id
     raw, prefix = generate_api_key()
     data = body.model_dump(exclude={"user_id"})
-    key = ApiKey(key_prefix=prefix, key_hash=hash_api_key(raw), user_id=owner_id, **data)
-    if user.is_admin:
-        _bind_admin_limits(key, user, KEY_BOUND_FIELDS)
-    session.add(key)
-    await session.commit()
+    async with references.turn(session, needed="allowed_backends" in body.model_fields_set):
+        data["allowed_backends"] = await references.keep_existing(session, ApiKey.allowed_backends, data["allowed_backends"])
+        key = ApiKey(key_prefix=prefix, key_hash=hash_api_key(raw), user_id=owner_id, **data)
+        if user.is_admin:
+            _bind_admin_limits(key, user, KEY_BOUND_FIELDS)
+        session.add(key)
+        await session.commit()
     await session.refresh(key)
     base = _key_out(key).model_dump()
     base.update(raw_key=raw)
@@ -176,8 +179,17 @@ async def create_key(body: ApiKeyCreate, session: AsyncSession = Depends(get_db)
 
 @router.patch("/keys/{key_id}", response_model=ApiKeyOut)
 async def update_key(key_id: int, body: ApiKeyUpdate, request: Request, session: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
+    # In turn with the other reference writes: an admin's edit rewrites the key's admin limits as a whole.
+    async with references.turn(session):
+        return await _update_key(key_id, body, request, session, user)
+
+
+async def _update_key(key_id: int, body: ApiKeyUpdate, request: Request, session: AsyncSession, user: User) -> ApiKeyOut:
     key = await _get_key_for(session, key_id, user)
     changes = body.model_dump(exclude_unset=True)
+    if changes.get("allowed_backends") is not None:
+        # A deleted server the form still lists is dropped before the admin's limits are checked, never refused.
+        changes["allowed_backends"] = await references.keep_existing(session, ApiKey.allowed_backends, changes["allowed_backends"])
     clear_rate_limit = changes.pop("clear_rate_limit", False)
     reset_uses = changes.pop("reset_uses", False)
     # What the edit sets, the legacy clear flag included (an explicit rate_limit_rpm still wins, as below).
@@ -209,9 +221,11 @@ async def update_key(key_id: int, body: ApiKeyUpdate, request: Request, session:
 async def delete_key(key_id: int, request: Request, session: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
     """Revoke = delete: the key is removed for good (pausing a key is `PATCH {"is_active": false}`).
     Its request logs stay, with `api_key_id` set to NULL."""
-    key = await _get_key_for(session, key_id, user)
-    await session.delete(key)
-    await session.commit()
+    async with references.turn(session):
+        key = await _get_key_for(session, key_id, user)
+        await references.release(session, keys=[key.id])
+        await session.delete(key)
+        await session.commit()
     limiter = getattr(request.app.state, "api_key_limiter", None)
     if limiter is not None:
         limiter.forget(f"key:{key_id}")

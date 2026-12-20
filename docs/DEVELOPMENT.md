@@ -358,6 +358,12 @@ Schema changes must be additive (no dropped or renamed columns; see [CONTRIBUTIN
 4. Extend `backend/app/api/schemas.py` and the TypeScript types in `frontend/src/lib/api.ts`.
 5. Add tests, then run `uv run alembic upgrade head` against a copy of an older database to check both paths.
 
+A column that points at another row gets a foreign key. A JSON column goes into `backend/app/db/references.py`:
+`ID_LISTS` when it holds row ids (they are then removed when the row is deleted, dropped on save when they name
+nothing, and cleaned at every start), `NOT_ID_JSON` with the reason when it does not. SQLite gives a deleted row's id
+to the next row, so an id kept anywhere else would pass to a stranger. `tests/test_stale_id_references.py` fails on
+either omission.
+
 ### 7.2 Adding or upgrading a dependency
 
 Dependencies are a deliberate decision in RMT: no telemetry, analytics or crash-reporting packages, no vendor SDKs,

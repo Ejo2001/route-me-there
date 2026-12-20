@@ -488,6 +488,21 @@ Keys no admin touched stay the owner's. **Stored upstream secrets** go only wher
 `test-config` checks the caller's backend ACL and reuses a stored key only for the unchanged address and provider.
 **Start-up secrets:** `Settings` refuses an `RMT_SECRET_KEY` under 32 characters, an `RMT_ADMIN_PASSWORD` under 8 and
 the templates' example values; `__main__` exits naming the variable, never its value.
+**Ids of deleted rows.** SQLite gives the highest deleted id to the next row (no `AUTOINCREMENT`, deliberately: see
+docs/ARCHITECTURE.md §3.3), so no id may outlive its row. `app/db/references.py` registers every JSON list of row ids
+(`ID_LISTS`: `users.allowed_backends`, `api_keys.allowed_backends`, `api_keys.admin_limits["allowed_backends"]`,
+`gateway_settings.kiosk_shown_users` / `kiosk_hidden_keys`, each matched the way its reader matches: `acl_allows`'
+`str(v) == str(id)`, `KioskPrivacy`'s `int(v)`) and says why every other JSON column holds none (`NOT_ID_JSON`);
+`tests/test_stale_id_references.py` fails on an unclassified JSON column, an `*_id` column without a foreign key and
+a delete handler that does not `references.release` before `session.delete` inside `references.turn(session)`.
+Deleting a user (with the ids of the keys that cascade), a key or a server releases its ids in the delete's
+transaction; saves of those lists drop ids that name nothing (`keep_existing`: a stale form never writes one back; a
+key owner's deleted server is dropped before `_loosens_admin_limits`); every start runs `prune_dangling`
+(`Database.init_schema`, after `sync_schema`, own session; a valid database is not written). All of them run in
+`references.turn`: the in-process `WRITES` lock plus the gateway settings row FOR UPDATE (`lock_gateway_row`, which
+`admin_routes._lock_rules` uses too). Outside the database: `delete_user` forgets the limiter buckets `user:<id>` and
+`key:<id>` of its keys, `delete_backend` the server's TTFT average (`BackendLoad.forget_ttft`), and an open kiosk
+socket rebuilds `KioskPrivacy` at every heartbeat.
 
 ### Kiosk display
 `/kioskTopology` (`pages/KioskTopology.tsx`, a top-level route outside `RequireAuth`) is OFF by default

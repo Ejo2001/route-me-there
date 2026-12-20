@@ -1046,6 +1046,19 @@ and its Alembic downgrade refuses while two rules share a name; 0019's refuses w
 `request_logs.detail` (NULL for every existing row); its downgrade drops them without refusing (emulations are then
 simply off).
 
+**Ids of deleted rows.** RMT's tables have no `AUTOINCREMENT`, so SQLite gives the highest deleted id of a table to
+its next row. No id may therefore outlive its row: the JSON lists that name rows without a foreign key (the server
+access lists of users and keys, an admin's server limit on a key, the kiosk's shown users and hidden keys) are
+registered in `app/db/references.py`, deleting a user (with the keys that cascade), a key or a server removes its id
+from them in the delete's own transaction, and saves drop ids that name nothing. Every start also runs
+`references.prune_dangling` after `schema_sync`, in a transaction of its own and in turn with the API's writes, for
+ids an older version left behind. It is data, not schema, so it has no Alembic revision and nothing to downgrade,
+and it writes only a row that loses an entry: a database without such ids is left exactly as it was. Switching the
+tables to `AUTOINCREMENT` was rejected: it means rebuilding `users`, `api_keys` and `backend_servers` (and every
+table pointing at them) on each existing SQLite install, new installs would differ from upgraded ones, and it would
+not clean what is already stored. A test fails on any JSON column not classified in `references.py` and on any
+`*_id` column without a foreign key, so new tables are held to the same rule.
+
 Where a refused downgrade stops depends on the engine. PostgreSQL has transactional DDL, so Alembic runs the whole
 downgrade in one transaction and a refusal rolls back every step before it too: `alembic downgrade 0016` refused at
 0019 leaves the database at 0021, untouched. On SQLite and MySQL / MariaDB Alembic commits after every step, so the
@@ -1068,6 +1081,10 @@ revision 0008): dropping a column would break a rollback to an older RMT.
 | `request_logs` | one row per request: endpoint, requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP, the emulation it came through (`source`, 0022) and a streamed-speech session's per-sentence calls (`detail`) | prompt and response text only when *Log chat prompts & responses* is on, for chat and completions only; `detail` holds counts, timings and formats, never text |
 | `media_jobs` | video jobs started through RMT: RMT's public id, server, the server's job id, models, key, user, the target's encrypted custom headers, expiry | purged once expired |
 | `emulation_settings` | one row per emulated provider (migration 0022): enabled, bind address, port, allow-list, auth mode, acting user or key, the kind's options | no row = the kind's defaults (off); a deleted acting identity keeps `acting_kind` with a NULL id, and `acting_ref` tells a reused id from the identity chosen (fail closed); `revision` counts saves |
+
+Id lists in JSON columns (`allowed_backends` of users and keys, `admin_limits.allowed_backends`, the kiosk's
+`kiosk_shown_users` / `kiosk_hidden_keys`) have no foreign key: `app/db/references.py` keeps them free of deleted
+rows ([3.3](#33-schema-management)).
 
 ### 3.5 The data directory
 
