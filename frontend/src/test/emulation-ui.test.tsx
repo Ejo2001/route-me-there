@@ -139,6 +139,63 @@ describe("<EmulationSection />", () => {
     expect(exposure()).not.toHaveTextContent("belongs to an admin");
   });
 
+  function refusedWyoming(ip: string, code = "not_allowed"): Emulation {
+    return card({
+      kind: "wyoming", label: "Wyoming speech", port: 10300, default_port: 10300, enabled: true, auth_mode: "none", auth_modes: ["none"], allow_cidrs: ["192.168.1.20"],
+      acting_kind: "user", acting_user_id: 2, acting_name: "homeassistant", options: WYOMING_OPTIONS,
+      status: [{ kind: "wyoming", replica: "rmt-a", state: "listening", address: "0.0.0.0", port: 10300, error: null, since: 1, active_connections: 0, last_rejected: { ip, at: 1765000000, reason: code === "busy" ? "too many connections" : "not in the allow-list", code } }],
+    });
+  }
+  const allowList = (form: HTMLElement) => within(form).getByLabelText("Allow-list (one address or network per line)") as HTMLTextAreaElement;
+
+  it("lets an admin allow the last refused address: a Docker gateway is warned about, and only the draft changes", async () => {
+    const puts = stub([refusedWyoming("172.17.0.1")]);
+    render(<EmulationSection reservedPorts={[]} isAdmin />);
+    const wyoming = await screen.findByRole("form", { name: "Wyoming speech" });
+    fireEvent.click(within(wyoming).getByRole("button", { name: "Allow this address" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("Allow 172.17.0.1?");
+    expect(dialog).toHaveTextContent("looks like a Docker bridge gateway");
+    expect(dialog).toHaveTextContent("admits everyone who can reach the published port");
+    expect(dialog).toHaveTextContent("Nothing changes until you save");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add to the allow-list" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(allowList(wyoming).value).toBe("192.168.1.20\n172.17.0.1");
+    expect(puts).toHaveLength(0); // the admin still saves
+    expect(within(wyoming).queryByRole("button", { name: "Allow this address" })).toBeNull(); // the draft admits it now
+    expect(within(wyoming).getByRole("button", { name: /Save Wyoming speech/ })).toBeEnabled();
+  });
+
+  it("asks without the Docker warning for another address, and Cancel changes nothing", async () => {
+    stub([refusedWyoming("192.168.1.30")]);
+    render(<EmulationSection reservedPorts={[]} isAdmin />);
+    const wyoming = await screen.findByRole("form", { name: "Wyoming speech" });
+    fireEvent.click(within(wyoming).getByRole("button", { name: "Allow this address" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("Allow 192.168.1.30?");
+    expect(dialog).not.toHaveTextContent("Docker");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(allowList(wyoming).value).toBe("192.168.1.20");
+  });
+
+  it("offers nothing to allow to a non-admin, for a connection cap, or for an address the list already admits", async () => {
+    stub([refusedWyoming("172.17.0.1")]);
+    const { unmount } = render(<EmulationSection reservedPorts={[]} />);
+    expect(await screen.findByTestId("emulation-wyoming-rejected")).toHaveTextContent("Last rejected: 172.17.0.1");
+    expect(screen.queryByRole("button", { name: "Allow this address" })).toBeNull();
+    unmount();
+    stub([refusedWyoming("172.17.0.1", "busy")]);
+    const second = render(<EmulationSection reservedPorts={[]} isAdmin />);
+    expect(await screen.findByTestId("emulation-wyoming-rejected")).toHaveTextContent("too many connections");
+    expect(screen.queryByRole("button", { name: "Allow this address" })).toBeNull();
+    second.unmount();
+    stub([refusedWyoming("192.168.1.20")]);
+    render(<EmulationSection reservedPorts={[]} isAdmin />);
+    expect(await screen.findByTestId("emulation-wyoming-rejected")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Allow this address" })).toBeNull();
+  });
+
   it("warns when the acting identity was deleted", async () => {
     stub([card({ kind: "wyoming", label: "Wyoming speech", auth_mode: "none", auth_modes: ["none"], acting_kind: "key", identity_missing: true, options: WYOMING_OPTIONS })]);
     render(<EmulationSection reservedPorts={[]} />);

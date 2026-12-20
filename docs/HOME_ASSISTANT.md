@@ -127,6 +127,11 @@ name or a server's model). A **speaker** is what OpenAI's API calls `voice` (`al
 
 ## Troubleshooting
 
+**Refused by the allow-list.** *Last rejected* under the card shows the address RMT saw and why. When the allow-list
+refused it, **Allow this address** next to it adds the address to the list on the card (after a confirmation); nothing
+changes until you **Save**. The confirmation warns when the address looks like a Docker bridge gateway (`172.16.0.0/12`
+ending in `.1`, or Docker Desktop's `192.168.65.x`): read the next entry before allowing one.
+
 **Refused although Home Assistant's address is listed.** Look at *Last rejected* under the card: it is the address RMT
 saw. If it is the Docker bridge gateway (e.g. `172.17.0.1`) rather than Home Assistant's, the port is published through
 Docker's userland proxy or by rootless Docker, which hide the real client. Do not add the gateway address: every

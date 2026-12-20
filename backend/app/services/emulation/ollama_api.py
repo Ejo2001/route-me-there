@@ -68,7 +68,7 @@ class AllowListCheck:
             client = scope.get("client")
             host = client[0] if client else None
             if not self.server.config.allows(host):
-                self.server.manager.rejected(self.server.config.kind, host, "not in the allow-list")
+                self.server.manager.rejected(self.server.config.kind, host, "not in the allow-list", code="not_allowed")
                 await ollama_error(403, "forbidden: this address may not use this emulation")(scope, receive, send)
                 return
         await self.app(scope, receive, send)

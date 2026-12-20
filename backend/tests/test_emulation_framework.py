@@ -198,6 +198,21 @@ async def test_an_emulation_that_cannot_start_never_stops_rmt_starting(settings,
             assert (await client.get("/healthz")).status_code == 200
 
 
+@pytest.mark.parametrize(("peer", "shown"), [
+    ("172.17.0.1", "172.17.0.1"),
+    ("::ffff:172.17.0.1", "172.17.0.1"),  # a dual-stack socket's IPv4 peer: what the allow-list compares
+    ("fe80::1%eth0", "fe80::1"),  # a scoped peer: the allow-list has no zones
+    (None, "unknown"),
+])
+def test_a_refused_address_is_recorded_as_the_allow_list_would_take_it(peer, shown):
+    manager = EmulationManager(state=object(), settings=object(), replica="rmt-a")
+    manager.rejected("wyoming", peer, "not in the allow-list", code="not_allowed")
+    rejected = manager.live_status("wyoming")["last_rejected"]
+    assert rejected["ip"] == shown and rejected["reason"] == "not in the allow-list" and rejected["code"] == "not_allowed"
+    manager.rejected("wyoming", peer, "too many connections", code="busy")
+    assert manager.live_status("wyoming")["last_rejected"]["code"] == "busy"
+
+
 def test_a_port_that_cannot_be_opened_is_explained():
     assert "already in use" in bind_error(OSError(errno.EADDRINUSE, "in use"), "0.0.0.0", 11434)
     assert "1024 or higher" in bind_error(OSError(errno.EACCES, "denied"), "0.0.0.0", 80)
@@ -218,6 +233,7 @@ async def test_the_allow_list_refuses_a_peer_before_reading_anything_and_changes
     assert answer.startswith(b"HTTP/1.1 403 Forbidden") and b'"error":"forbidden' in answer
     status = (await _card(admin_client, "ollama"))["status"][0]
     assert status["last_rejected"]["ip"] == "127.0.0.1" and status["last_rejected"]["reason"] == "not in the allow-list"
+    assert status["last_rejected"]["code"] == "not_allowed"  # the card offers "Allow this address" for this code only
 
     server = app.state.emulations.running["ollama"].server
     await _put(admin_client, "ollama", allow_cidrs=["127.0.0.0/8"])  # admitted now, no rebind

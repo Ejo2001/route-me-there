@@ -5,10 +5,12 @@ import {
   ADMIN_KEY_WARNING,
   ADMIN_USER_WARNING,
   actingWarning,
+  allowListAdmits,
   cidrProblem,
   clientAddress,
   clientAddressHint,
   coversEveryone,
+  isDockerGateway,
   isLoopbackHost,
   LAN_ADDRESS_PLACEHOLDER,
   draftOf,
@@ -21,6 +23,7 @@ import {
   sourceLabel,
   speakerWarnings,
   statusSummary,
+  withAllowed,
 } from "@/lib/emulation";
 import { card, off } from "@/test/emulation-helpers";
 
@@ -130,6 +133,24 @@ describe("emulation helpers", () => {
     // a listener bound to one address is reached at that address, whatever the browser used
     expect(clientAddress({ kind: "ollama" }, { bind_host: "192.168.1.10", port: "11434" }, "localhost")).toBe("http://192.168.1.10:11434");
     expect(clientAddressHint({ bind_host: "192.168.1.10" }, "localhost")).toBeNull();
+  });
+
+  it("knows a Docker bridge gateway and whether the allow-list already admits an address", () => {
+    for (const gateway of ["172.17.0.1", "172.18.0.1", "172.31.255.1", "172.16.0.1", "192.168.65.1", "192.168.65.254", "::ffff:172.17.0.1"]) {
+      expect(isDockerGateway(gateway), gateway).toBe(true);
+    }
+    for (const other of ["172.17.0.2", "172.15.0.1", "172.32.0.1", "192.168.1.1", "192.168.64.1", "192.168.66.1", "10.0.0.1", "fe80::1", "unknown"]) {
+      expect(isDockerGateway(other), other).toBe(false);
+    }
+    expect(allowListAdmits("192.168.1.0/24\n10.0.0.5", "none", "192.168.1.30")).toBe(true);
+    expect(allowListAdmits("192.168.1.0/24", "none", "172.17.0.1")).toBe(false);
+    expect(allowListAdmits("::ffff:172.17.0.0/112", "none", "172.17.0.1")).toBe(true);
+    expect(allowListAdmits("fe80::/64", "none", "fe80::1")).toBe(true);
+    expect(allowListAdmits("", "api_key", "172.17.0.1")).toBe(true); // an empty list with a key admits everyone
+    expect(allowListAdmits("", "none", "172.17.0.1")).toBe(false);
+    expect(withAllowed("192.168.1.20\n", "172.17.0.1")).toBe("192.168.1.20\n172.17.0.1");
+    expect(withAllowed("192.168.1.20, 10.0.0.5", "172.17.0.1")).toBe("192.168.1.20, 10.0.0.5\n172.17.0.1");
+    expect(withAllowed("  ", "172.17.0.1")).toBe("172.17.0.1");
   });
 
   it("sums up the listener of every replica", () => {

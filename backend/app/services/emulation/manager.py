@@ -25,7 +25,7 @@ from typing import Any, Callable
 from sqlalchemy import select
 
 from app.db.models import EmulationSettings
-from app.services.emulation.config import AUTH_NONE, EMULATIONS, EmulationConfig, config_from_row, covers_everyone, everyone_problem
+from app.services.emulation.config import AUTH_NONE, EMULATIONS, EmulationConfig, config_from_row, covers_everyone, everyone_problem, peer_address
 from app.services.emulation.listeners import bind_error, bind_socket
 from app.services.event_bus import make_event
 
@@ -267,10 +267,13 @@ class EmulationManager:
         others = [status for (replica, k), (status, seen) in sorted(self.remote.items()) if k == kind and now - seen <= STATUS_TTL_SECONDS]
         return [self.live_status(kind), *others]
 
-    def rejected(self, kind: str, host: str | None, reason: str) -> None:
-        """A connection the emulation turned away before reading it (allow-list, connection cap)."""
-        ip = host or "unknown"
-        self.status[kind] = {**self.status[kind], "last_rejected": {"ip": ip, "at": time.time(), "reason": reason}}
+    def rejected(self, kind: str, host: str | None, reason: str, *, code: str) -> None:
+        """A connection the emulation turned away before reading it: `code` "not_allowed" (the allow-list) or "busy"
+        (a connection cap). The address is kept as the allow-list compares it (an IPv4-mapped peer as IPv4, no zone),
+        so the card can offer to allow exactly that."""
+        address = peer_address(host)
+        ip = str(address) if address is not None else (host or "unknown")[:64]
+        self.status[kind] = {**self.status[kind], "last_rejected": {"ip": ip, "at": time.time(), "reason": reason, "code": code}}
         metrics = getattr(self.state, "metrics", None)
         if metrics is not None:
             metrics.emulation_rejected_total.labels(kind=kind, reason=reason).inc()

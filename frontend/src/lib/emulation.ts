@@ -207,6 +207,30 @@ export function exposureLines(draft: EmulationDraft, card: Emulation, actingLabe
   return lines;
 }
 
+/** Whether the allow-list being edited (as typed) already admits `ip`: an empty list admits everyone with a key. */
+export function allowListAdmits(allow: string, authMode: EmulationDraft["auth_mode"], ip: string): boolean {
+  const cidrs = parseCidrs(allow);
+  if (!cidrs.length) return authMode === "api_key";
+  const address = cidrRange(ip);
+  if (address === null) return false;
+  return cidrs.map(cidrRange).some((range) => range !== null && range[0] === address[0] && range[1] <= address[1] && address[1] <= range[2]);
+}
+
+/** The allow-list as typed, with `ip` on a line of its own at the end. */
+export function withAllowed(allow: string, ip: string): string {
+  const kept = allow.trimEnd();
+  return kept.trim() ? `${kept}\n${ip}` : ip;
+}
+
+/** Whether an address looks like a Docker bridge gateway (172.16.0.0/12 ending in .1) or Docker Desktop's VM network
+ * (192.168.65.0/24): every client of a port published through Docker's proxy can arrive from it. */
+export function isDockerGateway(ip: string): boolean {
+  const range = isIpAddress(ip) ? cidrRange(ip) : null;
+  if (range === null || range[0] !== 4) return false;
+  const v4 = range[1];
+  return (v4 >> 20n === 0xac1n && (v4 & 0xffn) === 1n) || v4 >> 8n === 0xc0a841n;
+}
+
 /** Shown instead of RMT's address when the browser's would mean Home Assistant's own machine. */
 export const LAN_ADDRESS_PLACEHOLDER = "<this machine's LAN address>";
 

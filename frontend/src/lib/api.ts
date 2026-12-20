@@ -585,8 +585,9 @@ export interface EmulationStatus {
   error: string | null;
   since: number | null;
   active_connections: number;
-  /** The last connection refused before anything was read (allow-list, connection cap). */
-  last_rejected: { ip: string; at: number; reason: string } | null;
+  /** The last connection refused before anything was read: `code` "not_allowed" (the allow-list) or "busy" (a
+   * connection cap); absent from a replica running an older build. */
+  last_rejected: { ip: string; at: number; reason: string; code?: string } | null;
 }
 
 export interface OllamaOptions {

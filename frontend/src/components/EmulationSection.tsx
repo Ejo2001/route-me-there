@@ -1,13 +1,16 @@
 import { AlertTriangle, Loader2, Radio, Save } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { FieldHint, SubmitBlockers } from "@/components/FormHints";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { api, ApiError, type ApiKey, type Emulation, type EmulationKind, type UserWithUsage, type WyomingOptions } from "@/lib/api";
+import { api, ApiError, type ApiKey, type Emulation, type EmulationKind, type EmulationStatus, type UserWithUsage, type WyomingOptions } from "@/lib/api";
 import {
+  allowListAdmits,
+  cidrProblem,
   clientAddress,
   clientAddressHint,
   draftOf,
@@ -15,10 +18,12 @@ import {
   actingWarning,
   exposureLines,
   formatVoiceSpeakers,
+  isDockerGateway,
   parseVoiceSpeakers,
   patchOf,
   speakerWarnings,
   statusSummary,
+  withAllowed,
   type EmulationDraft,
   type StatusTone,
 } from "@/lib/emulation";
@@ -49,8 +54,9 @@ const WYOMING_NUMBERS: NumberOption[] = [
   { key: "max_connections", label: "Max connections", min: 1, max: 64 },
 ];
 
-/** Settings → Emulate other providers: one card per emulation, every one off until an admin turns it on. */
-export function EmulationSection({ reservedPorts }: { reservedPorts: number[] }) {
+/** Settings → Emulate other providers: one card per emulation, every one off until an admin turns it on. `isAdmin`:
+ * the viewer may act on what the cards report (e.g. allow a refused address). */
+export function EmulationSection({ reservedPorts, isAdmin = false }: { reservedPorts: number[]; isAdmin?: boolean }) {
   const [cards, setCards] = useState<Emulation[] | null>(null);
   const [users, setUsers] = useState<UserWithUsage[]>([]);
   const [keys, setKeys] = useState<ApiKey[]>([]);
@@ -91,6 +97,7 @@ export function EmulationSection({ reservedPorts }: { reservedPorts: number[] })
           users={users}
           keys={keys}
           reservedPorts={reservedPorts}
+          isAdmin={isAdmin}
           onSaved={(saved) => setCards((all) => all?.map((c) => (c.kind === saved.kind ? saved : c)) ?? null)}
         />
       ))}
@@ -98,8 +105,9 @@ export function EmulationSection({ reservedPorts }: { reservedPorts: number[] })
   );
 }
 
-function EmulationCard({ card, users, keys, reservedPorts, onSaved }: { card: Emulation; users: UserWithUsage[]; keys: ApiKey[]; reservedPorts: number[]; onSaved: (card: Emulation) => void }) {
+function EmulationCard({ card, users, keys, reservedPorts, isAdmin, onSaved }: { card: Emulation; users: UserWithUsage[]; keys: ApiKey[]; reservedPorts: number[]; isAdmin: boolean; onSaved: (card: Emulation) => void }) {
   const [draft, setDraft] = useState<EmulationDraft>(() => draftOf(card));
+  const [allowing, setAllowing] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -234,7 +242,28 @@ function EmulationCard({ card, users, keys, reservedPorts, onSaved }: { card: Em
         {draft.enabled && addressHint && <p data-testid={`emulation-${card.kind}-address-hint`}>{addressHint}</p>}
       </div>
 
-      <StatusDetails card={card} />
+      <StatusDetails card={card} canAllow={(r) => isAdmin && r.code === "not_allowed" && !cidrProblem(r.ip) && !allowListAdmits(draft.allow, draft.auth_mode, r.ip)} onAllow={setAllowing} />
+      <ConfirmDialog
+        open={allowing !== null}
+        onOpenChange={(open) => !open && setAllowing(null)}
+        title={`Allow ${allowing ?? ""}?`}
+        description="It is added to the allow-list below. Nothing changes until you save the card."
+        confirmLabel="Add to the allow-list"
+        onConfirm={() => {
+          if (allowing !== null) set({ allow: withAllowed(draft.allow, allowing) });
+          setAllowing(null);
+        }}
+      >
+        {allowing !== null && isDockerGateway(allowing) && (
+          <p role="note" className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              {allowing} looks like a Docker bridge gateway. When RMT's port is published through Docker, clients can all arrive from this address, so
+              allowing it admits everyone who can reach the published port. Host networking keeps every client's own address.
+            </span>
+          </p>
+        )}
+      </ConfirmDialog>
 
       <details className="rounded-md border border-border p-3">
         <summary className="cursor-pointer text-sm font-medium">{card.kind === "ollama" ? "Limits" : "Models, voices and limits"}</summary>
@@ -317,7 +346,9 @@ function WyomingExtras({ id, options, setOption }: { id: (field: string) => stri
   );
 }
 
-function StatusDetails({ card }: { card: Emulation }) {
+type Rejection = NonNullable<EmulationStatus["last_rejected"]>;
+
+function StatusDetails({ card, canAllow, onAllow }: { card: Emulation; canAllow: (rejected: Rejection) => boolean; onAllow: (ip: string) => void }) {
   const shown = card.status.filter((s) => s.state !== "off" || s.last_rejected || card.status.length > 1);
   if (!shown.length) return null;
   return (
@@ -332,6 +363,11 @@ function StatusDetails({ card }: { card: Emulation }) {
             <span data-testid={`emulation-${card.kind}-rejected`}>
               Last rejected: {s.last_rejected.ip} ({s.last_rejected.reason}) at {new Date(s.last_rejected.at * 1000).toLocaleTimeString()}
             </span>
+          )}
+          {s.last_rejected && canAllow(s.last_rejected) && (
+            <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={() => onAllow(s.last_rejected!.ip)}>
+              Allow this address
+            </Button>
           )}
         </li>
       ))}

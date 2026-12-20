@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
-import { api, ApiError, endpointUrls, type ApiKey, type GatewaySettings, type GatewaySettingsPatch, type VersionInfo } from "@/lib/api";
+import { api, ApiError, endpointUrls, isAdmin, type ApiKey, type GatewaySettings, type GatewaySettingsPatch, type VersionInfo } from "@/lib/api";
 import { APP_VERSION, versionLabel } from "@/lib/version";
 
 /** One switch row inside a section card: label + explanation on the left, the switch on the right. */
@@ -483,7 +483,7 @@ export default function Settings() {
         title="Emulate other providers"
         description="RMT can also answer as another provider's server on a port of its own, for clients that speak only that protocol. Every emulation is off until you turn it on."
       >
-        <EmulationSection reservedPorts={[settings.admin_port, ...(settings.api_port ? [settings.api_port] : [])]} />
+        <EmulationSection reservedPorts={[settings.admin_port, ...(settings.api_port ? [settings.api_port] : [])]} isAdmin={isAdmin(auth?.user)} />
       </Section>
 
       <KioskSection settings={settings} apply={apply} />

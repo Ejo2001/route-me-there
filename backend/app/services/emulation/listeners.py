@@ -88,21 +88,21 @@ def gated_protocol(server: "HttpServer") -> type[H11Protocol]:
         def connection_made(self, transport):  # type: ignore[override]
             host = peer_host(transport)
             if not server.config.allows(host):
-                self._refuse(transport, FORBIDDEN_RESPONSE, host, "not in the allow-list")
+                self._refuse(transport, FORBIDDEN_RESPONSE, host, "not in the allow-list", "not_allowed")
                 return
             slot = server.admit(host)
             if slot is None:
-                self._refuse(transport, BUSY_RESPONSE, host, "too many connections")
+                self._refuse(transport, BUSY_RESPONSE, host, "too many connections", "busy")
                 return
             self.admitted = slot
             super().connection_made(transport)
             self._arm_head_timer()
 
-        def _refuse(self, transport, response: bytes, host: str | None, reason: str) -> None:
+        def _refuse(self, transport, response: bytes, host: str | None, reason: str, code: str) -> None:
             self.refused = True
             transport.write(response)
             transport.close()
-            server.manager.rejected(server.config.kind, host, reason)
+            server.manager.rejected(server.config.kind, host, reason, code=code)
 
         def _arm_head_timer(self) -> None:
             self.head_timer = self.loop.call_later(HEAD_TIMEOUT_SECONDS, self._head_timeout)
@@ -266,11 +266,11 @@ class TcpServer:
         config = self.config
         refusal = None
         if not config.allows(host):
-            refusal = ("forbidden", "not in the allow-list")
+            refusal = ("forbidden", "not in the allow-list", "not_allowed")
         elif len(self._connections) >= getattr(config.options, "max_connections", 8):
-            refusal = ("busy", "too many connections")
+            refusal = ("busy", "too many connections", "busy")
         if refusal is not None:
-            self.manager.rejected(config.kind, host, refusal[1])
+            self.manager.rejected(config.kind, host, refusal[1], code=refusal[2])
             try:
                 await self._refuse(writer, refusal[0])
             finally:
