@@ -622,7 +622,9 @@ async def test_a_wyoming_refusal_never_names_the_acting_identity(app, admin_clie
     no_voice = (await _exchange(port, synthesize))[-1]  # no voice this account may use
     assert no_voice.type == "error" and no_voice.data["code"] == "no_model" and "ops-acct-x7" not in json.dumps(no_voice.data)
     logged = " ".join(r.getMessage() for r in caplog.records if r.name == "rmt.emulation")
-    assert logged.count("ops-acct-x7") >= 2
+    assert "ops-acct-x7" not in logged  # the log names the account by id, with the reason's code
+    assert f"refused for user #{user['id']}, the identity it acts as: rate_limit_exceeded" in logged
+    assert f"no text to speech voice is available to user #{user['id']} (no_model)" in logged
 
 
 async def test_the_card_previews_what_describe_advertises(app, admin_client, make_backend, fake_transport, make_api_key):

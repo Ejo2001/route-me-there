@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.api.v1_proxy import ClientIdentity
-from app.services.emulation.access import EmulationRefused, identity_for, recheck, visible_models
+from app.services.emulation.access import EmulationRefused, identity_for, log_ref, recheck, visible_models
 from app.services.emulation.config import EmulationConfig
 from app.services.emulation.listeners import TcpServer
 from app.services.emulation.pcm import ConversionImpossible, PcmConverter, PcmFormat
@@ -432,7 +432,7 @@ class Connection:
         name = self.asr.get("name")
         model = name if name in models else (self.options.stt_model if self.options.stt_model in models else (models[0] if models else None))
         if model is None:
-            log.info("wyoming: no speech to text model is available to %s", _who(identity))
+            log.info("wyoming: no speech to text model is available to %s (no_model)", log_ref(identity))
             await send_error(self.writer, "No speech to text model is available to the account this service acts as.", "no_model")
             return
         language = transcription_language(self.asr.get("language"))
@@ -476,7 +476,7 @@ class Connection:
         identity = await self.identity(count_use=True)
         voices = await self.models(identity, "tts")
         if not voices:
-            log.info("wyoming: no text to speech voice is available to %s", _who(identity))
+            log.info("wyoming: no text to speech voice is available to %s (no_model)", log_ref(identity))
             await send_error(self.writer, "No text to speech voice is available to the account this service acts as.", "no_model")
             return
         model, speaker = self._voice(voices, voice)
@@ -564,7 +564,7 @@ class Connection:
         identity = await self.identity(count_use=True)
         voices = await self.models(identity, "tts")
         if not voices:
-            log.info("wyoming: no text to speech voice is available to %s", _who(identity))
+            log.info("wyoming: no text to speech voice is available to %s (no_model)", log_ref(identity))
             raise Stop("No text to speech voice is available to the account this service acts as.", "no_model")
         model, _ = self._voice(voices, voice)
         self.session = Session(uuid.uuid4().hex[:24], identity, voice, SentenceBuffer(int(self.options.max_sentence_chars)), model=model)
@@ -674,13 +674,6 @@ def _artifact(name: str, extra: dict[str, Any]) -> dict[str, Any]:
 def _peer(writer: asyncio.StreamWriter) -> str | None:
     peer = writer.get_extra_info("peername")
     return str(peer[0])[:64] if isinstance(peer, tuple) and peer else None
-
-
-def _who(identity: ClientIdentity) -> str:
-    """The acting identity, for log lines only: a client is never told whose account the service runs as."""
-    if identity.api_key is not None:
-        return f"the API key '{identity.api_key_name}'"
-    return f"the user '{identity.username}'" if identity.user is not None else "this client"
 
 
 def _refusal_code(exc: EmulationRefused) -> str:

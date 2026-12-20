@@ -403,9 +403,11 @@ nothing read)), `access.py` (`identity_for(state, config, token, client_ip, coun
 `created_at` in UTC µs; SQLite reuses ids); `acting_kind` set with its id NULL (deleted, FK SET NULL) or no ref →
 refused, never anonymous; `recheck()` = same row (ref) + validity + `enforce_token_quotas` only, nothing counted;
 `_set_acting` refuses paused / expired / owner-disabled keys; a refusal of the acting identity reaches the client as
-`ANONYMOUS_REFUSALS[code]` (status, code, Retry-After kept; /v1's texts name the user) and the log as the original;
-Wyoming's `_who()` is for log lines only; refusals are
-`EmulationRefused(status, message, code, retry_after)`). Only the TCP peer counts (never `X-Forwarded-For`, the k8s
+`ANONYMOUS_REFUSALS[code]` (status, code, Retry-After kept; /v1's texts name the user) and the card as the original;
+an emulation log line names a key or user only as `log_ref()` ("key #3" / "user #7") with the reason code, never a
+name, a key or another field of the row (CodeQL py/clear-text-logging; `test_emulation_guards.LogFlow` follows log
+arguments through helpers, local names and logging parameters); Ollama's `_who()` names it for the card only;
+refusals are `EmulationRefused(status, message, code, retry_after, detail, ref)`). Only the TCP peer counts (never `X-Forwarded-For`, the k8s
 ConfigMap trusts `*`). Requests are normal `ProxyRequest`s through `RouterEngine.handle` with `source` set; the engine
 fields added for this are all unset for /v1 (upgrade baseline unchanged): `source` (on events via `tags`, only when
 set, and `RequestLog.source`), `thinking` (`target_settings.resolve(client_thinking=)`: a target's thinking setting wins

@@ -31,7 +31,7 @@ from starlette.routing import Route
 
 from app.api.v1_proxy import ClientIdentity, _route_while_connected
 from app.services.emulation import ollama_codec as codec
-from app.services.emulation.access import EmulationRefused, bearer_token, identity_for, visible_models
+from app.services.emulation.access import EmulationRefused, bearer_token, identity_for, log_ref, visible_models
 from app.services.emulation.config import EmulationConfig
 from app.services.emulation.listeners import HttpServer
 from app.services.router_engine import ProxyRequest, RoutingError
@@ -123,7 +123,7 @@ class OllamaApi:
         try:
             return await identity_for(self.state, self.config, bearer_token(request.headers.get("authorization")), self.client_ip(request), count_use)
         except EmulationRefused as exc:
-            self.server.manager.refused_request(self.config.kind, self.client_ip(request), exc.status, exc.code, exc.detail)
+            self.server.manager.refused_request(self.config.kind, self.client_ip(request), exc.status, exc.code, exc.detail, exc.ref)
             headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
             raise Refusal(ollama_error(exc.status, exc.message, headers)) from None
 
@@ -144,7 +144,7 @@ class OllamaApi:
 
     def refused(self, identity: ClientIdentity, status: int, code: str, reason: str) -> None:
         """A refusal for the card (the admin's view): what was refused and why, never a key."""
-        self.server.manager.refused_request(self.config.kind, identity.client_ip, status, code, reason)
+        self.server.manager.refused_request(self.config.kind, identity.client_ip, status, code, reason, log_ref(identity))
 
     def proxy_request(self, identity: ClientIdentity, mapped: codec.Mapped) -> ProxyRequest:
         return ProxyRequest(

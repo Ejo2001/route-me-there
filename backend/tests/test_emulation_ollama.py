@@ -442,7 +442,8 @@ async def test_a_peer_removed_from_the_allow_list_loses_its_running_stream(app, 
 
 async def test_a_refusal_never_names_the_acting_identity_to_a_client_without_a_key(app, admin_client, make_backend, make_route, make_api_key, fake_transport, caplog):
     """Quota and rate-limit texts of /v1 name the account ("for user 'x'"); /v1 shows them only to the key's holder,
-    but an allow-listed peer without a key must not learn whose account the emulation runs as. The log keeps it."""
+    but an allow-listed peer without a key must not learn whose account the emulation runs as. The log names it by
+    id only ("user #7", "key #3"), with the reason's code."""
     import logging
 
     caplog.set_level(logging.INFO)
@@ -462,13 +463,22 @@ async def test_a_refusal_never_names_the_acting_identity_to_a_client_without_a_k
         assert resp.status_code == 429 and resp.headers["retry-after"] and "Rate limit" in resp.json()["error"]
         assert not any(name in resp.text for name in ("ops-acct-x7", "owner-acct-q4", "kitchen-key-z9")), resp.text
     logged = " ".join(r.getMessage() for r in caplog.records if r.name == "rmt.emulation")
-    assert "ops-acct-x7" in logged and "owner-acct-q4" in logged
+    assert not any(name in logged for name in ("ops-acct-x7", "owner-acct-q4", "kitchen-key-z9")), logged
+    assert f"refused for user #{user['id']}, the identity it acts as: rate_limit_exceeded" in logged
+    assert f"refused for key #{key['id']}, the identity it acts as: rate_limit_exceeded" in logged
     await client.aclose()
 
 
-async def test_refused_requests_are_shown_on_the_card_with_their_reason_and_never_a_key(app, admin_client, make_backend, make_route, make_api_key, fake_transport):
+async def test_refused_requests_are_shown_on_the_card_with_their_reason_and_never_a_key(app, admin_client, make_backend, make_route, make_api_key, fake_transport, caplog, monkeypatch):
     """Home Assistant says only "Unexpected error" for a 401: the card tells the admin what RMT refused, when and why
-    (a missing or invalid key, a model the key may not use, a download of a model it is not offered), never a key."""
+    (a missing or invalid key, a model the key may not use, a download of a model it is not offered), never a key.
+    The log gets the status, the code and the key by id: the card's reason may name the key."""
+    import logging
+
+    from app.services.emulation import manager as manager_module
+
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(manager_module, "REJECT_LOG_SECONDS", 0.0)  # every refusal logged, not one a minute per address
     client, _, key, _ = await _setup(admin_client, make_backend, make_route, make_api_key, fake_transport)
     kitchen = await make_api_key("kitchen", allowed_models=["llama3"])
     wrong = "rmt-sk-wrong-0123456789abcdef"
@@ -501,6 +511,12 @@ async def test_refused_requests_are_shown_on_the_card_with_their_reason_and_neve
         assert (await other.post("/api/chat", json={**chat, "model": "llama3"}, headers=as_kitchen)).status_code == 200
         assert (await last_rejected())["code"] == "model_not_offered"  # an answered request changes nothing
     assert not any(secret in text for text in cards for secret in (key["raw_key"], kitchen["raw_key"], wrong, wrong[7:]))
+    assert "the API key 'kitchen'" in cards[2]  # the card names the key, for the admin
+    logged = [r.getMessage() for r in caplog.records if r.name == "rmt.emulation" and " emulation refused " in r.getMessage()]
+    assert logged == [f"Ollama API emulation refused 127.0.0.1: HTTP {line}" for line in (
+        "401, missing_api_key", "401, invalid_api_key", f"403, model_not_permitted, key #{kitchen['id']}",
+        f"403, model_not_permitted, key #{kitchen['id']}", f"501, model_not_offered, key #{key['id']}",
+    )]
     # the metric keeps counting connections refused at accept only
     assert not [s for m in app.state.metrics.registry.collect() for s in m.samples if s.name == "rmt_emulation_rejected_total" and s.value]
     await client.aclose()

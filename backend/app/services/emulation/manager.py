@@ -279,13 +279,14 @@ class EmulationManager:
             metrics.emulation_rejected_total.labels(kind=kind, reason=reason).inc()
         self._log_refusal(kind, ip, reason)
 
-    def refused_request(self, kind: str, host: str | None, status: int, code: str, reason: str) -> None:
+    def refused_request(self, kind: str, host: str | None, status: int, code: str, reason: str, ref: str | None = None) -> None:
         """A request the emulation answered with a refusal (a missing or invalid key, a model the caller may not use, a
         quota, ...): shown on the card as the last rejected, with its HTTP status. Not counted in
         rmt_emulation_rejected_total, which counts connections refused at accept. `reason` is for admins only and
-        never holds a key: the client may have been told less (see access.refused)."""
+        never holds a key: the client may have been told less (see access.refused). It may name the key or user, so
+        the log line gets the status, the code and `ref` (access.log_ref) instead."""
         ip = self._remember(kind, host, {"reason": reason[:MAX_REASON_CHARS], "code": code, "status": status})
-        self._log_refusal(kind, ip, f"HTTP {status}, {reason}")
+        self._log_refusal(kind, ip, f"HTTP {status}, {code}" + (f", {ref}" if ref else ""))
 
     def _remember(self, kind: str, host: str | None, what: dict[str, Any]) -> str:
         address = peer_address(host)
