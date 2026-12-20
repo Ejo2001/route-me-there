@@ -113,3 +113,23 @@ def test_every_code_a_speech_session_may_be_stopped_with_is_listed():
         elif isinstance(node, ast.FunctionDef) and node.name == "_refusal_code":
             found |= {c for r in ast.walk(node) if isinstance(r, ast.Return) for c in constants(r)}
     assert found == set(STOP_CODES), (found - STOP_CODES, STOP_CODES - found)
+
+
+def test_the_home_assistant_guide_answers_what_a_real_setup_ran_into():
+    """Found with Home Assistant 2026.12.2 against this branch: each gets a troubleshooting entry, kept from rotting."""
+    guide = (BACKEND.parent / "docs" / "HOME_ASSISTANT.md").read_text(encoding="utf-8")
+    troubleshooting = guide[guide.index("## Troubleshooting"):guide.index("## Security notes")]
+    entries = {entry.split("**", 2)[1]: entry for entry in troubleshooting.split("\n\n") if entry.startswith("**")}
+    expected = {
+        "port 0": ("Wyoming form", "10300"),  # HA's Wyoming form starts at port 0
+        "Unexpected error": ("401", "key", "Last rejected"),  # HA's only word for a refused key
+        "Model downloading failed": ("suggestions", "visible to Home Assistant"),  # HA mixes in models of its own
+        "same host": ("bridge gateway", "Last rejected", "Allow this address"),  # HA in Docker next to RMT
+        "one entity": ("speech to text", "text to speech", "advertised"),  # no backend of the other kind
+        "firewall": ("VLAN", "tcpdump"),  # dropped silently between networks
+    }
+    for topic, words in expected.items():
+        found = [entry for title, entry in entries.items() if topic.lower() in title.lower()]
+        assert len(found) == 1, f"no single troubleshooting entry about {topic!r}: {list(entries)}"
+        for word in words:
+            assert word in found[0], (topic, word)

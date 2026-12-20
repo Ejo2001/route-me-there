@@ -60,7 +60,7 @@ what Home Assistant 2026.12 sends (checked against its source); RMT 1.4.0 or new
    models RMT lets this key or user use come first, marked *(downloaded)*; RMT lists a name without a tag the way
    Ollama does, as `name:latest`, and routes either spelling to the same rule. A typed name RMT serves works too. A
    model from Home Assistant's built-in suggestions that RMT does not serve makes Home Assistant try to download it,
-   which RMT refuses: the flow ends with *download_failed*.
+   which RMT refuses: the flow ends with *Model downloading failed*.
 5. **Settings → Voice assistants**: choose the new agent as the conversation agent of your assistant.
 
 ### What happens to Home Assistant's requests
@@ -135,6 +135,41 @@ name or a server's model). A **speaker** is what OpenAI's API calls `voice` (`al
 
 ## Troubleshooting
 
+**Home Assistant cannot connect, and *Last rejected* stays empty: a firewall?** Nothing reached RMT. A firewall
+between VLANs or subnets (or on RMT's host) can drop Home Assistant's packets without an answer, and Home Assistant
+only reports that it cannot connect. On RMT's host, watch the port while Home Assistant tries again:
+`sudo tcpdump -ni any tcp port 10300` (or `11434`). No packets: allow Home Assistant → RMT on that port in the
+firewall between them (with the replies back). Packets but no answer: check the host's own firewall (`firewalld`,
+`ufw`, `nftables`).
+
+**Wyoming form starts at port 0.** Home Assistant's Wyoming form starts with port `0`. Enter RMT's port: `10300`, or
+the one on the card.
+
+**Ollama form: "Unexpected error".** That is what Home Assistant shows when RMT refuses the key (HTTP 401): the
+*API key* field is empty while the card requires a key, or the key is wrong, paused or expired. The Ollama card's
+*Last rejected* says which (`HTTP 401: Missing API key …` / `Invalid or revoked API key.`). Paste a valid RMT key
+(`rmt-sk-…`), or switch the card to *None: the allow-list decides* with an *Acts as* identity.
+
+**Ollama: "Model downloading failed".** Home Assistant's model list mixes the models RMT lists with suggestions of its
+own (popular Ollama models). Picking a suggestion RMT does not serve makes Home Assistant download it, which RMT
+refuses (*Last rejected*: `HTTP 501: a download of model …`). Pick a name RMT lists: the Ollama card shows them under
+*N chat models visible to Home Assistant*, and Home Assistant marks them *(downloaded)*.
+
+**Wyoming: only one entity (speech to text or text to speech).** Home Assistant creates an entity only for what the
+service advertises. Only text to speech: the acting identity can use no speech to text model (no server with the
+*Speech to text* capability, or none in its *Allowed models*); only speech to text: no text to speech model. The
+Wyoming card shows what is advertised and warns about the missing kind. Fix it in RMT, then reload the Wyoming
+integration in Home Assistant.
+
+**Home Assistant in Docker on the same host as RMT.** A Home Assistant container on a Docker bridge network reaches
+RMT from a Docker address, usually a bridge gateway such as `172.17.0.1` or `172.18.0.1`, not from the host's LAN
+address, so listing the LAN address does not admit it. *Last rejected* shows the address RMT saw, and
+**Allow this address** adds it. That gateway address stands for every container on the host that connects the same
+way, and, where the port is published through Docker's userland proxy or by rootless Docker, for every client of the
+published port (see *Refused although Home Assistant's address is listed*): check that a client on your LAN still
+shows its own address in *Last rejected*, and keep *RMT API key required* on the Ollama card. Running Home Assistant
+(or RMT and Home Assistant) with host networking avoids the gateway altogether.
+
 **What RMT refused.** *Last rejected* under each card shows the last client RMT turned away: its address, when and
 why. On the Ollama card that includes refused requests, with their HTTP status: no API key or a wrong one (401),
 a model the key or user may not use (403), a download of a model RMT does not offer (501), a rate limit or quota
@@ -146,10 +181,10 @@ changes until you **Save**. The confirmation warns when the address looks like a
 ending in `.1`, or Docker Desktop's `192.168.65.x`): read the next entry before allowing one.
 
 **Refused although Home Assistant's address is listed.** Look at *Last rejected* under the card: it is the address RMT
-saw. If it is the Docker bridge gateway (e.g. `172.17.0.1`) rather than Home Assistant's, the port is published through
-Docker's userland proxy or by rootless Docker, which hide the real client. Do not add the gateway address: every
-client reaching the published port would then be admitted. Use host networking (the default Compose file), or for the
-Ollama emulation an API key with an empty allow-list.
+saw. If it is the Docker bridge gateway (e.g. `172.17.0.1`) rather than Home Assistant's, and Home Assistant runs on
+another machine, the port is published through Docker's userland proxy or by rootless Docker, which hide the real
+client. Do not add the gateway address then: every client reaching the published port would be admitted. Use host
+networking (the default Compose file), or for the Ollama emulation an API key with an empty allow-list.
 
 **On Kubernetes, refused with a node's address.** A NodePort or LoadBalancer Service with `externalTrafficPolicy:
 Cluster` (the default) lets kube-proxy replace every client's address with a node IP, so *Last rejected* shows a node
@@ -165,10 +200,8 @@ and only models RMT routes for that kind of request: chat (Ollama), speech to te
 the identity's *Allowed models* and the server's capabilities. Wyoming voices need a language Home Assistant's
 assistant uses (*Voice languages*).
 
-**Home Assistant: "download_failed".** The chosen model is not one RMT offers to this key or user: pick one marked
-*(downloaded)*.
-
-**Wyoming: "no services".** The acting identity may use no speech to text and no text to speech model.
+**Wyoming: "no services".** The acting identity may use no speech to text and no text to speech model (the Wyoming
+card warns: *Nothing is advertised*).
 
 **"The text to speech server answered MP3 audio".** That server cannot return WAV: use another server or model for the
 voice.

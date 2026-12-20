@@ -361,10 +361,11 @@ Settings → *Emulate other providers* (`api/admin_emulations.py`: `GET` / `PUT 
 only; schemas `EmulationOut` / `EmulationUpdate`; `GET /api/admin/emulations/{kind}/visible?user_id=|api_key_id=`
 (`EmulationVisibleOut`, read only, nothing counted or remembered about the key): what a client running as that identity
 is offered, from the same `access.visible_models` the emulations list with (`PREVIEWS`: Ollama `advertised`, the chat
-models as `/api/tags` names them; Wyoming `advertised`, the `stt` models and `tts` voices describe lists), plus `refused` (`_key_problem`, shared with choosing an acting key); the card's
-`VisiblePreview` shows it folded and warns when nothing is offered): RMT answers as an Ollama server (`ollama`, default port 11434) and
-a Wyoming ASR + TTS service (`wyoming`, 10300) on ports of its own. **Every emulation is OFF by default**: no
-`emulation_settings` row (migration 0022) = `config.config_from_row(kind, None)` = off; an upgraded install opens no
+models as `/api/tags` names them; Wyoming `advertised`, the `stt` models and `tts` voices describe lists), plus
+`refused` (`_key_problem`, shared with choosing an acting key); the card's `VisiblePreview` shows it folded and warns
+when nothing is offered): RMT answers as an Ollama server (`ollama`, default port 11434) and a Wyoming ASR + TTS
+service (`wyoming`, 10300) on ports of its own. **Every emulation is OFF by default**: no `emulation_settings` row
+(migration 0022) = `config.config_from_row(kind, None)` = off; an upgraded install opens no
 port (`test_emulation_guards`). `services/emulation/`: `config.py` (`EMULATIONS` registry: label, default port, auth
 modes (Ollama `api_key` (first-enable default) / `none`, Wyoming `none` only), pydantic options per kind with `extra=
 "forbid"`; `check_config` / `check_cidrs` / `check_bind_host` raise `SettingsProblem(field, message)` → FastAPI-style
@@ -386,8 +387,9 @@ poll (`_poll`, not started under `disable_health_loop`); a save calls `notify_ch
 `code` `not_allowed` / `busy`: the card's *Allow this address* is offered for `not_allowed` only), logs once per IP per
 minute, counts `rmt_emulation_rejected_total`; `refused_request()` records a refused Ollama request the same way with
 its HTTP `status` (`OllamaApi.identity`: every `EmulationRefused`, its admin-facing `detail`; `model_for`:
-`model_not_permitted`; `pull`: `model_not_offered`), never a key and never counted in the metric; `ADMIN_ONLY_EVENTS` are hidden by `ws.event_visible` from standard accounts and never
-sent by the kiosk stream), `listeners.py` (`HttpServer`: a uvicorn server of its own via `Server._serve(sockets=)`,
+`model_not_permitted`; `pull`: `model_not_offered`), never a key and never counted in the metric; `ADMIN_ONLY_EVENTS`
+are hidden by `ws.event_visible` from standard accounts and never sent by the kiosk stream), `listeners.py`
+(`HttpServer`: a uvicorn server of its own via `Server._serve(sockets=)`,
 lifespan off, `log_config=None`, no `limit_concurrency` (uvicorn counts idle sockets against it), 16 KiB head, no
 `server` header, `http=gated_protocol(server)`: an h11 protocol answering a peer outside the allow-list a fixed 403 and
 one over `HttpServer.admit`'s caps (`max_connections` open in total, `max_connections_per_address`) a fixed 503 in
