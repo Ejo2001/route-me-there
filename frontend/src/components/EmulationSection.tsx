@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { api, ApiError, type ApiKey, type Emulation, type EmulationKind, type EmulationStatus, type UserWithUsage, type WyomingOptions } from "@/lib/api";
+import { api, ApiError, type ApiKey, type Emulation, type EmulationKind, type EmulationStatus, type EmulationVisible, type UserWithUsage, type WyomingOptions } from "@/lib/api";
 import {
   allowListAdmits,
   cidrProblem,
@@ -23,6 +23,7 @@ import {
   patchOf,
   speakerWarnings,
   statusSummary,
+  visibleLines,
   withAllowed,
   type EmulationDraft,
   type StatusTone,
@@ -242,6 +243,8 @@ function EmulationCard({ card, users, keys, reservedPorts, isAdmin, onSaved }: {
         {draft.enabled && addressHint && <p data-testid={`emulation-${card.kind}-address-hint`}>{addressHint}</p>}
       </div>
 
+      {card.kind === "ollama" && <VisiblePreview card={card} acting={draft.auth_mode === "api_key" ? null : draft.acting} keys={keys} id={id} />}
+
       <StatusDetails card={card} canAllow={(r) => isAdmin && r.code === "not_allowed" && !cidrProblem(r.ip) && !allowListAdmits(draft.allow, draft.auth_mode, r.ip)} onAllow={setAllowing} />
       <ConfirmDialog
         open={allowing !== null}
@@ -342,6 +345,66 @@ function WyomingExtras({ id, options, setOption }: { id: (field: string) => stri
         </div>
         <Switch id={id("streaming")} checked={Boolean(options.synthesize_streaming)} onCheckedChange={(v) => setOption("synthesize_streaming", v)} />
       </div>
+    </div>
+  );
+}
+
+/** What the emulation would offer a client: as the acting identity, or (`acting` null: each request brings a key) as the
+ * key picked here, which is only for this preview. Fetched again when the identity or the saved settings change. */
+function VisiblePreview({ card, acting, keys, id }: { card: Emulation; acting: string | null; keys: ApiKey[]; id: (field: string) => string }) {
+  const [previewKey, setPreviewKey] = useState("");
+  const who = acting ?? (previewKey ? `key:${previewKey}` : "");
+  const [result, setResult] = useState<{ who: string; visible: EmulationVisible | null; error: string | null } | null>(null);
+  useEffect(() => {
+    if (!who) return;
+    let live = true;
+    api.emulations.visible(card.kind, who).then(
+      (visible) => live && setResult({ who, visible, error: null }),
+      (err) => live && setResult({ who, visible: null, error: err instanceof ApiError ? err.message : "Could not load what it would see" }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [card.kind, who, card.updated_at]);
+  const shown = result?.who === who ? result : null;
+  const lines = shown?.visible ? visibleLines(card.kind, shown.visible) : null;
+  return (
+    <div data-testid={`emulation-${card.kind}-visible`} className="grid gap-2 text-xs">
+      {acting === null && (
+        <div className="grid gap-1.5 sm:max-w-sm">
+          <Label htmlFor={id("preview-key")}>Key Home Assistant uses</Label>
+          <select id={id("preview-key")} className={fieldClass} value={previewKey} onChange={(e) => setPreviewKey(e.target.value)}>
+            <option value="">Choose a key</option>
+            {keys.map((k) => (
+              <option key={k.id} value={String(k.id)}>
+                {k.name}
+                {k.username ? ` (${k.username})` : ""}
+              </option>
+            ))}
+          </select>
+          <p className="text-muted-foreground">Only for this preview: Home Assistant sends its own key.</p>
+        </div>
+      )}
+      {!who && <p className="text-muted-foreground">{acting === null ? "Choose the key Home Assistant uses to see what it gets." : "Choose who it acts as to see what Home Assistant gets."}</p>}
+      {shown?.error && <p className="text-amber-600 dark:text-amber-400">{shown.error}</p>}
+      {shown?.visible?.refused && <p className="text-amber-600 dark:text-amber-400">{shown.visible.refused}</p>}
+      {lines?.groups.map((group) => (
+        <details key={group.title} className="rounded-md border border-border px-3 py-2">
+          <summary className="cursor-pointer font-medium">{group.title}</summary>
+          <ul className="mt-2 grid gap-0.5 font-mono text-muted-foreground">
+            {group.names.map((name) => (
+              <li key={name} className="break-all">
+                {name}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ))}
+      {lines?.warnings.map((warning) => (
+        <p key={warning} role="alert" className="flex items-start gap-1.5 text-amber-600 dark:text-amber-400">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {warning}
+        </p>
+      ))}
     </div>
   );
 }

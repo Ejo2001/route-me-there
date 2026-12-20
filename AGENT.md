@@ -358,7 +358,11 @@ on the topology's legs and backend lines (gated by `showModels`), request log ba
 
 ### Emulated providers (Ollama API, Wyoming)
 Settings → *Emulate other providers* (`api/admin_emulations.py`: `GET` / `PUT /api/admin/emulations[/{kind}]`, admin
-only; schemas `EmulationOut` / `EmulationUpdate`): RMT answers as an Ollama server (`ollama`, default port 11434) and
+only; schemas `EmulationOut` / `EmulationUpdate`; `GET /api/admin/emulations/{kind}/visible?user_id=|api_key_id=`
+(`EmulationVisibleOut`, read only, nothing counted or remembered about the key): what a client running as that identity
+is offered, from the same `access.visible_models` the emulations list with (`PREVIEWS`: Ollama `advertised`, the chat
+models as `/api/tags` names them), plus `refused` (`_key_problem`, shared with choosing an acting key); the card's
+`VisiblePreview` shows it folded and warns when nothing is offered): RMT answers as an Ollama server (`ollama`, default port 11434) and
 a Wyoming ASR + TTS service (`wyoming`, 10300) on ports of its own. **Every emulation is OFF by default**: no
 `emulation_settings` row (migration 0022) = `config.config_from_row(kind, None)` = off; an upgraded install opens no
 port (`test_emulation_guards`). `services/emulation/`: `config.py` (`EMULATIONS` registry: label, default port, auth

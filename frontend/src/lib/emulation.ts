@@ -1,5 +1,5 @@
 /** Settings → Emulate other providers: the card's draft, its problems, what it exposes (pure, unit-tested). */
-import type { ApiKey, Emulation, EmulationPatch, EmulationStatus, UserWithUsage, WyomingOptions } from "@/lib/api";
+import type { ApiKey, Emulation, EmulationKind, EmulationPatch, EmulationStatus, EmulationVisible, UserWithUsage, WyomingOptions } from "@/lib/api";
 
 export interface EmulationProblem {
   field: string;
@@ -263,6 +263,29 @@ export function clientAddress(card: Pick<Emulation, "kind">, draft: Pick<Emulati
 export function clientAddressHint(draft: Pick<EmulationDraft, "bind_host">, browserHost: string): string | null {
   if (hostFor(draft, browserHost) !== null) return null;
   return "This page is open on a loopback address, which to Home Assistant means its own machine: use the LAN address of the machine RMT runs on (e.g. 192.168.1.10).";
+}
+
+export interface VisibleGroup {
+  title: string;
+  names: string[];
+}
+
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The card's preview of what a client is offered: lists of names (shown folded) and warnings for what is missing. */
+export function visibleLines(kind: EmulationKind, visible: EmulationVisible): { groups: VisibleGroup[]; warnings: string[] } {
+  const groups: VisibleGroup[] = [];
+  const warnings: string[] = [];
+  if (kind === "ollama") {
+    const chat = visible.models?.chat ?? [];
+    if (chat.length) groups.push({ title: `${count(chat.length, "chat model", "chat models")} visible to Home Assistant`, names: chat });
+    else {
+      warnings.push(
+        `No chat model is visible to Home Assistant as ${visible.identity}: it will show only its own suggested models, and picking one fails with “Model downloading failed”. Check its Allowed models, and that a server or rule offers chat.`,
+      );
+    }
+  }
+  return { groups, warnings };
 }
 
 export type StatusTone = "off" | "ok" | "warn" | "error";

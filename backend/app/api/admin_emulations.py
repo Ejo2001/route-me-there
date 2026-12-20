@@ -10,11 +10,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin
-from app.api.v1_proxy import _aware
-from app.api.schemas import EmulationList, EmulationOut, EmulationStatusOut, EmulationUpdate
+from app.api.v1_proxy import ClientIdentity, _aware
+from app.api.schemas import EmulationList, EmulationOut, EmulationStatusOut, EmulationUpdate, EmulationVisibleOut
 from app.db.models import ApiKey, EmulationSettings, User
 from app.services.emulation.access import identity_ref
 from app.services.emulation.config import EMULATIONS, SettingsProblem, check_bind_host, check_cidrs, check_config, config_from_row
+from app.services.emulation.ollama_api import advertised as ollama_advertised
 
 router = APIRouter(prefix="/api/admin/emulations", tags=["admin:emulations"], dependencies=[Depends(require_admin)])
 
@@ -55,6 +56,32 @@ async def _out(request: Request, session: AsyncSession, kind: str, row: Emulatio
 async def list_emulations(request: Request, session: AsyncSession = Depends(get_db)):
     rows = await _rows(session)
     return EmulationList(emulations=[await _out(request, session, kind, rows.get(kind)) for kind in EMULATIONS], replica=request.app.state.emulations.replica)
+
+
+# kind -> what a client running as an identity is offered (the card's preview)
+PREVIEWS = {"ollama": ollama_advertised}
+
+
+@router.get("/{kind}/visible", response_model=EmulationVisibleOut)
+async def visible_to(kind: str, request: Request, user_id: int | None = None, api_key_id: int | None = None, session: AsyncSession = Depends(get_db)):
+    """What the emulation would offer a client running as this user or API key (Ollama: the chat models in its list).
+    Read only: nothing is counted or remembered about the key."""
+    if kind not in PREVIEWS:
+        raise HTTPException(status_code=404, detail=f"There is no '{kind}' emulation to preview.")
+    if (user_id is None) == (api_key_id is None):
+        raise HTTPException(status_code=422, detail="Give either user_id or api_key_id.")
+    if api_key_id is not None:
+        key = await session.get(ApiKey, api_key_id)
+        if key is None:
+            raise HTTPException(status_code=404, detail=f"There is no API key {api_key_id}.")
+        identity, name, refused = ClientIdentity(api_key=key, user=key.user), f"the API key '{key.name}'", _key_problem(key)
+    else:
+        user = await session.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail=f"There is no user {user_id}.")
+        refused = None if user.is_active else f"The account '{user.username}' is disabled."
+        identity, name = ClientIdentity(user=user), f"the user '{user.username}'"
+    return EmulationVisibleOut(identity=name, refused=refused, models=await PREVIEWS[kind](request.app.state, identity))
 
 
 def _problem(exc: SettingsProblem) -> HTTPException:
@@ -126,15 +153,23 @@ async def _set_acting(session: AsyncSession, row: EmulationSettings, body: Emula
     key = await session.get(ApiKey, body.acting_api_key_id) if body.acting_api_key_id is not None else None
     if key is None:
         raise SettingsProblem("acting_api_key_id", "Choose an existing API key to act as.")
-    # The checks every use of the key makes (v1_proxy.check_key): a key that would refuse every request is no choice.
+    # A key that would refuse every request is no choice.
+    problem = _key_problem(key)
+    if problem is not None:
+        raise SettingsProblem("acting_api_key_id", problem)
+    row.acting_kind, row.acting_user_id, row.acting_api_key_id, row.acting_ref = "key", None, key.id, identity_ref("key", key)
+
+
+def _key_problem(key: ApiKey) -> str | None:
+    """Why every use of the key is refused (the checks of the key itself that v1_proxy.check_key makes), or None."""
     if not key.is_active:
-        raise SettingsProblem("acting_api_key_id", f"The API key '{key.name}' is paused or revoked.")
+        return f"The API key '{key.name}' is paused or revoked."
     expires = _aware(key.expires_at)
     if expires is not None and expires <= datetime.now(timezone.utc):
-        raise SettingsProblem("acting_api_key_id", f"The API key '{key.name}' has expired.")
+        return f"The API key '{key.name}' has expired."
     if key.user is not None and not key.user.is_active:
-        raise SettingsProblem("acting_api_key_id", f"The account owning the API key '{key.name}' is disabled.")
-    row.acting_kind, row.acting_user_id, row.acting_api_key_id, row.acting_ref = "key", None, key.id, identity_ref("key", key)
+        return f"The account owning the API key '{key.name}' is disabled."
+    return None
 
 
 def _options_problem(exc: ValueError) -> SettingsProblem:

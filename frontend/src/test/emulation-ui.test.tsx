@@ -28,13 +28,22 @@ function cards(): Emulation[] {
   ];
 }
 
-function stub(current = cards()) {
+type Visible = { identity: string; refused: string | null; models: Record<string, string[]> };
+const SEES: Record<string, Visible> = {
+  "ollama?api_key_id=7": { identity: "the API key 'HA key'", refused: null, models: { chat: ["llama3:latest", "qwen3:4b"] } },
+  "ollama?api_key_id=8": { identity: "the API key 'Admin key'", refused: "The API key 'Admin key' is paused or revoked.", models: { chat: [] } },
+  "ollama?user_id=2": { identity: "the user 'homeassistant'", refused: null, models: { chat: [] } },
+};
+
+function stub(current = cards(), sees: Record<string, Visible> = SEES) {
   const puts: Array<{ url: string; body: Record<string, unknown> }> = [];
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/admin/users") return json(USERS);
     if (url === "/api/admin/keys") return json(KEYS);
+    const preview = url.match(/^\/api\/admin\/emulations\/(\w+)\/visible\?(.*)$/);
+    if (preview) return sees[`${preview[1]}?${preview[2]}`] ? json(sees[`${preview[1]}?${preview[2]}`]) : json({ detail: "There is no API key." }, 404);
     if (url.startsWith("/api/admin/emulations/") && init?.method === "PUT") {
       const body = JSON.parse(String(init.body));
       puts.push({ url, body });
@@ -203,6 +212,37 @@ describe("<EmulationSection />", () => {
     const rejected = await screen.findByTestId("emulation-ollama-rejected");
     expect(rejected).toHaveTextContent(`Last rejected: 192.168.1.20 (HTTP 401: Invalid or revoked API key.) at ${new Date(1765000000 * 1000).toLocaleTimeString()}`);
     expect(screen.queryByRole("button", { name: "Allow this address" })).toBeNull();
+  });
+
+  it("shows the chat models the key Home Assistant uses gets, folded, before anything is saved", async () => {
+    stub();
+    render(<EmulationSection reservedPorts={[]} isAdmin />);
+    const ollama = await screen.findByRole("form", { name: "Ollama API" });
+    const preview = within(ollama).getByTestId("emulation-ollama-visible");
+    expect(preview).toHaveTextContent("Choose the key Home Assistant uses");
+    fireEvent.change(within(ollama).getByLabelText("Key Home Assistant uses"), { target: { value: "7" } });
+    const summary = await within(preview).findByText("2 chat models visible to Home Assistant");
+    const details = summary.closest("details")!;
+    expect(details).not.toHaveAttribute("open");
+    expect(within(details).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["llama3:latest", "qwen3:4b"]);
+    expect(within(preview).queryByRole("alert")).toBeNull();
+    // a key every request would refuse, with nothing to chat with
+    fireEvent.change(within(ollama).getByLabelText("Key Home Assistant uses"), { target: { value: "8" } });
+    expect(await within(preview).findByText("The API key 'Admin key' is paused or revoked.")).toBeInTheDocument();
+    expect(within(preview).getByRole("alert")).toHaveTextContent("No chat model is visible to Home Assistant");
+  });
+
+  it("warns when the acting identity gets no chat model: Home Assistant offers only its own suggestions, which fail", async () => {
+    stub();
+    render(<EmulationSection reservedPorts={[]} isAdmin />);
+    const ollama = await screen.findByRole("form", { name: "Ollama API" });
+    fireEvent.change(within(ollama).getByLabelText("Authentication"), { target: { value: "none" } });
+    expect(within(ollama).queryByLabelText("Key Home Assistant uses")).toBeNull(); // the acting identity is what it gets
+    fireEvent.change(within(ollama).getByLabelText("Acts as"), { target: { value: "user:2" } });
+    const warning = await within(within(ollama).getByTestId("emulation-ollama-visible")).findByRole("alert");
+    expect(warning).toHaveTextContent("No chat model is visible to Home Assistant as the user 'homeassistant'");
+    expect(warning).toHaveTextContent("only its own suggested models");
+    expect(warning).toHaveTextContent("Model downloading failed");
   });
 
   it("warns when the acting identity was deleted", async () => {

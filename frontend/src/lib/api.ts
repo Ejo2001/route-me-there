@@ -640,6 +640,16 @@ export interface Emulation {
   updated_at: string | null;
 }
 
+/** What an emulation offers a client running as one user or API key (the card's preview). */
+export interface EmulationVisible {
+  /** "the API key 'HA'", "the user 'homeassistant'". */
+  identity: string;
+  /** Why every request of that identity would be refused (a paused key, a disabled account), or null. */
+  refused: string | null;
+  /** Capability -> names as the client is told them: Ollama `chat`. */
+  models: Record<string, string[]>;
+}
+
 export interface EmulationList {
   emulations: Emulation[];
   replica: string;
@@ -1029,6 +1039,11 @@ export const api = {
   emulations: {
     list: () => request<EmulationList>("/api/admin/emulations"),
     update: (kind: EmulationKind, patch: EmulationPatch) => request<Emulation>(`/api/admin/emulations/${kind}`, { method: "PUT", json: patch }),
+    /** `acting`: "user:<id>" or "key:<id>". */
+    visible: (kind: EmulationKind, acting: string) => {
+      const [what, id] = acting.split(":");
+      return request<EmulationVisible>(`/api/admin/emulations/${kind}/visible?${what === "user" ? "user_id" : "api_key_id"}=${encodeURIComponent(id)}`);
+    },
   },
   stats: () => request<Stats>("/api/admin/stats"),
   version: () => request<VersionInfo>("/api/version"),

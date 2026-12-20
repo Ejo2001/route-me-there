@@ -31,10 +31,10 @@ from starlette.routing import Route
 
 from app.api.v1_proxy import ClientIdentity, _route_while_connected
 from app.services.emulation import ollama_codec as codec
-from app.services.emulation.access import EmulationRefused, bearer_token, identity_for
+from app.services.emulation.access import EmulationRefused, bearer_token, identity_for, visible_models
 from app.services.emulation.config import EmulationConfig
 from app.services.emulation.listeners import HttpServer
-from app.services.router_engine import CATCH_ALL, ProxyRequest, RoutingError
+from app.services.router_engine import ProxyRequest, RoutingError
 
 SOURCE = "ollama"
 TEXT_CAPABILITIES = {"chat", "completions", "embeddings"}
@@ -128,8 +128,7 @@ class OllamaApi:
             raise Refusal(ollama_error(exc.status, exc.message, headers)) from None
 
     async def visible(self, identity: ClientIdentity, capabilities: set[str]) -> dict[str, dict[str, Any]]:
-        models = await self.state.router_engine.list_public_models(identity.allowed_backend_ids, capabilities)
-        return {m["id"]: m for m in models if m["id"] != CATCH_ALL and identity.model_allowed(m["id"])}
+        return await visible_models(self.state, identity, capabilities)
 
     async def model_for(self, identity: ClientIdentity, requested: Any, capabilities: set[str], status: int = 404) -> str:
         if not isinstance(requested, str) or not requested.strip():
@@ -177,13 +176,7 @@ class OllamaApi:
 
     async def tags(self, request: Request) -> Response:
         identity = await self.identity(request, count_use=False)
-        listed: dict[str, dict[str, Any]] = {}
-        for name, model in sorted((await self.visible(identity, TEXT_CAPABILITIES)).items()):
-            entry = codec.tag_entry(name, model["created"])
-            # `x` and `x:latest` both exist: one entry, the exact `x:latest` (which is what resolve_model routes)
-            if entry["name"] not in listed or name == entry["name"]:
-                listed[entry["name"]] = entry
-        return JSONResponse({"models": list(listed.values())})
+        return JSONResponse({"models": tag_listing(await self.visible(identity, TEXT_CAPABILITIES))})
 
     async def show(self, request: Request) -> Response:
         body = await self.body(request)
@@ -317,6 +310,23 @@ async def _ndjson(body_iter, writer: codec.NdjsonWriter):
         if aclose is not None:
             await aclose()
         await body_iter.close()
+
+
+def tag_listing(models: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """/api/tags entries of visible models, by name."""
+    listed: dict[str, dict[str, Any]] = {}
+    for name, model in sorted(models.items()):
+        entry = codec.tag_entry(name, model["created"])
+        # `x` and `x:latest` both exist: one entry, the exact `x:latest` (which is what resolve_model routes)
+        if entry["name"] not in listed or name == entry["name"]:
+            listed[entry["name"]] = entry
+    return list(listed.values())
+
+
+async def advertised(state, identity: ClientIdentity) -> dict[str, list[str]]:
+    """What a client with this identity can chat with, named as /api/tags lists it (the Settings card's preview of
+    Home Assistant's model list; Home Assistant adds suggestions of its own that RMT does not serve)."""
+    return {"chat": [entry["name"] for entry in tag_listing(await visible_models(state, identity, {"chat"}))]}
 
 
 def _who(identity: ClientIdentity) -> str:

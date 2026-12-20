@@ -23,6 +23,7 @@ import {
   sourceLabel,
   speakerWarnings,
   statusSummary,
+  visibleLines,
   withAllowed,
 } from "@/lib/emulation";
 import { card, off } from "@/test/emulation-helpers";
@@ -151,6 +152,18 @@ describe("emulation helpers", () => {
     expect(withAllowed("192.168.1.20\n", "172.17.0.1")).toBe("192.168.1.20\n172.17.0.1");
     expect(withAllowed("192.168.1.20, 10.0.0.5", "172.17.0.1")).toBe("192.168.1.20, 10.0.0.5\n172.17.0.1");
     expect(withAllowed("  ", "172.17.0.1")).toBe("172.17.0.1");
+  });
+
+  it("sums up what Home Assistant will be offered", () => {
+    expect(visibleLines("ollama", { identity: "the API key 'HA'", refused: null, models: { chat: ["llama3:latest"] } })).toEqual({
+      groups: [{ title: "1 chat model visible to Home Assistant", names: ["llama3:latest"] }], warnings: [],
+    });
+    const none = visibleLines("ollama", { identity: "the API key 'HA'", refused: null, models: { chat: [] } });
+    expect(none.groups).toEqual([]);
+    expect(none.warnings).toEqual([
+      "No chat model is visible to Home Assistant as the API key 'HA': it will show only its own suggested models, and picking one fails with “Model downloading failed”. Check its Allowed models, and that a server or rule offers chat.",
+    ]);
+    expect(visibleLines("ollama", { identity: "x", refused: null, models: {} }).warnings).toHaveLength(1); // nothing sent is nothing visible
   });
 
   it("sums up the listener of every replica", () => {

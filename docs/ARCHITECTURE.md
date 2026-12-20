@@ -1806,7 +1806,7 @@ The complete list with defaults is in [`.env.example`](../.env.example) (source 
 | `backend/app/services/ports.py`, `alias.py` | inference-port wrapper, endpoint alias and admin-port guard |
 | `backend/app/services/bootstrap.py` | service wiring, SPA serving |
 | `backend/app/services/emulation/` | emulated providers: settings and validation (`config.py`), listener lifecycle (`manager.py`, `listeners.py`), acting identity (`access.py`), Ollama (`ollama_api.py`, `ollama_codec.py`), Wyoming (`wyoming_server.py`, `wyoming_codec.py`, `pcm.py`) |
-| `backend/app/api/admin_emulations.py` | `GET` / `PUT /api/admin/emulations` (admin only) |
+| `backend/app/api/admin_emulations.py` | `GET` / `PUT /api/admin/emulations`, `GET /api/admin/emulations/{kind}/visible` (what a user or key would be offered) (admin only) |
 | `backend/app/vendor/swagger-ui/` | vendored Swagger UI |
 | `frontend/src/hooks/useRealtimeEvents.ts` | WebSocket lifecycle |
 | `frontend/src/lib/events.ts` | pure real-time reducer, lane capping, arm geometry helpers |

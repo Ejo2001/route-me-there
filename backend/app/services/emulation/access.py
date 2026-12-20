@@ -14,10 +14,12 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timezone
+from typing import Any
 
 from app.api.v1_proxy import ApiKeyRejected, ClientIdentity, check_key, enforce_token_quotas, enforce_user_quotas, key_for_token
 from app.db.models import ApiKey, User
 from app.services.emulation.config import AUTH_API_KEY, EmulationConfig
+from app.services.router_engine import CATCH_ALL
 
 log = logging.getLogger("rmt.emulation")
 
@@ -102,6 +104,13 @@ async def identity_for(state, config: EmulationConfig, token: str | None, client
             raise _identity_gone(config)
     except ApiKeyRejected as exc:
         raise refused(exc, acting=token is None) from None
+
+
+async def visible_models(state, identity: ClientIdentity, capabilities: set[str]) -> dict[str, dict[str, Any]]:
+    """The models `identity` may use for one of `capabilities`, by name: what an emulation lists to its client (Ollama's
+    /api/tags, Wyoming's describe) and what the Settings card previews."""
+    models = await state.router_engine.list_public_models(identity.allowed_backend_ids, capabilities)
+    return {m["id"]: m for m in models if m["id"] != CATCH_ALL and identity.model_allowed(m["id"])}
 
 
 async def recheck(state, identity: ClientIdentity) -> None:

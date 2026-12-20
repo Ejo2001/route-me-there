@@ -41,7 +41,11 @@ what Home Assistant 2026.12 sends (checked against its source); RMT 1.4.0 or new
      user or key whose model access, quotas and logging apply. Saving refuses this mode without both.
 3. Keep port **11434** unless something else uses it on that host (a real Ollama, e.g. Home Assistant OS's Ollama
    add-on running on the same machine): then pick another, e.g. `11500`.
-4. Switch the card on and **Save**. The badge reads *Listening on 0.0.0.0:11434*, and the box under the fields says who
+4. Check what Home Assistant will get: under the box, the card shows *N chat models visible to Home Assistant* (open it
+   for the names) for the key you pick in *Key Home Assistant uses* (key mode; only for the preview) or for the
+   identity it acts as. With none, it warns: Home Assistant would show only its own suggested models, and picking one
+   fails with *Model downloading failed*.
+5. Switch the card on and **Save**. The badge reads *Listening on 0.0.0.0:11434*, and the box under the fields says who
    can reach it and what to enter in Home Assistant.
 
 ### In Home Assistant

@@ -518,3 +518,37 @@ async def test_a_refusal_of_the_acting_identity_is_shown_to_the_admin_in_full(ap
     refused = card["status"][0]["last_rejected"]
     assert refused["status"] == 429 and refused["code"] == "rate_limit_exceeded" and "kitchen-acct" in refused["reason"]  # the admin is
     await client.aclose()
+
+
+async def test_the_card_previews_the_chat_models_a_key_or_user_gets(app, admin_client, make_backend, make_route, make_api_key, fake_transport):
+    """What Home Assistant's model list will hold, before it connects: the chat models /api/tags gives that key or
+    user, named as listed. Read only: no use counted, nothing remembered about the key."""
+    client, _, key, _ = await _setup(admin_client, make_backend, make_route, make_api_key, fake_transport)
+    kitchen = await make_api_key("kitchen", allowed_models=["llama3"])
+    nothing = await make_api_key("nothing", allowed_models=["not-served"])
+    user = await _user(admin_client, allowed_models=["qwen3:4b"])
+
+    async def visible(**params) -> httpx.Response:
+        return await admin_client.get("/api/admin/emulations/ollama/visible", params=params)
+
+    seen = (await visible(api_key_id=kitchen["id"])).json()
+    assert seen == {"identity": "the API key 'kitchen'", "refused": None, "models": {"chat": ["llama3:latest"]}}
+    async with client:
+        listed = (await client.get("/api/tags", headers={"Authorization": f"Bearer {kitchen['raw_key']}"})).json()["models"]
+        assert seen["models"]["chat"] == [m["name"] for m in listed]
+        everything = [m["name"] for m in (await client.get("/api/tags")).json()["models"]]
+    assert (await visible(api_key_id=key["id"])).json()["models"]["chat"] == everything
+    assert (await visible(user_id=user["id"])).json() == {"identity": "the user 'homeassistant'", "refused": None, "models": {"chat": ["qwen3:4b"]}}
+    assert (await visible(api_key_id=nothing["id"])).json()["models"] == {"chat": []}
+    # an identity every request would refuse says so
+    assert (await admin_client.patch(f"/api/admin/keys/{kitchen['id']}", json={"is_active": False})).status_code == 200
+    assert (await visible(api_key_id=kitchen["id"])).json()["refused"] == "The API key 'kitchen' is paused or revoked."
+    assert (await admin_client.patch(f"/api/admin/users/{user['id']}", json={"is_active": False})).status_code == 200
+    assert "disabled" in (await visible(user_id=user["id"])).json()["refused"]
+    # one identity, an existing one, for an emulation that has a preview
+    assert (await visible()).status_code == 422
+    assert (await visible(user_id=user["id"], api_key_id=key["id"])).status_code == 422
+    assert (await visible(api_key_id=9999)).status_code == 404 and (await visible(user_id=9999)).status_code == 404
+    assert (await admin_client.get("/api/admin/emulations/nope/visible", params={"user_id": user["id"]})).status_code == 404
+    keys = {k["name"]: k for k in (await admin_client.get("/api/admin/keys")).json()}
+    assert keys["nothing"]["uses_count"] == 0 and keys["nothing"]["last_used_at"] is None and keys["nothing"]["last_ip"] is None
