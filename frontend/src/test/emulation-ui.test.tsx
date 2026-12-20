@@ -62,7 +62,11 @@ describe("<EmulationSection />", () => {
     expect(within(ollama).getByText(/Empty: anyone who can reach the port can connect and try keys/)).toBeInTheDocument();
     expect(within(ollama).queryByText(/a key is still needed/)).toBeNull();
     expect(within(ollama).getByLabelText("Max connections per address")).toBeInTheDocument();
-    expect(within(ollama).getByTestId("emulation-ollama-exposure")).toHaveTextContent(`Enter in Home Assistant: http://${window.location.hostname}:11434`);
+    // the page runs on localhost (jsdom), which Home Assistant cannot use
+    expect(window.location.hostname).toBe("localhost");
+    expect(within(ollama).getByTestId("emulation-ollama-exposure")).toHaveTextContent("Enter in Home Assistant: http://<this machine's LAN address>:11434");
+    expect(within(ollama).getByTestId("emulation-ollama-exposure")).not.toHaveTextContent("http://localhost");
+    expect(within(ollama).getByTestId("emulation-ollama-address-hint")).toHaveTextContent("LAN address");
     // Ollama with a key: nobody to act as
     expect(within(ollama).getByLabelText("Acts as")).toBeDisabled();
     const wyoming = screen.getByRole("form", { name: "Wyoming speech" });
@@ -88,7 +92,8 @@ describe("<EmulationSection />", () => {
     fireEvent.change(acting, { target: { value: "user:2" } });
     expect(within(wyoming).getByTestId("emulation-wyoming-exposure")).toHaveTextContent("Anyone from 192.168.1.20 can use port 10300 of every IPv4 interface without a key, as user 'homeassistant'");
     expect(within(wyoming).getByTestId("emulation-wyoming-exposure")).toHaveTextContent("bridge gateway");
-    expect(within(wyoming).getByTestId("emulation-wyoming-exposure")).toHaveTextContent(`Host ${window.location.hostname}, port 10300`);
+    expect(within(wyoming).getByTestId("emulation-wyoming-exposure")).toHaveTextContent("Host <this machine's LAN address>, port 10300");
+    expect(within(wyoming).getByTestId("emulation-wyoming-address-hint")).toHaveTextContent("LAN address");
     expect(save).toBeEnabled();
     fireEvent.click(save);
     await waitFor(() => expect(puts).toHaveLength(1));

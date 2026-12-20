@@ -7,7 +7,10 @@ import {
   actingWarning,
   cidrProblem,
   clientAddress,
+  clientAddressHint,
   coversEveryone,
+  isLoopbackHost,
+  LAN_ADDRESS_PLACEHOLDER,
   draftOf,
   emulationProblems,
   exposureLines,
@@ -107,6 +110,26 @@ describe("emulation helpers", () => {
     expect(clientAddress({ kind: "ollama" }, { bind_host: "0.0.0.0", port: "11434" }, "rmt.lan")).toBe("http://rmt.lan:11434");
     expect(clientAddress({ kind: "ollama" }, { bind_host: "10.0.0.2", port: "11500" }, "rmt.lan")).toBe("http://10.0.0.2:11500");
     expect(clientAddress({ kind: "wyoming" }, { bind_host: "::", port: "10300" }, "rmt.lan")).toBe("Host rmt.lan, port 10300");
+    // a browser gives an IPv6 host in brackets: one pair in a URL, none in Wyoming's Host field
+    expect(clientAddress({ kind: "ollama" }, { bind_host: "::", port: "11434" }, "[2001:db8::5]")).toBe("http://[2001:db8::5]:11434");
+    expect(clientAddress({ kind: "wyoming" }, { bind_host: "::", port: "10300" }, "[2001:db8::5]")).toBe("Host 2001:db8::5, port 10300");
+    expect(clientAddressHint({ bind_host: "0.0.0.0" }, "rmt.lan")).toBeNull();
+  });
+
+  it("never tells Home Assistant to reach RMT at localhost", () => {
+    for (const loopback of ["localhost", "LOCALHOST", "rmt.localhost", "127.0.0.1", "127.1.2.3", "[::1]", "::1", "[::ffff:127.0.0.1]", "0.0.0.0", "[::]"]) {
+      expect(isLoopbackHost(loopback), loopback).toBe(true);
+      expect(clientAddress({ kind: "wyoming" }, { bind_host: "0.0.0.0", port: "10300" }, loopback)).toBe(`Host ${LAN_ADDRESS_PLACEHOLDER}, port 10300`);
+      expect(clientAddress({ kind: "ollama" }, { bind_host: "::", port: "11434" }, loopback)).toBe(`http://${LAN_ADDRESS_PLACEHOLDER}:11434`);
+      expect(clientAddressHint({ bind_host: "0.0.0.0" }, loopback)).toMatch(/LAN address/);
+    }
+    expect(LAN_ADDRESS_PLACEHOLDER).toBe("<this machine's LAN address>");
+    for (const remote of ["rmt.lan", "192.168.1.10", "128.0.0.1", "[2001:db8::1]", "localhost.example.com", "my-localhost"]) {
+      expect(isLoopbackHost(remote), remote).toBe(false);
+    }
+    // a listener bound to one address is reached at that address, whatever the browser used
+    expect(clientAddress({ kind: "ollama" }, { bind_host: "192.168.1.10", port: "11434" }, "localhost")).toBe("http://192.168.1.10:11434");
+    expect(clientAddressHint({ bind_host: "192.168.1.10" }, "localhost")).toBeNull();
   });
 
   it("sums up the listener of every replica", () => {

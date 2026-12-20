@@ -9,6 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { api, ApiError, type ApiKey, type Emulation, type EmulationKind, type UserWithUsage, type WyomingOptions } from "@/lib/api";
 import {
   clientAddress,
+  clientAddressHint,
   draftOf,
   emulationProblems,
   actingWarning,
@@ -124,6 +125,7 @@ function EmulationCard({ card, users, keys, reservedPorts, onSaved }: { card: Em
     return null;
   }, [draft.acting, users, keys, card.acting_name]);
   const summary = statusSummary(card.status);
+  const addressHint = clientAddressHint(draft, window.location.hostname);
   const set = (patch: Partial<EmulationDraft>) => {
     setSaved(false);
     setDraft((d) => ({ ...d, ...patch }));
@@ -226,9 +228,10 @@ function EmulationCard({ card, users, keys, reservedPorts, onSaved }: { card: Em
         ))}
         {draft.enabled && (
           <p className="text-foreground">
-            Enter in Home Assistant: <code className="font-mono">{clientAddress(card, draft, window.location.hostname)}</code>
+            Enter in Home Assistant: <code className="break-all font-mono">{clientAddress(card, draft, window.location.hostname)}</code>
           </p>
         )}
+        {draft.enabled && addressHint && <p data-testid={`emulation-${card.kind}-address-hint`}>{addressHint}</p>}
       </div>
 
       <StatusDetails card={card} />

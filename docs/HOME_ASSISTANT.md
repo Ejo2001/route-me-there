@@ -48,7 +48,9 @@ what Home Assistant 2026.12 sends (checked against its source); RMT 1.4.0 or new
 
 1. **Settings → Devices & services → Add integration → Ollama.**
 2. **URL**: `http://<rmt-host>:11434`, exactly as the card's *Enter in Home Assistant* line shows it. Always include
-   the port: Home Assistant's Ollama client takes `http://host` without one as port 80.
+   the port: Home Assistant's Ollama client takes `http://host` without one as port 80. If you opened RMT's web UI
+   through `localhost` (or `127.0.0.1`), the card shows `<this machine's LAN address>` instead: to Home Assistant,
+   `localhost` is its own machine, so use the address of RMT's host on your network (e.g. `192.168.1.10`).
 3. **API key**: the RMT key (`rmt-sk-…`) in key mode; empty in allow-list mode.
 4. Add a **conversation agent** (or an **AI task**) to the integration and pick the model **from the list**. The
    models RMT lets this key or user use come first, marked *(downloaded)*; RMT lists a name without a tag the way
@@ -92,7 +94,8 @@ live topology with an `ollama` mark.
 ### In Home Assistant
 
 1. **Settings → Devices & services → Add integration → Wyoming Protocol.**
-2. **Host**: RMT's host; **Port**: `10300` (or the port you chose). Home Assistant asks the service what it offers and
+2. **Host**: RMT's host on your network, never `localhost` (the card's *Enter in Home Assistant* line);
+   **Port**: `10300` (or the port you chose). Home Assistant asks the service what it offers and
    adds *Route Me There* with a speech to text and a text to speech entity.
 3. **Settings → Voice assistants →** your assistant: **Speech-to-text** *Route Me There* and **Text-to-speech**
    *Route Me There*, then a voice for the assistant's language.

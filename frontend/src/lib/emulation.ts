@@ -207,12 +207,38 @@ export function exposureLines(draft: EmulationDraft, card: Emulation, actingLabe
   return lines;
 }
 
-/** What to enter in Home Assistant (or another client). */
+/** Shown instead of RMT's address when the browser's would mean Home Assistant's own machine. */
+export const LAN_ADDRESS_PLACEHOLDER = "<this machine's LAN address>";
+
+/** Whether a host (as `location.hostname` gives it, IPv6 in brackets) only ever means the machine it is used on:
+ * localhost and *.localhost, 127.0.0.0/8, ::1 (also IPv4-mapped), and the wildcard addresses. */
+export function isLoopbackHost(host: string): boolean {
+  const name = host.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
+  if (name === "localhost" || name.endsWith(".localhost")) return true;
+  const v4 = ipv4Value(name);
+  if (v4 !== null) return v4 >> 24n === 127n || v4 === 0n;
+  const v6 = name.includes(":") ? ipv6Value(name) : null;
+  if (v6 === null) return false;
+  return v6 === 0n || v6 === 1n || (v6 >> 32n === 0xffffn && (v6 & 0xffffffffn) >> 24n === 127n);
+}
+
+function hostFor(draft: Pick<EmulationDraft, "bind_host">, browserHost: string): string | null {
+  if (draft.bind_host !== "0.0.0.0" && draft.bind_host !== "::") return draft.bind_host;
+  return isLoopbackHost(browserHost) ? null : browserHost.replace(/^\[(.*)\]$/, "$1");
+}
+
+/** What to enter in Home Assistant (or another client). A listener on every interface is reached at the address the
+ * browser used, unless that is a loopback one (localhost means Home Assistant's own machine to Home Assistant). */
 export function clientAddress(card: Pick<Emulation, "kind">, draft: Pick<EmulationDraft, "bind_host" | "port">, browserHost: string): string {
-  const wildcard = draft.bind_host === "0.0.0.0" || draft.bind_host === "::";
-  const host = wildcard ? browserHost : draft.bind_host;
+  const host = hostFor(draft, browserHost) ?? LAN_ADDRESS_PLACEHOLDER;
   const shown = host.includes(":") ? `[${host}]` : host;
   return card.kind === "ollama" ? `http://${shown}:${draft.port}` : `Host ${host}, port ${draft.port}`;
+}
+
+/** Why clientAddress shows a placeholder, or null when it shows a real address. */
+export function clientAddressHint(draft: Pick<EmulationDraft, "bind_host">, browserHost: string): string | null {
+  if (hostFor(draft, browserHost) !== null) return null;
+  return "This page is open on a loopback address, which to Home Assistant means its own machine: use the LAN address of the machine RMT runs on (e.g. 192.168.1.10).";
 }
 
 export type StatusTone = "off" | "ok" | "warn" | "error";
