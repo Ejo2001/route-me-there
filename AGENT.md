@@ -378,8 +378,11 @@ would `sys.exit(1)` on `EADDRINUSE`), then stop the old listener; same address â
 bind errors become a status (`listeners.bind_error`: in use / below 1024 / not an address here) retried by the 30 s
 poll (`_poll`, not started under `disable_health_loop`); a save calls `notify_changed()` â†’ reconcile + bus event
 `EMULATIONS_CHANGED`; `_listen` reconciles on other replicas' saves and stores their `EMULATION_STATUS` reports for
-`STATUS_TTL_SECONDS` (90); `rejected()` records `last_rejected`, logs once per IP per minute, counts
-`rmt_emulation_rejected_total`; `ADMIN_ONLY_EVENTS` are hidden by `ws.event_visible` from standard accounts and never
+`STATUS_TTL_SECONDS` (90); `rejected(code=)` records `last_rejected` (`ip` as the allow-list compares it, `reason`,
+`code` `not_allowed` / `busy`: the card's *Allow this address* is offered for `not_allowed` only), logs once per IP per
+minute, counts `rmt_emulation_rejected_total`; `refused_request()` records a refused Ollama request the same way with
+its HTTP `status` (`OllamaApi.identity`: every `EmulationRefused`, its admin-facing `detail`; `model_for`:
+`model_not_permitted`; `pull`: `model_not_offered`), never a key and never counted in the metric; `ADMIN_ONLY_EVENTS` are hidden by `ws.event_visible` from standard accounts and never
 sent by the kiosk stream), `listeners.py` (`HttpServer`: a uvicorn server of its own via `Server._serve(sockets=)`,
 lifespan off, `log_config=None`, no `limit_concurrency` (uvicorn counts idle sockets against it), 16 KiB head, no
 `server` header, `http=gated_protocol(server)`: an h11 protocol answering a peer outside the allow-list a fixed 403 and

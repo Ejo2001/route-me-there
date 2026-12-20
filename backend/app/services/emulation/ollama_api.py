@@ -123,6 +123,7 @@ class OllamaApi:
         try:
             return await identity_for(self.state, self.config, bearer_token(request.headers.get("authorization")), self.client_ip(request), count_use)
         except EmulationRefused as exc:
+            self.server.manager.refused_request(self.config.kind, self.client_ip(request), exc.status, exc.code, exc.detail)
             headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
             raise Refusal(ollama_error(exc.status, exc.message, headers)) from None
 
@@ -137,9 +138,14 @@ class OllamaApi:
         resolved = codec.resolve_model(requested, set(await self.visible(identity, capabilities)))
         if resolved is None:
             if not identity.model_allowed(requested):
+                self.refused(identity, 403, "model_not_permitted", f"model '{requested[:100]}' is not in the allowed models of {_who(identity)}")
                 raise Refusal(ollama_error(403, f"model '{requested}' is not permitted for this client. Contact admin to request access."))
             raise Refusal(ollama_error(status, f"model '{requested}' not found"))
         return resolved
+
+    def refused(self, identity: ClientIdentity, status: int, code: str, reason: str) -> None:
+        """A refusal for the card (the admin's view): what was refused and why, never a key."""
+        self.server.manager.refused_request(self.config.kind, identity.client_ip, status, code, reason)
 
     def proxy_request(self, identity: ClientIdentity, mapped: codec.Mapped) -> ProxyRequest:
         return ProxyRequest(
@@ -204,6 +210,7 @@ class OllamaApi:
         except Refusal as refusal:
             if refusal.response.status_code in (400, 403):
                 raise
+            self.refused(identity, 501, "model_not_offered", f"a download of model '{str(requested)[:100]}', which RMT does not offer to {_who(identity)}: pick a listed model")
             return ollama_error(501, f"Route Me There emulates Ollama: '{requested}' is not available to this client; models are managed in RMT. Pick one from /api/tags.")
         progress = codec.pull_progress(name)
         if body.get("stream") is False:
@@ -310,6 +317,13 @@ async def _ndjson(body_iter, writer: codec.NdjsonWriter):
         if aclose is not None:
             await aclose()
         await body_iter.close()
+
+
+def _who(identity: ClientIdentity) -> str:
+    """The caller, for the admin's card only (a client is never told whose account the service runs as)."""
+    if identity.api_key is not None:
+        return f"the API key '{identity.api_key_name}'"
+    return f"the user '{identity.username}'" if identity.user is not None else "this client"
 
 
 def _ttft(headers: dict[str, str]) -> float | None:

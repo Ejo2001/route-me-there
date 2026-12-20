@@ -34,14 +34,17 @@ ANONYMOUS_REFUSALS = {
 
 
 class EmulationRefused(Exception):
-    """A request an emulation turns away: a status, a message safe to show the client, a code and Retry-After."""
+    """A request an emulation turns away: a status, a message safe to show the client, a code and Retry-After.
+    `detail` is the reason for admins (the emulation card): the message, or the original text when the client's is
+    anonymised. Neither ever holds a key."""
 
-    def __init__(self, status: int, message: str, code: str, retry_after: int | None = None):
+    def __init__(self, status: int, message: str, code: str, retry_after: int | None = None, detail: str | None = None):
         super().__init__(message)
         self.status = status
         self.message = message
         self.code = code
         self.retry_after = retry_after
+        self.detail = detail or message
 
 
 def refused(exc: ApiKeyRejected, acting: bool = False) -> EmulationRefused:
@@ -56,7 +59,7 @@ def refused(exc: ApiKeyRejected, acting: bool = False) -> EmulationRefused:
     if acting:
         log.info("emulation request refused for the identity it acts as: %s", message)
         message = ANONYMOUS_REFUSALS.get(code, "This service cannot serve the request right now (see the RMT log).")
-    return EmulationRefused(exc.status or 401, message, code, exc.retry_after)
+    return EmulationRefused(exc.status or 401, message, code, exc.retry_after, detail=exc.message)
 
 
 def identity_ref(kind: str, row: ApiKey | User) -> str:

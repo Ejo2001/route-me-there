@@ -36,6 +36,8 @@ POLL_SECONDS = 30.0
 STATUS_TTL_SECONDS = 90.0
 # A refused address is logged at most this often (per emulation and address).
 REJECT_LOG_SECONDS = 60.0
+# The reason of a refused request kept for the card (it may quote a model name the client sent).
+MAX_REASON_CHARS = 300
 STATUS_EVENT = "EMULATION_STATUS"
 CHANGED_EVENT = "EMULATIONS_CHANGED"
 # Events only admins' topology sockets get (never a standard account's, never the kiosk).
@@ -271,12 +273,27 @@ class EmulationManager:
         """A connection the emulation turned away before reading it: `code` "not_allowed" (the allow-list) or "busy"
         (a connection cap). The address is kept as the allow-list compares it (an IPv4-mapped peer as IPv4, no zone),
         so the card can offer to allow exactly that."""
-        address = peer_address(host)
-        ip = str(address) if address is not None else (host or "unknown")[:64]
-        self.status[kind] = {**self.status[kind], "last_rejected": {"ip": ip, "at": time.time(), "reason": reason, "code": code}}
+        ip = self._remember(kind, host, {"reason": reason, "code": code})
         metrics = getattr(self.state, "metrics", None)
         if metrics is not None:
             metrics.emulation_rejected_total.labels(kind=kind, reason=reason).inc()
+        self._log_refusal(kind, ip, reason)
+
+    def refused_request(self, kind: str, host: str | None, status: int, code: str, reason: str) -> None:
+        """A request the emulation answered with a refusal (a missing or invalid key, a model the caller may not use, a
+        quota, ...): shown on the card as the last rejected, with its HTTP status. Not counted in
+        rmt_emulation_rejected_total, which counts connections refused at accept. `reason` is for admins only and
+        never holds a key: the client may have been told less (see access.refused)."""
+        ip = self._remember(kind, host, {"reason": reason[:MAX_REASON_CHARS], "code": code, "status": status})
+        self._log_refusal(kind, ip, f"HTTP {status}, {reason}")
+
+    def _remember(self, kind: str, host: str | None, what: dict[str, Any]) -> str:
+        address = peer_address(host)
+        ip = str(address) if address is not None else (host or "unknown")[:64]
+        self.status[kind] = {**self.status[kind], "last_rejected": {"ip": ip, "at": time.time(), **what}}
+        return ip
+
+    def _log_refusal(self, kind: str, ip: str, reason: str) -> None:
         now = time.monotonic()
         if now - self._rejections.get((kind, ip), -REJECT_LOG_SECONDS) >= REJECT_LOG_SECONDS:
             self._rejections[(kind, ip)] = now

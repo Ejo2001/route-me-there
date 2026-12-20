@@ -24,7 +24,9 @@ the database, environment variables, ports or established UI features
   - The allow-list is checked against the connecting address before anything is read. Emulation ports never trust
     `X-Forwarded-For`, serve only their protocol, and have no TLS (keep them on your LAN). *Last rejected* shows the
     address RMT saw; **Allow this address** adds it to the card's list after a confirmation that warns about a Docker
-    bridge gateway (the admin still saves).
+    bridge gateway (the admin still saves). On the Ollama card it also shows refused requests with their status and
+    reason (no or a wrong API key, a model not permitted, a download of a model RMT does not offer, a quota), never a
+    key.
   - Ollama (the API of Ollama 0.40.24): `/api/tags`, `/api/show`, `/api/ps`, `/api/chat`, `/api/generate`,
     `/api/embed`, `/api/embeddings` and `/api/version`, streamed as Ollama streams them. Options, `think`, tools,
     images and structured output are mapped onto RMT's requests; `think: false` (Home Assistant's default) switches

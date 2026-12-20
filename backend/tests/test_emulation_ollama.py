@@ -464,3 +464,57 @@ async def test_a_refusal_never_names_the_acting_identity_to_a_client_without_a_k
     logged = " ".join(r.getMessage() for r in caplog.records if r.name == "rmt.emulation")
     assert "ops-acct-x7" in logged and "owner-acct-q4" in logged
     await client.aclose()
+
+
+async def test_refused_requests_are_shown_on_the_card_with_their_reason_and_never_a_key(app, admin_client, make_backend, make_route, make_api_key, fake_transport):
+    """Home Assistant says only "Unexpected error" for a 401: the card tells the admin what RMT refused, when and why
+    (a missing or invalid key, a model the key may not use, a download of a model it is not offered), never a key."""
+    client, _, key, _ = await _setup(admin_client, make_backend, make_route, make_api_key, fake_transport)
+    kitchen = await make_api_key("kitchen", allowed_models=["llama3"])
+    wrong = "rmt-sk-wrong-0123456789abcdef"
+    as_kitchen = {"Authorization": f"Bearer {kitchen['raw_key']}"}
+    chat = {"messages": [{"role": "user", "content": "hi"}], "stream": False}
+    cards: list[str] = []
+
+    async def last_rejected() -> dict:
+        listing = (await admin_client.get("/api/admin/emulations")).text
+        cards.append(listing)
+        return next(e for e in json.loads(listing)["emulations"] if e["kind"] == "ollama")["status"][0]["last_rejected"]
+
+    async with httpx.AsyncClient(base_url=client.base_url, timeout=10) as other:
+        assert (await other.get("/api/tags")).status_code == 401
+        refused = await last_rejected()
+        assert refused["ip"] == "127.0.0.1" and refused["status"] == 401 and refused["code"] == "missing_api_key"
+        assert refused["reason"].startswith("Missing API key") and refused["at"] > 0
+        assert (await other.post("/api/chat", json={**chat, "model": "llama3"}, headers={"Authorization": f"Bearer {wrong}"})).status_code == 401
+        refused = await last_rejected()
+        assert refused["status"] == 401 and refused["code"] == "invalid_api_key" and refused["reason"] == "Invalid or revoked API key."
+        assert (await other.post("/api/chat", json={**chat, "model": "qwen3:4b"}, headers=as_kitchen)).status_code == 403
+        refused = await last_rejected()
+        assert refused["status"] == 403 and refused["code"] == "model_not_permitted" and "'qwen3:4b'" in refused["reason"]
+        # Home Assistant downloads a model it suggested itself; RMT refuses (HA: "Model downloading failed")
+        assert (await other.post("/api/pull", json={"model": "mistral:latest", "stream": False}, headers=as_kitchen)).status_code == 403
+        assert (await last_rejected())["code"] == "model_not_permitted"
+        assert (await client.post("/api/pull", json={"model": "mistral:latest", "stream": False})).status_code == 501
+        refused = await last_rejected()
+        assert refused["status"] == 501 and refused["code"] == "model_not_offered" and "'mistral:latest'" in refused["reason"]
+        assert (await other.post("/api/chat", json={**chat, "model": "llama3"}, headers=as_kitchen)).status_code == 200
+        assert (await last_rejected())["code"] == "model_not_offered"  # an answered request changes nothing
+    assert not any(secret in text for text in cards for secret in (key["raw_key"], kitchen["raw_key"], wrong, wrong[7:]))
+    # the metric keeps counting connections refused at accept only
+    assert not [s for m in app.state.metrics.registry.collect() for s in m.samples if s.name == "rmt_emulation_rejected_total" and s.value]
+    await client.aclose()
+
+
+async def test_a_refusal_of_the_acting_identity_is_shown_to_the_admin_in_full(app, admin_client, make_backend, make_route, make_api_key, fake_transport):
+    user = await _user(admin_client, "kitchen-acct", rate_limit_rpm=1)
+    client, _, _, _ = await _setup(admin_client, make_backend, make_route, make_api_key, fake_transport, auth_mode="none", allow_cidrs=["127.0.0.1"], acting_kind="user", acting_user_id=user["id"])
+    chat = {"model": "llama3", "messages": [{"role": "user", "content": "hi"}], "stream": False}
+    async with httpx.AsyncClient(base_url=client.base_url, timeout=10) as anonymous:
+        assert (await anonymous.post("/api/chat", json=chat)).status_code == 200
+        limited = await anonymous.post("/api/chat", json=chat)
+    assert limited.status_code == 429 and "kitchen-acct" not in limited.text  # the client is never told whose account
+    card = next(e for e in (await admin_client.get("/api/admin/emulations")).json()["emulations"] if e["kind"] == "ollama")
+    refused = card["status"][0]["last_rejected"]
+    assert refused["status"] == 429 and refused["code"] == "rate_limit_exceeded" and "kitchen-acct" in refused["reason"]  # the admin is
+    await client.aclose()

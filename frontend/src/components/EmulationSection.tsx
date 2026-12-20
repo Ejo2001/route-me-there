@@ -361,7 +361,8 @@ function StatusDetails({ card, canAllow, onAllow }: { card: Emulation; canAllow:
           {s.error && <span className="text-red-500 dark:text-red-400">{s.error}</span>}
           {s.last_rejected && (
             <span data-testid={`emulation-${card.kind}-rejected`}>
-              Last rejected: {s.last_rejected.ip} ({s.last_rejected.reason}) at {new Date(s.last_rejected.at * 1000).toLocaleTimeString()}
+              Last rejected: {s.last_rejected.ip} ({s.last_rejected.status ? `HTTP ${s.last_rejected.status}: ` : ""}
+              {s.last_rejected.reason}) at {new Date(s.last_rejected.at * 1000).toLocaleTimeString()}
             </span>
           )}
           {s.last_rejected && canAllow(s.last_rejected) && (

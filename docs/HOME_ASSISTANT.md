@@ -127,6 +127,11 @@ name or a server's model). A **speaker** is what OpenAI's API calls `voice` (`al
 
 ## Troubleshooting
 
+**What RMT refused.** *Last rejected* under each card shows the last client RMT turned away: its address, when and
+why. On the Ollama card that includes refused requests, with their HTTP status: no API key or a wrong one (401),
+a model the key or user may not use (403), a download of a model RMT does not offer (501), a rate limit or quota
+(429). Home Assistant shows less (*Unexpected error* for a 401). Keys are never shown.
+
 **Refused by the allow-list.** *Last rejected* under the card shows the address RMT saw and why. When the allow-list
 refused it, **Allow this address** next to it adds the address to the list on the card (after a confirmation); nothing
 changes until you **Save**. The confirmation warns when the address looks like a Docker bridge gateway (`172.16.0.0/12`

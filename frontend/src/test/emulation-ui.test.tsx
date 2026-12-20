@@ -196,6 +196,15 @@ describe("<EmulationSection />", () => {
     expect(screen.queryByRole("button", { name: "Allow this address" })).toBeNull();
   });
 
+  it("shows a refused Ollama request with its status and reason, with nothing to allow", async () => {
+    const refused = { ip: "192.168.1.20", at: 1765000000, reason: "Invalid or revoked API key.", code: "invalid_api_key", status: 401 };
+    stub([card({ enabled: true, allow_cidrs: ["192.168.1.0/24"], status: [{ kind: "ollama", replica: "rmt-a", state: "listening", address: "0.0.0.0", port: 11434, error: null, since: 1, active_connections: 0, last_rejected: refused }] })]);
+    render(<EmulationSection reservedPorts={[]} isAdmin />);
+    const rejected = await screen.findByTestId("emulation-ollama-rejected");
+    expect(rejected).toHaveTextContent(`Last rejected: 192.168.1.20 (HTTP 401: Invalid or revoked API key.) at ${new Date(1765000000 * 1000).toLocaleTimeString()}`);
+    expect(screen.queryByRole("button", { name: "Allow this address" })).toBeNull();
+  });
+
   it("warns when the acting identity was deleted", async () => {
     stub([card({ kind: "wyoming", label: "Wyoming speech", auth_mode: "none", auth_modes: ["none"], acting_kind: "key", identity_missing: true, options: WYOMING_OPTIONS })]);
     render(<EmulationSection reservedPorts={[]} />);
