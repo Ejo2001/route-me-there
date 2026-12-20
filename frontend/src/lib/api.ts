@@ -646,7 +646,7 @@ export interface EmulationVisible {
   identity: string;
   /** Why every request of that identity would be refused (a paused key, a disabled account), or null. */
   refused: string | null;
-  /** Capability -> names as the client is told them: Ollama `chat`. */
+  /** Capability -> names as the client is told them: Ollama `chat`, Wyoming `stt` and `tts`. */
   models: Record<string, string[]>;
 }
 

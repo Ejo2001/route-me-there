@@ -243,7 +243,7 @@ function EmulationCard({ card, users, keys, reservedPorts, isAdmin, onSaved }: {
         {draft.enabled && addressHint && <p data-testid={`emulation-${card.kind}-address-hint`}>{addressHint}</p>}
       </div>
 
-      {card.kind === "ollama" && <VisiblePreview card={card} acting={draft.auth_mode === "api_key" ? null : draft.acting} keys={keys} id={id} />}
+      <VisiblePreview card={card} acting={draft.auth_mode === "api_key" ? null : draft.acting} keys={keys} id={id} />
 
       <StatusDetails card={card} canAllow={(r) => isAdmin && r.code === "not_allowed" && !cidrProblem(r.ip) && !allowListAdmits(draft.allow, draft.auth_mode, r.ip)} onAllow={setAllowing} />
       <ConfirmDialog

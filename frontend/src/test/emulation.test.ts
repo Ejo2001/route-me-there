@@ -166,6 +166,26 @@ describe("emulation helpers", () => {
     expect(visibleLines("ollama", { identity: "x", refused: null, models: {} }).warnings).toHaveLength(1); // nothing sent is nothing visible
   });
 
+  it("sums up what Wyoming advertises, and the entity Home Assistant will leave out", () => {
+    const as = (stt: string[], tts: string[]) => visibleLines("wyoming", { identity: "the user 'ha'", refused: null, models: { stt, tts } });
+    expect(as(["whisper-1"], ["kokoro", "piper"])).toEqual({
+      groups: [
+        { title: "1 speech to text model advertised to Home Assistant", names: ["whisper-1"] },
+        { title: "2 text to speech voices advertised to Home Assistant", names: ["kokoro", "piper"] },
+      ],
+      warnings: [],
+    });
+    expect(as([], ["kokoro"]).warnings).toEqual([
+      "No speech to text model is advertised to Home Assistant as the user 'ha': it will create only a text to speech entity, no speech to text entity.",
+    ]);
+    expect(as(["whisper-1"], []).warnings).toEqual([
+      "No text to speech voice is advertised to Home Assistant as the user 'ha': it will create only a speech to text entity, no text to speech entity.",
+    ]);
+    expect(as([], []).warnings).toEqual([
+      "Nothing is advertised to Home Assistant as the user 'ha': Home Assistant will find no services and add nothing. Check its Allowed models, and that a server offers speech to text or text to speech.",
+    ]);
+  });
+
   it("sums up the listener of every replica", () => {
     expect(statusSummary([{ ...off }])).toEqual({ tone: "off", text: "Off" });
     expect(statusSummary([{ ...off, state: "listening", address: "0.0.0.0", port: 11434 }])).toEqual({ tone: "ok", text: "Listening on 0.0.0.0:11434" });

@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.api.v1_proxy import ClientIdentity
-from app.services.emulation.access import EmulationRefused, identity_for, recheck
+from app.services.emulation.access import EmulationRefused, identity_for, recheck, visible_models
 from app.services.emulation.config import EmulationConfig
 from app.services.emulation.listeners import TcpServer
 from app.services.emulation.pcm import ConversionImpossible, PcmConverter, PcmFormat
@@ -49,7 +49,7 @@ from app.services.emulation.wyoming_codec import (
     wav_file,
 )
 from app.services.multipart import UploadError, upload_from_bytes
-from app.services.router_engine import CATCH_ALL, Affinity, ProxyRequest, RequestSession, RoutingError
+from app.services.router_engine import Affinity, ProxyRequest, RequestSession, RoutingError
 from app.version import get_version
 
 log = logging.getLogger("rmt.emulation")
@@ -329,8 +329,7 @@ class Connection:
             raise Stop(exc.message, _refusal_code(exc)) from None
 
     async def models(self, identity: ClientIdentity, capability: str) -> list[str]:
-        listed = await self.state.router_engine.list_public_models(identity.allowed_backend_ids, {capability})
-        return [m["id"] for m in listed if m["id"] != CATCH_ALL and identity.model_allowed(m["id"])]
+        return list(await visible_models(self.state, identity, {capability}))
 
     async def info(self) -> dict[str, Any]:
         config = self.config
@@ -660,6 +659,12 @@ class Connection:
             "source": SOURCE, "detail": detail,
         }
         await self.state.router_engine.write_log(row)
+
+
+async def advertised(state, identity: ClientIdentity) -> dict[str, list[str]]:
+    """The speech to text models and voices describe advertises to a client running as this identity (the Settings
+    card's preview: Home Assistant creates a speech to text or text to speech entity only for a kind listed here)."""
+    return {"stt": list(await visible_models(state, identity, {"stt"})), "tts": list(await visible_models(state, identity, {"tts"}))}
 
 
 def _artifact(name: str, extra: dict[str, Any]) -> dict[str, Any]:

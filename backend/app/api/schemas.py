@@ -1318,7 +1318,7 @@ class EmulationVisibleOut(BaseModel):
     identity: str
     # Why every request of that identity would be refused (a paused key, a disabled account), or null.
     refused: str | None = None
-    # Capability -> names as the client is told them: Ollama {"chat"}.
+    # Capability -> names as the client is told them: Ollama {"chat"}, Wyoming {"stt", "tts"}.
     models: dict[str, list[str]]
 
 

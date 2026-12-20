@@ -623,3 +623,26 @@ async def test_a_wyoming_refusal_never_names_the_acting_identity(app, admin_clie
     assert no_voice.type == "error" and no_voice.data["code"] == "no_model" and "ops-acct-x7" not in json.dumps(no_voice.data)
     logged = " ".join(r.getMessage() for r in caplog.records if r.name == "rmt.emulation")
     assert logged.count("ops-acct-x7") >= 2
+
+
+async def test_the_card_previews_what_describe_advertises(app, admin_client, make_backend, fake_transport, make_api_key):
+    """The speech to text models and voices Home Assistant will be told of, for the identity chosen on the card, the
+    same as describe answers. Home Assistant creates an entity only for a kind that is advertised."""
+    voices_only = await _user(admin_client, "voices-only", allowed_models=["kokoro"])
+    port, *_ = await _setup(admin_client, make_backend, fake_transport, acting={"acting_kind": "user", "acting_user_id": voices_only["id"]})
+    async with Client(port) as client:
+        await client.send(Describe())
+        info = Info.from_event(await client.read())
+
+    async def visible(**params) -> dict:
+        resp = await admin_client.get("/api/admin/emulations/wyoming/visible", params=params)
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    seen = await visible(user_id=voices_only["id"])
+    assert seen == {"identity": "the user 'voices-only'", "refused": None, "models": {"stt": [], "tts": ["kokoro"]}}
+    assert seen["models"]["stt"] == [m.name for asr in info.asr for m in asr.models] and seen["models"]["tts"] == [v.name for v in info.tts[0].voices]
+    everything = await make_api_key("everything")
+    assert (await visible(api_key_id=everything["id"]))["models"] == {"stt": ["whisper-1"], "tts": ["en_US-lessac-medium", "kokoro"]}
+    nothing = await make_api_key("nothing", allowed_models=["not-served"])
+    assert (await visible(api_key_id=nothing["id"]))["models"] == {"stt": [], "tts": []}

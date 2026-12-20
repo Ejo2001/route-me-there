@@ -33,6 +33,9 @@ const SEES: Record<string, Visible> = {
   "ollama?api_key_id=7": { identity: "the API key 'HA key'", refused: null, models: { chat: ["llama3:latest", "qwen3:4b"] } },
   "ollama?api_key_id=8": { identity: "the API key 'Admin key'", refused: "The API key 'Admin key' is paused or revoked.", models: { chat: [] } },
   "ollama?user_id=2": { identity: "the user 'homeassistant'", refused: null, models: { chat: [] } },
+  "wyoming?user_id=2": { identity: "the user 'homeassistant'", refused: null, models: { stt: [], tts: ["kokoro"] } },
+  "wyoming?api_key_id=7": { identity: "the API key 'HA key'", refused: null, models: { stt: ["whisper-1"], tts: ["kokoro", "en_US-lessac-medium"] } },
+  "wyoming?api_key_id=8": { identity: "the API key 'Admin key'", refused: null, models: { stt: [], tts: [] } },
 };
 
 function stub(current = cards(), sees: Record<string, Visible> = SEES) {
@@ -243,6 +246,27 @@ describe("<EmulationSection />", () => {
     expect(warning).toHaveTextContent("No chat model is visible to Home Assistant as the user 'homeassistant'");
     expect(warning).toHaveTextContent("only its own suggested models");
     expect(warning).toHaveTextContent("Model downloading failed");
+  });
+
+  it("shows what Wyoming advertises, and which entity Home Assistant will not create", async () => {
+    stub();
+    render(<EmulationSection reservedPorts={[]} isAdmin />);
+    const wyoming = await screen.findByRole("form", { name: "Wyoming speech" });
+    const preview = within(wyoming).getByTestId("emulation-wyoming-visible");
+    expect(preview).toHaveTextContent("Choose who it acts as");
+    const acting = within(wyoming).getByLabelText("Acts as");
+    fireEvent.change(acting, { target: { value: "user:2" } });
+    expect(await within(preview).findByText("1 text to speech voice advertised to Home Assistant")).toBeInTheDocument();
+    expect(within(preview).getByRole("alert")).toHaveTextContent(
+      "No speech to text model is advertised to Home Assistant as the user 'homeassistant': it will create only a text to speech entity, no speech to text entity.",
+    );
+    fireEvent.change(acting, { target: { value: "key:7" } });
+    expect(await within(preview).findByText("1 speech to text model advertised to Home Assistant")).toBeInTheDocument();
+    const voices = within(preview).getByText("2 text to speech voices advertised to Home Assistant").closest("details")!;
+    expect(within(voices).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["kokoro", "en_US-lessac-medium"]);
+    expect(within(preview).queryByRole("alert")).toBeNull();
+    fireEvent.change(acting, { target: { value: "key:8" } });
+    expect(await within(preview).findByRole("alert")).toHaveTextContent("Home Assistant will find no services");
   });
 
   it("warns when the acting identity was deleted", async () => {

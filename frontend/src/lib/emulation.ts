@@ -272,7 +272,8 @@ export interface VisibleGroup {
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** The card's preview of what a client is offered: lists of names (shown folded) and warnings for what is missing. */
+/** The card's preview of what a client is offered (Ollama: chat models; Wyoming: speech to text models and voices):
+ * lists of names (shown folded) and warnings for what is missing. */
 export function visibleLines(kind: EmulationKind, visible: EmulationVisible): { groups: VisibleGroup[]; warnings: string[] } {
   const groups: VisibleGroup[] = [];
   const warnings: string[] = [];
@@ -283,6 +284,20 @@ export function visibleLines(kind: EmulationKind, visible: EmulationVisible): { 
       warnings.push(
         `No chat model is visible to Home Assistant as ${visible.identity}: it will show only its own suggested models, and picking one fails with “Model downloading failed”. Check its Allowed models, and that a server or rule offers chat.`,
       );
+    }
+  } else {
+    // Home Assistant creates a speech to text / text to speech entity only for a kind describe lists.
+    const stt = visible.models?.stt ?? [];
+    const tts = visible.models?.tts ?? [];
+    if (stt.length) groups.push({ title: `${count(stt.length, "speech to text model", "speech to text models")} advertised to Home Assistant`, names: stt });
+    if (tts.length) groups.push({ title: `${count(tts.length, "text to speech voice", "text to speech voices")} advertised to Home Assistant`, names: tts });
+    const as = `advertised to Home Assistant as ${visible.identity}`;
+    if (!stt.length && !tts.length) {
+      warnings.push(`Nothing is ${as}: Home Assistant will find no services and add nothing. Check its Allowed models, and that a server offers speech to text or text to speech.`);
+    } else if (!stt.length) {
+      warnings.push(`No speech to text model is ${as}: it will create only a text to speech entity, no speech to text entity.`);
+    } else if (!tts.length) {
+      warnings.push(`No text to speech voice is ${as}: it will create only a speech to text entity, no text to speech entity.`);
     }
   }
   return { groups, warnings };

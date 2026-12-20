@@ -16,6 +16,7 @@ from app.db.models import ApiKey, EmulationSettings, User
 from app.services.emulation.access import identity_ref
 from app.services.emulation.config import EMULATIONS, SettingsProblem, check_bind_host, check_cidrs, check_config, config_from_row
 from app.services.emulation.ollama_api import advertised as ollama_advertised
+from app.services.emulation.wyoming_server import advertised as wyoming_advertised
 
 router = APIRouter(prefix="/api/admin/emulations", tags=["admin:emulations"], dependencies=[Depends(require_admin)])
 
@@ -59,13 +60,14 @@ async def list_emulations(request: Request, session: AsyncSession = Depends(get_
 
 
 # kind -> what a client running as an identity is offered (the card's preview)
-PREVIEWS = {"ollama": ollama_advertised}
+PREVIEWS = {"ollama": ollama_advertised, "wyoming": wyoming_advertised}
 
 
 @router.get("/{kind}/visible", response_model=EmulationVisibleOut)
 async def visible_to(kind: str, request: Request, user_id: int | None = None, api_key_id: int | None = None, session: AsyncSession = Depends(get_db)):
-    """What the emulation would offer a client running as this user or API key (Ollama: the chat models in its list).
-    Read only: nothing is counted or remembered about the key."""
+    """What the emulation would offer a client running as this user or API key (Ollama: the chat models in its list;
+    Wyoming: the speech to text models and voices describe advertises). Read only: nothing is counted or remembered
+    about the key."""
     if kind not in PREVIEWS:
         raise HTTPException(status_code=404, detail=f"There is no '{kind}' emulation to preview.")
     if (user_id is None) == (api_key_id is None):

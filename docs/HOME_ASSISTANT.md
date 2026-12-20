@@ -83,7 +83,11 @@ live topology with an `ollama` mark.
 1. Open **Settings → Emulate other providers → Wyoming speech**.
 2. **Allow-list**: Home Assistant's address. It is required: the Wyoming protocol has no authentication, so the list
    (checked before anything is read) decides who may connect.
-3. **Acts as**: the user or key whose model access includes your speech to text and text to speech models.
+3. **Acts as**: the user or key whose model access includes your speech to text and text to speech models. The card
+   then shows what Home Assistant will be told of: *N speech to text models* and *N text to speech voices advertised
+   to Home Assistant* (open them for the names). Home Assistant creates an entity only for a kind that is advertised,
+   so the card warns when one is empty (no speech to text model: no speech to text entity, only text to speech) and
+   when both are (*no services*).
 4. Optional, under *Models, voices and limits*:
    - **Speech to text model**: Home Assistant never names a model when it asks for a transcription; blank uses the
      first one the identity may use.

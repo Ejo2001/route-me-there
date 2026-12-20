@@ -29,6 +29,8 @@ the database, environment variables, ports or established UI features
     key.
   - The Ollama card previews the chat models Home Assistant will get with a given key (or as the acting identity),
     and warns when there are none: Home Assistant would then offer only its own suggestions, which fail to download.
+    The Wyoming card previews the speech to text models and voices it advertises, and warns when one kind is missing
+    (Home Assistant then creates only the other entity) or both are.
   - Ollama (the API of Ollama 0.40.24): `/api/tags`, `/api/show`, `/api/ps`, `/api/chat`, `/api/generate`,
     `/api/embed`, `/api/embeddings` and `/api/version`, streamed as Ollama streams them. Options, `think`, tools,
     images and structured output are mapped onto RMT's requests; `think: false` (Home Assistant's default) switches
