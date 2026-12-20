@@ -1172,7 +1172,7 @@ request. `backend/tests/test_security_hardening.py` guards these rules.
 | Upstream provider API keys | Fernet ciphertext; key derived from the application secret with HKDF-SHA256 | `backend_servers` |
 | Custom header values (Advanced Settings) | Fernet ciphertext, returned only as a mask | `model_routes`, `model_route_race_targets` |
 | Database URL chosen in the wizard | Fernet ciphertext | `db_config.json` |
-| Session tokens | not stored: HS256 JWTs signed with the application secret, carried in an HttpOnly cookie; revoked by moving the account's `session_epoch` | browser; epoch in `users` |
+| Session tokens | not stored: HS256 JWTs signed with the application secret, carried in an HttpOnly cookie; revoked by moving the account's `session_epoch`; valid only for the account named by their `ref` | browser; epoch in `users` |
 
 **Rotating `RMT_SECRET_KEY`** signs everyone out (old JWTs no longer verify) **and makes every stored upstream API key,
 custom header value and `db_config.json` undecryptable** (a header that cannot be decrypted is left out of the request) (`unable to decrypt stored secret (RMT_SECRET_KEY changed?)`). Plan a rotation as
@@ -1423,8 +1423,17 @@ CIDR when other workloads share the cluster, and **never keep `*` once a Service
     browser signed in);
   - **deactivating an account** ends them, and re-enabling it later does not bring them back.
 
-  Tokens issued before migration 0014 carry no epoch and count as 0, so an upgrade signs nobody out. A topology
-  WebSocket that is already open is checked only when it connects and keeps streaming until it closes.
+  Tokens issued before migration 0014 carry no epoch and count as 0, so an upgrade signs nobody out. An open topology
+  WebSocket checks its cookie again at every heartbeat (20 s): a deleted, deactivated or signed-out account's stream
+  closes (1008), and a changed role or server list applies from then on.
+- **One account per token.** SQLite gives a deleted user's id to the next account created, so the id in a token
+  (`sub`) is not enough. Every token carries `ref`, the account's `identity_ref` (id and the moment it was created, to
+  the microsecond the database keeps), and is accepted only for that account. A token from before `ref` existed is
+  accepted only when it was issued (`iat`, which every release set) in or after the second its account was created:
+  an account that got a deleted one's id was created after every token of the deleted one. Such tokens run out
+  within `JWT_EXPIRE_MINUTES`, so nobody is signed out by the upgrade. `users.created_at` is NOT NULL on every
+  database RMT has made since 1.0.0 (Alembic 0001, `create_all`, users are only ever inserted through the ORM with
+  its default), which `tests/test_session_identity.py` pins.
 - **Authorisation.** `require_user`, `require_admin` and `require_permission("can_manage_routes" | "can_manage_backends")`
   guard the admin API. Standard users see only their own keys, logs and statistics, only their permitted servers,
   and only their own traffic on the topology socket (`ws.event_visible`).

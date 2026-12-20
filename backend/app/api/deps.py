@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
+from datetime import timezone
 
 import jwt
 from fastapi import Depends, HTTPException, Request, WebSocket, status
@@ -10,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.security import SecretBox, decode_session_token
-from app.db.models import User, UserRole
+from app.db.models import User, UserRole, identity_ref
 
 ACCESS_DENIED = "Contact admin to request access"
 
@@ -45,7 +46,26 @@ async def _user_from_token(app, token: str | None, session: AsyncSession) -> Use
     # Signed out everywhere since this token was issued. Tokens from before epochs existed carry none: epoch 0.
     if payload.get("sep", 0) != user.session_epoch:
         return None
+    if not _issued_to(payload, user):
+        return None
     return user
+
+
+def _issued_to(payload: dict, user: User) -> bool:
+    """The token was issued to this account, not to an earlier one whose id SQLite gave to it. `ref` names the account
+    (id and the moment it was created). A token from before `ref` existed (at most JWT_EXPIRE_MINUTES old, so nobody is
+    signed out by the upgrade) must have been issued in or after the second the account was created: an account that
+    got a deleted one's id was created after every token of the deleted one. `users.created_at` is NOT NULL on every
+    database RMT made since 1.0.0 (Alembic 0001, create_all, ORM inserts only; tests/test_session_identity.py)."""
+    ref = payload.get("ref")
+    if ref is not None:
+        return ref == identity_ref("user", user)
+    try:
+        issued = int(payload["iat"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    created = user.created_at if user.created_at.tzinfo is not None else user.created_at.replace(tzinfo=timezone.utc)
+    return issued >= int(created.timestamp())
 
 
 async def get_current_user(request: Request, session: AsyncSession = Depends(get_db)) -> User | None:
@@ -77,12 +97,14 @@ def require_permission(flag: str) -> Callable:
     return _check
 
 
-async def websocket_user(websocket: WebSocket) -> User | None:
-    token = websocket.cookies.get(websocket.app.state.settings.cookie_name)
-    if not token:
-        token = websocket.query_params.get("token")
+def websocket_token(websocket: WebSocket) -> str | None:
+    return websocket.cookies.get(websocket.app.state.settings.cookie_name) or websocket.query_params.get("token")
+
+
+async def websocket_user(websocket: WebSocket, token: str | None = None) -> User | None:
+    """The account of the socket's session token (`token`, else the one it connected with), or None."""
     async with websocket.app.state.db.session_factory() as session:
-        return await _user_from_token(websocket.app, token, session)
+        return await _user_from_token(websocket.app, token or websocket_token(websocket), session)
 
 
 async def count_users(session: AsyncSession) -> int:

@@ -469,8 +469,15 @@ routes `/users` and `/settings`.
 rejects it once the epoch moved on (no claim = 0, so pre-0014 cookies survive an upgrade). `User.end_sessions()` moves
 it: logout (every device, copied cookies too), the account's own password change (every other session;
 `set_session_cookie` re-issues this browser's cookie), an admin's password reset (all of them; an admin resetting
-their own keeps this browser) and deactivation (re-enabling does not revive them). An open topology socket is checked
-only at connect. **Login limits:** `LoginRateLimiter.acquire(ip)` counts the attempt and checks the budget
+their own keeps this browser) and deactivation (re-enabling does not revive them). **One account per token:** the JWT
+carries `ref` = `models.identity_ref("user", user)` (id + `created_at` in UTC µs, as read back from the database:
+`set_session_cookie` callers pass a row loaded or refreshed from it) and `deps._issued_to` accepts it only for that
+row, so a cookie of a deleted account never signs in as the account that gets its id (SQLite reuses ids); a token
+without `ref` (released versions, at most `JWT_EXPIRE_MINUTES` old) needs `iat` >= the account's `created_at` second
+(every release set `iat`; none means refused). `users.created_at` is NOT NULL on every path since 1.0.0
+(`test_session_identity.test_users_created_at_is_not_null_on_every_path`). An open topology socket re-checks its
+token at every heartbeat (`ws.events_websocket`, `deps.websocket_user(websocket, token)`): it closes with 1008 when
+the account is gone, deactivated or signed out, and otherwise refreshes `user` (role, server list). **Login limits:** `LoginRateLimiter.acquire(ip)` counts the attempt and checks the budget
 (`LOGIN_MAX_FAILURES_PER_MINUTE`, 5) in one synchronous step **before** the password is verified, `reset` on success;
 login and kiosk have one limiter each. Argon2 runs only through `security.hash_password_async` /
 `verify_password_async` on `_argon2_pool` (`ARGON2_WORKERS` = 2 threads), never on the loop both listeners share;

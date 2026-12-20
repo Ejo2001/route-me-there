@@ -106,9 +106,10 @@ def password_needs_rehash(password_hash: str) -> bool:
 # ---------------------------------------------------------------------------
 # JWT session tokens
 # ---------------------------------------------------------------------------
-def create_session_token(secret: str, user_id: int, username: str, expires_minutes: int, epoch: int = 0) -> str:
+def create_session_token(secret: str, user_id: int, username: str, expires_minutes: int, epoch: int = 0, ref: str | None = None) -> str:
     """`epoch` is the account's `User.session_epoch`: once it moves on (logout, password change or reset,
-    deactivation) the token is refused, however long it still has to run."""
+    deactivation) the token is refused, however long it still has to run. `ref` is the account's `identity_ref`: the
+    token belongs to that account, not to whichever account later gets its id."""
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
@@ -118,6 +119,8 @@ def create_session_token(secret: str, user_id: int, username: str, expires_minut
         "type": "session",
         "sep": epoch,
     }
+    if ref is not None:
+        payload["ref"] = ref
     return jwt.encode(payload, secret, algorithm=JWT_ALGORITHM)
 
 

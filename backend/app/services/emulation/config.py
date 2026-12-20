@@ -151,7 +151,7 @@ class EmulationConfig:
     acting_kind: str | None = None
     acting_user_id: int | None = None
     acting_api_key_id: int | None = None
-    # `access.identity_ref` of the acting identity when it was chosen; a row with another reference is someone else.
+    # `models.identity_ref` of the acting identity when it was chosen; a row with another reference is someone else.
     acting_ref: str | None = None
     options: Any = None
     updated_at: datetime | None = None

@@ -70,6 +70,12 @@ the database, environment variables, ports or established UI features
   Deleting a server now removes its id from every such list in the same step, saves drop servers that no longer
   exist, and every start of RMT cleans lists an earlier version left behind (a database without such ids is not
   changed). Upgrade recommended.
+- On SQLite, a still-valid session of a deleted account could sign in as an account created later that got the same
+  user id, with that account's role and access, for as long as the old cookie ran (12 hours by default). A session
+  now names the account it was issued to, and sessions from earlier versions are accepted only for an account that
+  existed when they were issued, so nobody is signed out by the upgrade. An open live view also kept streaming after
+  its account was deleted, deactivated or signed out; it now checks its session every 20 seconds and closes.
+  Upgrade recommended.
 
 ## [1.3.0] - 2026-12-18
 

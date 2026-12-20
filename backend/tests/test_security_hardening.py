@@ -324,11 +324,13 @@ async def test_admin_reset_and_deactivation_end_sessions(app, admin_client):
 
 
 async def test_sessions_issued_before_epochs_stay_valid_until_signed_out(app, client):
-    """An upgrade signs nobody out: a token without `sep` counts as epoch 0 until the account signs out."""
+    """An upgrade signs nobody out: a token without `sep` counts as epoch 0 until the account signs out. (Every RMT
+    release put `iat` in its tokens; a token without `ref` is checked against it, see test_session_identity.py.)"""
     async with app.state.db.session_factory() as session:
         admin_id = (await session.execute(select(User.id).where(User.username == ADMIN_USER))).scalar_one()
-    expires = int((datetime.now(timezone.utc) + timedelta(hours=1)).timestamp())
-    legacy = jwt.encode({"sub": str(admin_id), "username": ADMIN_USER, "type": "session", "exp": expires}, app.state.secret, algorithm="HS256")
+    now = datetime.now(timezone.utc)
+    expires = int((now + timedelta(hours=1)).timestamp())
+    legacy = jwt.encode({"sub": str(admin_id), "username": ADMIN_USER, "type": "session", "iat": int(now.timestamp()), "exp": expires}, app.state.secret, algorithm="HS256")
     client.cookies.set(COOKIE, legacy)
     assert (await client.get("/api/auth/me")).status_code == 200
     assert (await client.post("/api/auth/logout")).status_code == 200

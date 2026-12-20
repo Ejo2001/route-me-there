@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.api.v1_proxy import ApiKeyRejected, ClientIdentity, check_key, enforce_token_quotas, enforce_user_quotas, key_for_token
-from app.db.models import ApiKey, User
+from app.db.models import ApiKey, User, identity_ref
 from app.services.emulation.config import AUTH_API_KEY, EmulationConfig
 from app.services.router_engine import CATCH_ALL
 
@@ -74,15 +74,6 @@ def log_ref(identity: ClientIdentity) -> str:
     if identity.api_key is not None:
         return f"key #{identity.api_key.id}"
     return f"user #{identity.user.id}" if identity.user is not None else "no account"
-
-
-def identity_ref(kind: str, row: ApiKey | User) -> str:
-    """An acting identity that a reused id cannot fake: its kind, id and the moment its row was created (as UTC, to the
-    microsecond the database keeps). Computed from rows read back from the database, so every reader agrees."""
-    created = row.created_at
-    if created.tzinfo is not None:
-        created = created.astimezone(timezone.utc).replace(tzinfo=None)
-    return f"{kind}:{row.id}:{created.isoformat(timespec='microseconds')}"
 
 
 def bearer_token(header: str | None) -> str | None:
