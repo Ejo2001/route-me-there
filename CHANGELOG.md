@@ -9,6 +9,8 @@ the database, environment variables, ports or established UI features
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-21
+
 ### Added
 
 - **Emulate other providers** (Settings): RMT can answer as an **Ollama** server (port 11434) and as a **Wyoming**
@@ -421,7 +423,8 @@ The first release.
 - **Deployment**: a digest-pinned multi-arch image (`linux/amd64`, `linux/arm64`), a zero-config Docker Compose file
   and Kustomize bases for one replica (SQLite) or several (PostgreSQL and Redis).
 
-[Unreleased]: https://github.com/Ejo2001/route-me-there/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Ejo2001/route-me-there/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Ejo2001/route-me-there/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Ejo2001/route-me-there/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Ejo2001/route-me-there/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Ejo2001/route-me-there/compare/v1.0.0...v1.1.0
