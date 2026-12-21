@@ -61,6 +61,11 @@ the database, environment variables, ports or established UI features
   it reconnects.
 - Deleting a user also clears the per-minute rate-limit window of the user and of their keys, and a deleted server's
   first-token timing no longer carries over to a server added later (load balancing order).
+- IPv6 addresses next to a port are written with exactly one pair of brackets. The endpoint banner and Settings
+  advertised `http://[[fd00::10]]:8000/v1` when the UI was opened at an IPv6 address; an emulation listening on an
+  IPv6 address showed as `:::11434` (its card and the dashboard's event list); the Wake-on-LAN summary, the startup
+  banner with `HOST=::`, an emulation's "cannot listen" message and a sleep-safe health check's message wrote IPv6
+  addresses without brackets.
 
 ### Security
 

@@ -81,6 +81,26 @@ describe("endpointUrls", () => {
     expect(endpointUrls(null, loc).primaryUrl).toBe("https://192.168.1.10:8443/v1");
   });
 
+  // Browsers give `location.hostname` an IPv6 literal in brackets ("[fd00::10]"); a caller may pass it bare.
+  it.each([
+    { host: "192.168.1.10", url: "192.168.1.10" },
+    { host: "[fd00::10]", url: "[fd00::10]" },
+    { host: "fd00::10", url: "[fd00::10]" },
+    { host: "[::1]", url: "[::1]" },
+    { host: "[::ffff:c0a8:10a]", url: "[::ffff:c0a8:10a]" },
+    { host: "rmt.local", url: "rmt.local" },
+  ])("brackets the host $host exactly once next to every port", ({ host, url }) => {
+    const at = { protocol: "https:", hostname: host, origin: `https://${url}:8443` };
+    for (const [port, tls] of [[8000, false], [443, true], [65535, false]] as const) {
+      const urls = endpointUrls({ ...settings, api_port: port, api_tls: tls }, at);
+      expect(urls.apiUrl).toBe(`${tls ? "https" : "http"}://${url}:${port}/v1`);
+      expect(urls.aliasUrl).toBe(`${tls ? "https" : "http"}://${url}:${port}/api/lab/v1`);
+      expect(urls.primaryUrl).toBe(urls.apiUrl);
+      expect(urls.adminUrl).toBe(`https://${url}:8443/v1`);
+    }
+    expect(endpointUrls({ ...settings, public_base_url: "http://[fd00::20]:9000/" }, at).apiUrl).toBe("http://[fd00::20]:9000/v1");
+  });
+
   it("computes expiry presets", () => {
     const now = new Date("2026-01-01T00:00:00Z");
     expect(expiryFromPreset(null, now)).toBeNull();

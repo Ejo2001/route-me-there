@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { modelLabel, type LiveEvent } from "@/lib/events";
+import { hostPort } from "@/lib/hosts";
 import { cn, formatMs, formatNumber } from "@/lib/utils";
 import { usePersistedToggle, useTopologyData } from "@/hooks/useTopologyData";
 
@@ -84,7 +85,7 @@ export function describe(e: LiveEvent): string {
     case "MODELS_SYNCED":
       return `${backend}: discovered ${((e.models as string[]) ?? []).join(", ")}`;
     case "EMULATION_STATUS":
-      return `${e.kind === "wyoming" ? "Wyoming" : "Ollama"} emulation on ${String(e.replica ?? "")}: ${e.state === "listening" ? `listening on ${String(e.address)}:${String(e.port)}` : String(e.state)}${e.error ? ` · ${String(e.error)}` : ""}`;
+      return `${e.kind === "wyoming" ? "Wyoming" : "Ollama"} emulation on ${String(e.replica ?? "")}: ${e.state === "listening" ? `listening on ${hostPort(String(e.address), String(e.port))}` : String(e.state)}${e.error ? ` · ${String(e.error)}` : ""}`;
     default:
       return e.type;
   }

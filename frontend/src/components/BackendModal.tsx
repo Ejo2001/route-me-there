@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { api, ApiError, type Backend, type BackendInput, type BackendTestConfigResult, type Capability, type ProviderType } from "@/lib/api";
 import { CAPABILITIES, CAPABILITY_META, capabilitiesForSave, capabilitiesOf, capabilityProblems, capabilityReason, defaultCapabilities, providerCapabilities, TEXT_CAPABILITIES } from "@/lib/media";
 import { useProviderMatrix, type ProviderMatrix } from "@/lib/providers";
+import { hostPort } from "@/lib/hosts";
 import { cn } from "@/lib/utils";
 
 
@@ -621,7 +622,7 @@ export function BackendModal({
                   </div>
                   {form.wol_enabled && (
                     <div className="mt-3 text-xs text-muted-foreground" data-testid="wol-summary">
-                      Works out of the box: standard UDP magic packet to <code className="font-mono">{form.broadcast_ip || "255.255.255.255"}:{form.wol_port || "9"}</code>
+                      Works out of the box: standard UDP magic packet to <code className="font-mono">{hostPort(form.broadcast_ip || "255.255.255.255", form.wol_port || "9")}</code>
                       {" · "}
                       {form.mac_address.trim() ? (
                         <>

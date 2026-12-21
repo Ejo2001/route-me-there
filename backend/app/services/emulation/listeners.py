@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 import uvicorn
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
+from app.core.net import url_host
 from app.services.emulation.config import peer_address
 
 if TYPE_CHECKING:
@@ -55,7 +56,7 @@ def bind_error(exc: OSError, host: str, port: int) -> str:
         return f"Port {port} needs extra privileges (ports below 1024): RMT runs as an unprivileged user, so pick 1024 or higher."
     if exc.errno == errno.EADDRNOTAVAIL:
         return f"{host} is not an address of this host or container."
-    return f"Cannot listen on {host}:{port}: {exc.strerror or exc.__class__.__name__}."
+    return f"Cannot listen on {url_host(host)}:{port}: {exc.strerror or exc.__class__.__name__}."
 
 
 def peer_host(transport: Any) -> str | None:

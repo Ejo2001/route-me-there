@@ -86,6 +86,9 @@ describe("emulation helpers", () => {
     const keyed = exposureLines({ ...draftOf(c), enabled: true, bind_host: "127.0.0.1" }, c, null);
     expect(keyed[0]).toBe("Any client from any address with an RMT API key can use port 11434 of this host only (127.0.0.1); the key's own model access, quotas and logging apply.");
     expect(keyed.some((l) => l.includes("bridge gateway"))).toBe(false); // no list, nothing it could misread
+    // a specific IPv6 bind address is bracketed next to its port
+    expect(exposureLines({ ...draftOf(c), enabled: true, bind_host: "fd00::5" }, c, null)[0]).toContain("can use [fd00::5]:11434;");
+    expect(exposureLines({ ...draftOf(c), enabled: true, bind_host: "192.168.1.10" }, c, null)[0]).toContain("can use 192.168.1.10:11434;");
     // an empty list in API-key mode is not hidden behind "a key is still needed": anyone can connect and try keys
     expect(keyed[1]).toBe(
       "With an empty allow-list anyone who can reach this port can open connections and try keys. Requests without a valid key are refused before their body is read, and connections are capped per address and in total; list your clients' addresses when you can.",
@@ -190,6 +193,9 @@ describe("emulation helpers", () => {
     expect(statusSummary([{ ...off }])).toEqual({ tone: "off", text: "Off" });
     expect(statusSummary([{ ...off, state: "listening", address: "0.0.0.0", port: 11434 }])).toEqual({ tone: "ok", text: "Listening on 0.0.0.0:11434" });
     expect(statusSummary([{ ...off, state: "error", error: "Port 11434 is already in use" }])).toEqual({ tone: "error", text: "Port 11434 is already in use" });
+    // an IPv6 bind address is bracketed next to its port
+    expect(statusSummary([{ ...off, state: "listening", address: "::", port: 11434 }]).text).toBe("Listening on [::]:11434");
+    expect(statusSummary([{ ...off, state: "listening", address: "fd00::5", port: 10300 }]).text).toBe("Listening on [fd00::5]:10300");
     const two = [{ ...off, state: "listening" as const, address: "0.0.0.0", port: 11434 }, { ...off, replica: "rmt-b", state: "error" as const, error: "in use" }];
     expect(statusSummary(two)).toEqual({ tone: "warn", text: "Listening on 1 of 2 replicas" });
   });

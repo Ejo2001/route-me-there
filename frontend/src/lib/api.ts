@@ -1,4 +1,5 @@
 /* Typed client for the RMT backend. All admin calls rely on the HttpOnly session cookie. */
+import { hostPort } from "@/lib/hosts";
 import type { ProviderMatrix } from "@/lib/providers";
 
 export type ProviderType =
@@ -1145,8 +1146,7 @@ export function endpointUrls(settings: GatewaySettings | null, loc: { protocol: 
     apiTls = settings.public_base_url.startsWith("https://");
   } else if (settings?.api_enabled && settings.api_port) {
     apiTls = settings.api_tls;
-    const host = loc.hostname.includes(":") ? `[${loc.hostname}]` : loc.hostname;
-    apiUrl = `${apiTls ? "https" : "http"}://${host}:${settings.api_port}/v1`;
+    apiUrl = `${apiTls ? "https" : "http"}://${hostPort(loc.hostname, settings.api_port)}/v1`;
   }
   const base = apiUrl ?? adminUrl ?? gatewayBaseUrl("/v1", loc.origin);
   const aliasUrl = settings?.endpoint_slug ? base.replace(/\/v1$/, `/api/${settings.endpoint_slug}/v1`) : null;

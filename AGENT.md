@@ -972,7 +972,12 @@ the Dockerfile copies must still get through).
 - **Schema changes**: edit `app/db/models.py`, add an idempotent `apply_NNNN(conn)` step to `app/db/schema_sync.py`
   (run at startup after `create_all`, so existing databases gain the columns without Alembic) and an Alembic revision
   in `backend/alembic/versions/` that calls it, extend `app/api/schemas.py` and the TypeScript types in
-  `frontend/src/lib/api.ts`.
+  `frontend/src/lib/api.ts`. A JSON column is classified in `app/db/references.py` (see **Auth & RBAC**, ids of
+  deleted rows).
+- **Host and port**: join them only through `hostPort` / `urlHost` (`frontend/src/lib/hosts.ts`) and
+  `url_host` (`backend/app/core/net.py`): an IPv6 literal gets exactly one pair of brackets, whether it arrives with
+  them (`location.hostname` gives "[::1]") or without (a bind address "::"). `src/test/hosts.test.ts` and
+  `tests/test_host_port.py` fail on a template / f-string / JSX join written by hand.
 - **Tokens** are always reported as prompt, completion and total, never a single merged number.
 - **API keys**: `PATCH is_active` pauses, `DELETE /api/admin/keys/{id}` deletes permanently (there is no soft revoke).
   An admin's pause or limits on another account's key bind its owner (`ApiKey.admin_limits`, see **Auth & RBAC**).

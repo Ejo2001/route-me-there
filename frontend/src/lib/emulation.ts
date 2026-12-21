@@ -1,5 +1,6 @@
 /** Settings → Emulate other providers: the card's draft, its problems, what it exposes (pure, unit-tested). */
 import type { ApiKey, Emulation, EmulationKind, EmulationPatch, EmulationStatus, EmulationVisible, UserWithUsage, WyomingOptions } from "@/lib/api";
+import { bareHost, hostPort } from "@/lib/hosts";
 
 export interface EmulationProblem {
   field: string;
@@ -161,7 +162,7 @@ function where(bindHost: string, port: number): string {
   if (bindHost === "0.0.0.0") return `port ${port} of every IPv4 interface`;
   if (bindHost === "::") return `port ${port} of every interface`;
   if (bindHost === "127.0.0.1" || bindHost === "::1") return `port ${port} of this host only (${bindHost})`;
-  return `${bindHost}:${port}`;
+  return hostPort(bindHost, port);
 }
 
 export const ADMIN_USER_WARNING = "That account is an admin: no model access list and no quota limits it.";
@@ -237,7 +238,7 @@ export const LAN_ADDRESS_PLACEHOLDER = "<this machine's LAN address>";
 /** Whether a host (as `location.hostname` gives it, IPv6 in brackets) only ever means the machine it is used on:
  * localhost and *.localhost, 127.0.0.0/8, ::1 (also IPv4-mapped), and the wildcard addresses. */
 export function isLoopbackHost(host: string): boolean {
-  const name = host.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
+  const name = bareHost(host.trim().toLowerCase()).replace(/\.$/, "");
   if (name === "localhost" || name.endsWith(".localhost")) return true;
   const v4 = ipv4Value(name);
   if (v4 !== null) return v4 >> 24n === 127n || v4 === 0n;
@@ -248,15 +249,14 @@ export function isLoopbackHost(host: string): boolean {
 
 function hostFor(draft: Pick<EmulationDraft, "bind_host">, browserHost: string): string | null {
   if (draft.bind_host !== "0.0.0.0" && draft.bind_host !== "::") return draft.bind_host;
-  return isLoopbackHost(browserHost) ? null : browserHost.replace(/^\[(.*)\]$/, "$1");
+  return isLoopbackHost(browserHost) ? null : bareHost(browserHost);
 }
 
 /** What to enter in Home Assistant (or another client). A listener on every interface is reached at the address the
  * browser used, unless that is a loopback one (localhost means Home Assistant's own machine to Home Assistant). */
 export function clientAddress(card: Pick<Emulation, "kind">, draft: Pick<EmulationDraft, "bind_host" | "port">, browserHost: string): string {
   const host = hostFor(draft, browserHost) ?? LAN_ADDRESS_PLACEHOLDER;
-  const shown = host.includes(":") ? `[${host}]` : host;
-  return card.kind === "ollama" ? `http://${shown}:${draft.port}` : `Host ${host}, port ${draft.port}`;
+  return card.kind === "ollama" ? `http://${hostPort(host, draft.port)}` : `Host ${host}, port ${draft.port}`;
 }
 
 /** Why clientAddress shows a placeholder, or null when it shows a real address. */
@@ -314,7 +314,7 @@ export function statusSummary(statuses: EmulationStatus[]): { tone: StatusTone; 
     const tone: StatusTone = listening === statuses.length ? "ok" : listening ? "warn" : "error";
     return { tone, text: `Listening on ${listening} of ${statuses.length} replicas` };
   }
-  if (mine.state === "listening") return { tone: "ok", text: `Listening on ${mine.address}:${mine.port}` };
+  if (mine.state === "listening") return { tone: "ok", text: `Listening on ${hostPort(mine.address ?? "", mine.port ?? "")}` };
   if (mine.state === "error") return { tone: "error", text: mine.error ?? "Error" };
   if (mine.state === "stopping") return { tone: "warn", text: "Stopping" };
   return { tone: "off", text: "Off" };

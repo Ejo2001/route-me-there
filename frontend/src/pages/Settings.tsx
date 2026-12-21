@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
+import { hostPort } from "@/lib/hosts";
 import { cn } from "@/lib/utils";
 import { api, ApiError, endpointUrls, isAdmin, type ApiKey, type GatewaySettings, type GatewaySettingsPatch, type VersionInfo } from "@/lib/api";
 import { APP_VERSION, versionLabel } from "@/lib/version";
@@ -389,7 +390,7 @@ export default function Settings() {
           <div className="min-w-0">
             <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Admin UI port</div>
             <div className="truncate font-mono text-sm">
-              {settings.admin_tls ? "https" : "http"}://{window.location.hostname}:{settings.admin_port}
+              {settings.admin_tls ? "https" : "http"}://{hostPort(window.location.hostname, settings.admin_port)}
             </div>
             <div className="mt-0.5 text-xs text-muted-foreground">Web UI, /api/* and WebSockets. Keep private.</div>
           </div>
@@ -415,7 +416,7 @@ export default function Settings() {
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="s-public">Public base URL override (optional)</Label>
-            <Input id="s-public" className="font-mono" value={publicBase} onChange={(e) => setPublicBase(e.target.value)} placeholder={`e.g. http://${window.location.hostname}:${settings.api_port ?? 8000}`} />
+            <Input id="s-public" className="font-mono" value={publicBase} onChange={(e) => setPublicBase(e.target.value)} placeholder={`e.g. http://${hostPort(window.location.hostname, settings.api_port ?? 8000)}`} />
             <p className="text-xs leading-relaxed text-muted-foreground">
               Blank = use the address in your browser (<code className="font-mono">{window.location.hostname}</code>). Set it when clients reach RMT through a reverse proxy or DNS name. Advertised URL: <code className="break-all font-mono">{preview.primaryUrl}</code>
             </p>
