@@ -14,7 +14,7 @@ from collections.abc import Callable
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 
-from app.api.deps import websocket_user
+from app.api.deps import websocket_token, websocket_user
 from app.db.models import BackendServer, User
 from app.services.avatars import avatar_url
 from app.services.emulation.manager import ADMIN_ONLY_EVENTS
@@ -119,7 +119,8 @@ async def _snapshot(websocket: WebSocket, user: User) -> dict:
 
 @router.websocket("/api/ws/events")
 async def events_websocket(websocket: WebSocket) -> None:
-    user = await websocket_user(websocket)
+    token = websocket_token(websocket)
+    user = await websocket_user(websocket, token)
     if user is None:
         await websocket.close(code=1008, reason="authentication required")
         return
@@ -137,6 +138,7 @@ async def events_websocket(websocket: WebSocket) -> None:
                     await websocket.send_json(await _snapshot(websocket, user))
 
         async def writer() -> None:
+            nonlocal user
             heartbeat = Heartbeat()
             hardware = Heartbeat(HARDWARE_SECONDS)
             visible = lambda event: event_visible(event, user)  # noqa: E731
@@ -154,6 +156,14 @@ async def events_websocket(websocket: WebSocket) -> None:
                         await websocket.send_json(frame)
                 if not heartbeat.due():
                     continue
+                # The session is checked again: a deleted, deactivated or signed-out account's stream ends here, and
+                # an account that got a deleted one's id never sees its traffic on the deleted account's socket. A
+                # changed role or server list applies from here on.
+                current = await websocket_user(websocket, token)
+                if current is None:
+                    await websocket.close(code=1008, reason="session ended")
+                    return
+                user = current
                 heartbeat.beat()
                 await websocket.send_json(make_event(
                     "HEARTBEAT", active_connections=websocket.app.state.metrics.active_connections_total(),

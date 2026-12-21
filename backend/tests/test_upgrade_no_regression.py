@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 from datetime import datetime, timezone
@@ -32,9 +33,10 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.security import SecretBox, hash_api_key, hash_password, load_or_create_secret_key
+from app.db.references import prune_dangling
 from app.db.schema_sync import sync_schema, unique_on_public_model_name
 from app.services.bootstrap import load_gateway_state
 from tests.conftest import ADMIN_PASSWORD, ADMIN_USER
@@ -514,6 +516,91 @@ def test_the_startup_upgrade_is_idempotent_and_keeps_one_rule_per_name_and_scope
     with pytest.raises(sa.exc.IntegrityError):
         _run_sync(url, add, "tts", '["tts"]')
     assert _run_sync(url, lambda c: c.execute(sa.text("SELECT COUNT(*) FROM model_routes WHERE public_model_name = 'tuned'")).scalar_one()) == 2
+
+
+# ------------------------------------------------------------------ ids of deleted rows (references.prune_dangling)
+CLEANUP = Path(__file__).parent / "data" / "dangling_ids_cleanup.json"
+
+
+def _json(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _seed_dangling(conn, before: dict[str, Any]) -> None:
+    now: Any = NOW if conn.dialect.name == "sqlite" else datetime(2026, 12, 1, 10, 0, tzinfo=None if conn.dialect.name == "mysql" else timezone.utc)
+    for user in before["users"]:
+        conn.execute(sa.text(
+            "INSERT INTO users (id, username, password_hash, created_at, updated_at, role, allowed_backends) VALUES (:id, :u, 'x', :t, :t, 'user', :b)"
+        ), {"id": user["id"], "u": user["username"], "t": now, "b": json.dumps(user["allowed_backends"])})
+    for key in before["api_keys"]:
+        raw = f"rmt-sk-dangling-{key['id']}-0000000000000000"
+        conn.execute(sa.text(
+            "INSERT INTO api_keys (id, name, key_prefix, key_hash, is_active, created_at, user_id, allowed_models, allowed_backends, admin_limits) "
+            "VALUES (:id, :name, :prefix, :hash, :active, :t, :owner, '[\"*\"]', :backends, :limits)"
+        ), {"id": key["id"], "name": key["name"], "prefix": raw[7:13], "hash": hash_api_key(raw), "active": True, "t": now, "owner": key["user_id"],
+            "backends": json.dumps(key["allowed_backends"]), "limits": json.dumps(key["admin_limits"])})
+    kiosk = before["gateway_settings"]
+    conn.execute(sa.text("UPDATE gateway_settings SET kiosk_shown_users = :shown, kiosk_hidden_keys = :hidden WHERE id = 1"),
+                 {"shown": json.dumps(kiosk["kiosk_shown_users"]), "hidden": json.dumps(kiosk["kiosk_hidden_keys"])})
+    if conn.dialect.name == "postgresql":
+        for table in ("users", "api_keys"):
+            conn.execute(sa.text(f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), (SELECT MAX(id) FROM {table}))"))
+
+
+def _id_lists(conn) -> dict[str, Any]:
+    """Every registered id list as stored, plus each user's updated_at (a row with nothing to drop is not written)."""
+    users = conn.execute(sa.text("SELECT id, allowed_backends, updated_at FROM users ORDER BY id")).all()
+    keys = conn.execute(sa.text("SELECT id, allowed_backends, admin_limits FROM api_keys ORDER BY id")).all()
+    shown, hidden = conn.execute(sa.text("SELECT kiosk_shown_users, kiosk_hidden_keys FROM gateway_settings WHERE id = 1")).one()
+    return {
+        "users": {str(i): _json(acl) for i, acl, _ in users},
+        "api_keys": {str(i): {"allowed_backends": _json(acl), "admin_limits": _json(limits)} for i, acl, limits in keys},
+        "gateway_settings": {"kiosk_shown_users": _json(shown), "kiosk_hidden_keys": _json(hidden)},
+        "updated_at": {str(i): str(stamp) for i, _, stamp in users},
+    }
+
+
+@pytest.fixture
+def database_with_dangling_ids(database_at_0016, caplog) -> dict[str, Any]:
+    """The 1.1.0 database plus rows whose id lists also name rows that do not exist (`before` in CLEANUP), as an install
+    that deleted users, keys and servers holds them. Returns the stored lists before the first start."""
+    caplog.set_level(logging.INFO, logger="rmt.db")
+    _run_sync(database_at_0016, _seed_dangling, json.loads(CLEANUP.read_text(encoding="utf-8"))["before"])
+    return _run_sync(database_at_0016, _id_lists)
+
+
+async def test_the_startup_upgrade_drops_dangling_ids_and_nothing_else(database_with_dangling_ids, app, caplog):
+    """Every start of RMT removes ids whose rows are gone from every registered list and keeps every other entry
+    ("*", junk, valid ids), in order; a row with nothing to remove is not written; the next start changes nothing."""
+    expected = json.loads(CLEANUP.read_text(encoding="utf-8"))["after"]
+    async with app.state.db.engine.connect() as conn:
+        started = await conn.run_sync(_id_lists)
+    assert {k: started[k] for k in ("users", "api_keys", "gateway_settings")} == {k: expected[k] for k in ("users", "api_keys", "gateway_settings")}
+    assert started["updated_at"]["1"] == database_with_dangling_ids["updated_at"]["1"]  # the admin's list had nothing to drop
+    logged = "removed the ids of deleted rows from " + ", ".join(f"{name} ({n} row(s))" for name, n in expected["rows_changed"].items())
+    assert logged in [r.getMessage() for r in caplog.get_records("setup")]
+
+    await app.state.db.init_schema()  # what the next start runs
+    async with app.state.db.engine.connect() as conn:
+        assert await conn.run_sync(_id_lists) == started
+
+
+def test_the_upgrade_baseline_holds_no_dangling_id(database_at_0016):
+    """The recorded 1.1.0 install (upgrade_baseline.json) only names rows that exist: the startup cleanup leaves it
+    exactly as it was, so the no-regression baseline needs no change."""
+    _run_sync(database_at_0016, sync_schema)
+    before = _run_sync(database_at_0016, _id_lists)
+
+    async def prune() -> dict[str, int]:
+        engine = create_async_engine(database_at_0016)
+        try:
+            async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+                return await prune_dangling(session)
+        finally:
+            await engine.dispose()
+
+    assert set(asyncio.run(prune()).values()) == {0}
+    assert _run_sync(database_at_0016, _id_lists) == before
 
 
 # model_routes at head, for the downgrade tests

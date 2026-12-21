@@ -122,6 +122,17 @@ def acl_allows(acl: list[str] | None, value: str | int) -> bool:
     return str(value) in {str(v) for v in acl}
 
 
+def identity_ref(kind: str, row: User | ApiKey) -> str:
+    """A user or key that a reused id cannot fake: its kind, id and the moment its row was created (as UTC, to the
+    microsecond the database keeps). SQLite gives a deleted row's id to the next row; this reference never carries
+    over. Computed from rows read back from the database, so every reader agrees (the emulation's acting identity,
+    session cookies)."""
+    created = row.created_at
+    if created.tzinfo is not None:
+        created = created.astimezone(timezone.utc).replace(tzinfo=None)
+    return f"{kind}:{row.id}:{created.isoformat(timespec='microseconds')}"
+
+
 class User(Base):
     """Admin or standard user. Standard users manage their own API keys and see only their own traffic;
     feature ACLs, resource ACLs and quotas are set by an admin."""
@@ -547,7 +558,7 @@ class EmulationSettings(Base):
     acting_kind: Mapped[str | None] = mapped_column(String(8), nullable=True)
     acting_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     acting_api_key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True)
-    # The acting identity as it was chosen (`access.identity_ref`: kind, id and when its row was created). SQLite gives
+    # The acting identity as it was chosen (`identity_ref`: kind, id and when its row was created). SQLite gives
     # a deleted row's id to the next row, which never has this reference: the emulation fails closed instead.
     acting_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Raised by one in SQL on every save, so no two saves look alike (MySQL keeps `updated_at` to the second): what

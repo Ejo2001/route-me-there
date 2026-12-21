@@ -469,8 +469,15 @@ routes `/users` and `/settings`.
 rejects it once the epoch moved on (no claim = 0, so pre-0014 cookies survive an upgrade). `User.end_sessions()` moves
 it: logout (every device, copied cookies too), the account's own password change (every other session;
 `set_session_cookie` re-issues this browser's cookie), an admin's password reset (all of them; an admin resetting
-their own keeps this browser) and deactivation (re-enabling does not revive them). An open topology socket is checked
-only at connect. **Login limits:** `LoginRateLimiter.acquire(ip)` counts the attempt and checks the budget
+their own keeps this browser) and deactivation (re-enabling does not revive them). **One account per token:** the JWT
+carries `ref` = `models.identity_ref("user", user)` (id + `created_at` in UTC µs, as read back from the database:
+`set_session_cookie` callers pass a row loaded or refreshed from it) and `deps._issued_to` accepts it only for that
+row, so a cookie of a deleted account never signs in as the account that gets its id (SQLite reuses ids); a token
+without `ref` (released versions, at most `JWT_EXPIRE_MINUTES` old) needs `iat` >= the account's `created_at` second
+(every release set `iat`; none means refused). `users.created_at` is NOT NULL on every path since 1.0.0
+(`test_session_identity.test_users_created_at_is_not_null_on_every_path`). An open topology socket re-checks its
+token at every heartbeat (`ws.events_websocket`, `deps.websocket_user(websocket, token)`): it closes with 1008 when
+the account is gone, deactivated or signed out, and otherwise refreshes `user` (role, server list). **Login limits:** `LoginRateLimiter.acquire(ip)` counts the attempt and checks the budget
 (`LOGIN_MAX_FAILURES_PER_MINUTE`, 5) in one synchronous step **before** the password is verified, `reset` on success;
 login and kiosk have one limiter each. Argon2 runs only through `security.hash_password_async` /
 `verify_password_async` on `_argon2_pool` (`ARGON2_WORKERS` = 2 threads), never on the loop both listeners share;
@@ -488,6 +495,21 @@ Keys no admin touched stay the owner's. **Stored upstream secrets** go only wher
 `test-config` checks the caller's backend ACL and reuses a stored key only for the unchanged address and provider.
 **Start-up secrets:** `Settings` refuses an `RMT_SECRET_KEY` under 32 characters, an `RMT_ADMIN_PASSWORD` under 8 and
 the templates' example values; `__main__` exits naming the variable, never its value.
+**Ids of deleted rows.** SQLite gives the highest deleted id to the next row (no `AUTOINCREMENT`, deliberately: see
+docs/ARCHITECTURE.md §3.3), so no id may outlive its row. `app/db/references.py` registers every JSON list of row ids
+(`ID_LISTS`: `users.allowed_backends`, `api_keys.allowed_backends`, `api_keys.admin_limits["allowed_backends"]`,
+`gateway_settings.kiosk_shown_users` / `kiosk_hidden_keys`, each matched the way its reader matches: `acl_allows`'
+`str(v) == str(id)`, `KioskPrivacy`'s `int(v)`) and says why every other JSON column holds none (`NOT_ID_JSON`);
+`tests/test_stale_id_references.py` fails on an unclassified JSON column, an `*_id` column without a foreign key and
+a delete handler that does not `references.release` before `session.delete` inside `references.turn(session)`.
+Deleting a user (with the ids of the keys that cascade), a key or a server releases its ids in the delete's
+transaction; saves of those lists drop ids that name nothing (`keep_existing`: a stale form never writes one back; a
+key owner's deleted server is dropped before `_loosens_admin_limits`); every start runs `prune_dangling`
+(`Database.init_schema`, after `sync_schema`, own session; a valid database is not written). All of them run in
+`references.turn`: the in-process `WRITES` lock plus the gateway settings row FOR UPDATE (`lock_gateway_row`, which
+`admin_routes._lock_rules` uses too). Outside the database: `delete_user` forgets the limiter buckets `user:<id>` and
+`key:<id>` of its keys, `delete_backend` the server's TTFT average (`BackendLoad.forget_ttft`), and an open kiosk
+socket rebuilds `KioskPrivacy` at every heartbeat.
 
 ### Kiosk display
 `/kioskTopology` (`pages/KioskTopology.tsx`, a top-level route outside `RequireAuth`) is OFF by default
@@ -950,7 +972,12 @@ the Dockerfile copies must still get through).
 - **Schema changes**: edit `app/db/models.py`, add an idempotent `apply_NNNN(conn)` step to `app/db/schema_sync.py`
   (run at startup after `create_all`, so existing databases gain the columns without Alembic) and an Alembic revision
   in `backend/alembic/versions/` that calls it, extend `app/api/schemas.py` and the TypeScript types in
-  `frontend/src/lib/api.ts`.
+  `frontend/src/lib/api.ts`. A JSON column is classified in `app/db/references.py` (see **Auth & RBAC**, ids of
+  deleted rows).
+- **Host and port**: join them only through `hostPort` / `urlHost` (`frontend/src/lib/hosts.ts`) and
+  `url_host` (`backend/app/core/net.py`): an IPv6 literal gets exactly one pair of brackets, whether it arrives with
+  them (`location.hostname` gives "[::1]") or without (a bind address "::"). `src/test/hosts.test.ts` and
+  `tests/test_host_port.py` fail on a template / f-string / JSX join written by hand.
 - **Tokens** are always reported as prompt, completion and total, never a single merged number.
 - **API keys**: `PATCH is_active` pauses, `DELETE /api/admin/keys/{id}` deletes permanently (there is no soft revoke).
   An admin's pause or limits on another account's key bind its owner (`ApiKey.admin_limits`, see **Auth & RBAC**).

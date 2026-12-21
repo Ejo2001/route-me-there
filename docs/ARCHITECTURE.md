@@ -1046,6 +1046,19 @@ and its Alembic downgrade refuses while two rules share a name; 0019's refuses w
 `request_logs.detail` (NULL for every existing row); its downgrade drops them without refusing (emulations are then
 simply off).
 
+**Ids of deleted rows.** RMT's tables have no `AUTOINCREMENT`, so SQLite gives the highest deleted id of a table to
+its next row. No id may therefore outlive its row: the JSON lists that name rows without a foreign key (the server
+access lists of users and keys, an admin's server limit on a key, the kiosk's shown users and hidden keys) are
+registered in `app/db/references.py`, deleting a user (with the keys that cascade), a key or a server removes its id
+from them in the delete's own transaction, and saves drop ids that name nothing. Every start also runs
+`references.prune_dangling` after `schema_sync`, in a transaction of its own and in turn with the API's writes, for
+ids an older version left behind. It is data, not schema, so it has no Alembic revision and nothing to downgrade,
+and it writes only a row that loses an entry: a database without such ids is left exactly as it was. Switching the
+tables to `AUTOINCREMENT` was rejected: it means rebuilding `users`, `api_keys` and `backend_servers` (and every
+table pointing at them) on each existing SQLite install, new installs would differ from upgraded ones, and it would
+not clean what is already stored. A test fails on any JSON column not classified in `references.py` and on any
+`*_id` column without a foreign key, so new tables are held to the same rule.
+
 Where a refused downgrade stops depends on the engine. PostgreSQL has transactional DDL, so Alembic runs the whole
 downgrade in one transaction and a refusal rolls back every step before it too: `alembic downgrade 0016` refused at
 0019 leaves the database at 0021, untouched. On SQLite and MySQL / MariaDB Alembic commits after every step, so the
@@ -1068,6 +1081,10 @@ revision 0008): dropping a column would break a rollback to an older RMT.
 | `request_logs` | one row per request: endpoint, requested and upstream model, server, status, timings, prompt / completion / total tokens, key, user, client IP, the emulation it came through (`source`, 0022) and a streamed-speech session's per-sentence calls (`detail`) | prompt and response text only when *Log chat prompts & responses* is on, for chat and completions only; `detail` holds counts, timings and formats, never text |
 | `media_jobs` | video jobs started through RMT: RMT's public id, server, the server's job id, models, key, user, the target's encrypted custom headers, expiry | purged once expired |
 | `emulation_settings` | one row per emulated provider (migration 0022): enabled, bind address, port, allow-list, auth mode, acting user or key, the kind's options | no row = the kind's defaults (off); a deleted acting identity keeps `acting_kind` with a NULL id, and `acting_ref` tells a reused id from the identity chosen (fail closed); `revision` counts saves |
+
+Id lists in JSON columns (`allowed_backends` of users and keys, `admin_limits.allowed_backends`, the kiosk's
+`kiosk_shown_users` / `kiosk_hidden_keys`) have no foreign key: `app/db/references.py` keeps them free of deleted
+rows ([3.3](#33-schema-management)).
 
 ### 3.5 The data directory
 
@@ -1155,7 +1172,7 @@ request. `backend/tests/test_security_hardening.py` guards these rules.
 | Upstream provider API keys | Fernet ciphertext; key derived from the application secret with HKDF-SHA256 | `backend_servers` |
 | Custom header values (Advanced Settings) | Fernet ciphertext, returned only as a mask | `model_routes`, `model_route_race_targets` |
 | Database URL chosen in the wizard | Fernet ciphertext | `db_config.json` |
-| Session tokens | not stored: HS256 JWTs signed with the application secret, carried in an HttpOnly cookie; revoked by moving the account's `session_epoch` | browser; epoch in `users` |
+| Session tokens | not stored: HS256 JWTs signed with the application secret, carried in an HttpOnly cookie; revoked by moving the account's `session_epoch`; valid only for the account named by their `ref` | browser; epoch in `users` |
 
 **Rotating `RMT_SECRET_KEY`** signs everyone out (old JWTs no longer verify) **and makes every stored upstream API key,
 custom header value and `db_config.json` undecryptable** (a header that cannot be decrypted is left out of the request) (`unable to decrypt stored secret (RMT_SECRET_KEY changed?)`). Plan a rotation as
@@ -1406,8 +1423,17 @@ CIDR when other workloads share the cluster, and **never keep `*` once a Service
     browser signed in);
   - **deactivating an account** ends them, and re-enabling it later does not bring them back.
 
-  Tokens issued before migration 0014 carry no epoch and count as 0, so an upgrade signs nobody out. A topology
-  WebSocket that is already open is checked only when it connects and keeps streaming until it closes.
+  Tokens issued before migration 0014 carry no epoch and count as 0, so an upgrade signs nobody out. An open topology
+  WebSocket checks its cookie again at every heartbeat (20 s): a deleted, deactivated or signed-out account's stream
+  closes (1008), and a changed role or server list applies from then on.
+- **One account per token.** SQLite gives a deleted user's id to the next account created, so the id in a token
+  (`sub`) is not enough. Every token carries `ref`, the account's `identity_ref` (id and the moment it was created, to
+  the microsecond the database keeps), and is accepted only for that account. A token from before `ref` existed is
+  accepted only when it was issued (`iat`, which every release set) in or after the second its account was created:
+  an account that got a deleted one's id was created after every token of the deleted one. Such tokens run out
+  within `JWT_EXPIRE_MINUTES`, so nobody is signed out by the upgrade. `users.created_at` is NOT NULL on every
+  database RMT has made since 1.0.0 (Alembic 0001, `create_all`, users are only ever inserted through the ORM with
+  its default), which `tests/test_session_identity.py` pins.
 - **Authorisation.** `require_user`, `require_admin` and `require_permission("can_manage_routes" | "can_manage_backends")`
   guard the admin API. Standard users see only their own keys, logs and statistics, only their permitted servers,
   and only their own traffic on the topology socket (`ws.event_visible`).

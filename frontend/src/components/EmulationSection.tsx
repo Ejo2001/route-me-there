@@ -28,6 +28,7 @@ import {
   type EmulationDraft,
   type StatusTone,
 } from "@/lib/emulation";
+import { hostPort } from "@/lib/hosts";
 import { cn } from "@/lib/utils";
 
 const POLL_MS = 10_000;
@@ -419,7 +420,7 @@ function StatusDetails({ card, canAllow, onAllow }: { card: Emulation; canAllow:
       {shown.map((s) => (
         <li key={s.replica} data-testid={`emulation-${card.kind}-replica`} className="flex flex-wrap gap-x-3 gap-y-0.5 text-muted-foreground">
           <span className="font-mono text-foreground">{s.replica}</span>
-          <span>{s.state === "listening" ? `listening on ${s.address}:${s.port}` : s.state}</span>
+          <span>{s.state === "listening" ? `listening on ${hostPort(s.address ?? "", s.port ?? "")}` : s.state}</span>
           {s.state === "listening" && <span>{s.active_connections} open</span>}
           {s.error && <span className="text-red-500 dark:text-red-400">{s.error}</span>}
           {s.last_rejected && (

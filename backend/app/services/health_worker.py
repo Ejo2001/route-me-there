@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.core.net import url_host
 from app.core.security import SecretBox
 from app.db.models import BackendServer, BackendStatus, ProviderType
 from app.services.event_bus import InMemoryEventBus, make_event
@@ -94,7 +95,7 @@ async def tcp_probe(base_url: str, timeout: float = 3.0, degraded_latency_ms: fl
     try:
         _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
     except (OSError, asyncio.TimeoutError) as exc:
-        return ProbeResult(BackendStatus.OFFLINE, None, f"tcp {host}:{port} unreachable ({exc.__class__.__name__})", "tcp")
+        return ProbeResult(BackendStatus.OFFLINE, None, f"tcp {url_host(host)}:{port} unreachable ({exc.__class__.__name__})", "tcp")
     latency = (time.perf_counter() - started) * 1000.0
     writer.close()
     try:

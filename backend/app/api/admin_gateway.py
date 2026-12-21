@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, require_admin, require_user
 from app.api.schemas import GatewaySettingsOut, GatewaySettingsUpdate, KioskPasscodeOut
 from app.core.security import hash_password_async
+from app.db import references
 from app.db.models import GatewaySettings, utcnow
 from app.db.urls import engine_of
 
@@ -77,6 +78,12 @@ async def read_gateway_settings(request: Request, session: AsyncSession = Depend
 
 @router.put("", response_model=GatewaySettingsOut, dependencies=[Depends(require_admin)])
 async def update_gateway_settings(body: GatewaySettingsUpdate, request: Request, session: AsyncSession = Depends(get_db)):
+    lists = ("kiosk_shown_users", "kiosk_hidden_keys")
+    async with references.turn(session, needed=any(getattr(body, listing) is not None for listing in lists)):
+        return await _update_gateway_settings(body, request, session, lists)
+
+
+async def _update_gateway_settings(body: GatewaySettingsUpdate, request: Request, session: AsyncSession, lists: tuple[str, ...]) -> GatewaySettingsOut:
     row = await get_or_create_gateway_settings(session)
     if body.name is not None:
         row.name = body.name
@@ -92,10 +99,11 @@ async def update_gateway_settings(body: GatewaySettingsUpdate, request: Request,
         value = getattr(body, flag)
         if value is not None:
             setattr(row, flag, value)
-    for listing in ("kiosk_shown_users", "kiosk_hidden_keys"):
+    for listing in lists:
         value = getattr(body, listing)
         if value is not None:
-            setattr(row, listing, sorted(set(value)))
+            # A user or key deleted while the settings page was open is dropped, never stored for a later row to inherit.
+            setattr(row, listing, sorted(set(await references.keep_existing(session, getattr(GatewaySettings, listing), value))))
     await session.commit()
     await session.refresh(row)
     request.app.state.gateway_slug = row.endpoint_slug

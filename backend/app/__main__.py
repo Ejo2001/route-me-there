@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from app.banner import print_banner
 from app.core.config import Settings, ensure_data_dir, get_settings
+from app.core.net import url_host
 from app.core.tls import ensure_self_signed_cert
 from app.services.ports import InferenceApp
 from app.version import product_line
@@ -55,11 +56,11 @@ def build_servers(settings: Settings, app=None) -> list[uvicorn.Server]:
 def listener_urls(settings: Settings) -> tuple[str, str | None]:
     """Base URLs of the admin listener and the inference listener (None when /v1 is served on the admin port)."""
     scheme = "https" if settings.tls_enabled else "http"
-    admin = f"{scheme}://{settings.host}:{settings.effective_port}"
+    admin = f"{scheme}://{url_host(settings.host)}:{settings.effective_port}"
     if settings.effective_api_port is None:
         return admin, None
     api_scheme = "https" if settings.api_tls_enabled else "http"
-    return admin, f"{api_scheme}://{settings.host}:{settings.effective_api_port}"
+    return admin, f"{api_scheme}://{url_host(settings.host)}:{settings.effective_api_port}"
 
 
 def banner_lines(settings: Settings) -> list[str]:

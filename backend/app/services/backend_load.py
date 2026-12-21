@@ -102,6 +102,11 @@ class BackendLoad:
     def ttft_ms(self, backend_id: int) -> float | None:
         return self._ttft_ms.get(backend_id)
 
+    def forget_ttft(self, backend_id: int) -> None:
+        """The server was deleted: a server that gets its id later starts without its first-token history. Requests
+        still in flight on it keep their slots and release them as usual."""
+        self._ttft_ms.pop(backend_id, None)
+
     def is_busy(self, backend: Any) -> bool:
         """True when the server has as many requests in flight as its concurrency limit allows (or a queue)."""
         limit = _limit_of(backend)

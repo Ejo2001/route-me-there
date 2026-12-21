@@ -298,7 +298,7 @@ async def kiosk_stream(websocket: WebSocket) -> None:
             return current
 
         async def writer() -> None:
-            nonlocal show_hardware
+            nonlocal privacy, show_hardware
             heartbeat = Heartbeat(HEARTBEAT_SECONDS)
             hardware = Heartbeat(HARDWARE_SECONDS)
             while True:
@@ -321,6 +321,9 @@ async def kiosk_stream(websocket: WebSocket) -> None:
                 if current is None:
                     await websocket.close(code=1008, reason="kiosk locked")
                     return
+                # The users and keys shown follow the settings too: a deleted user's id leaves the list, and a new user
+                # who gets that id is not shown by a list read before.
+                privacy = KioskPrivacy(current)
                 show_hardware = bool(current.kiosk_show_hardware)
                 heartbeat.beat()
                 await websocket.send_json(make_event(

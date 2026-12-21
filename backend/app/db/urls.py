@@ -7,6 +7,8 @@ from urllib.parse import quote
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
+from app.core.net import url_host
+
 SUPPORTED_ENGINES = ("sqlite", "postgresql", "mysql")
 DEFAULT_PORTS = {"postgresql": 5432, "mysql": 3306}
 ASYNC_DRIVERS = {"sqlite": "sqlite+aiosqlite", "postgresql": "postgresql+asyncpg", "mysql": "mysql+aiomysql"}
@@ -96,9 +98,7 @@ def build_database_url(
     auth = quote(username, safe="")
     if password:
         auth += ":" + quote(password, safe="")
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"  # bare IPv6 literal
-    return f"{ASYNC_DRIVERS[engine]}://{auth}@{host}:{port}/{quote(database, safe='')}"
+    return f"{ASYNC_DRIVERS[engine]}://{auth}@{url_host(host)}:{port}/{quote(database, safe='')}"
 
 
 def ensure_sqlite_inside(url: str, directory: Path) -> str:

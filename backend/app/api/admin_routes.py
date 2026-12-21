@@ -23,7 +23,8 @@ from app.api.deps import get_db, require_permission, require_user
 from app.api.schemas import RouteCreate, RouteGroupOut, RouteGroupSave, RouteOut, RouteTestRequest, RouteUpdate, TargetSettingsIn
 from app.api.v1_proxy import ApiKeyRejected, enforce_user_quotas
 from app.core.security import SecretBox
-from app.db.models import BackendServer, GatewaySettings, ModelRoute, ModelRouteRaceTarget, OfflinePolicy, RoutingMode, User, acl_allows
+from app.db import references
+from app.db.models import BackendServer, ModelRoute, ModelRouteRaceTarget, OfflinePolicy, RoutingMode, User, acl_allows
 from app.db.provider_matrix import CAPABILITIES, CAPABILITY_LABELS, scope_key
 from app.services import target_settings
 from app.services.multipart import UploadError, spool_upload
@@ -50,13 +51,9 @@ _rules_write = asyncio.Lock()
 
 
 async def _lock_rules(session: AsyncSession) -> None:
-    """Take the rule-write lock in a transaction that starts with it. The request's session already read the account
-    (authentication), and on MySQL / MariaDB (REPEATABLE READ) a transaction reads one snapshot from its first read on:
-    a rule another replica committed while this one waited for the lock would stay invisible to the overlap check. So
-    that read's transaction ends first (the session keeps its objects: expire_on_commit is off) and every read of the
-    write sees what was committed before the lock was granted."""
-    await session.commit()
-    await session.execute(select(GatewaySettings.id).with_for_update())
+    """Take the rule-write lock in a transaction that starts with it, so the overlap check sees every rule another
+    replica committed while this one waited (`references.lock_gateway_row`, shared with reference writes)."""
+    await references.lock_gateway_row(session)
 
 
 def _scope_problem(name: str, rules: list[ModelRoute]) -> str | None:

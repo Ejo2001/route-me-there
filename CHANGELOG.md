@@ -48,6 +48,40 @@ the database, environment variables, ports or established UI features
 - Database migration 0022 (new table `emulation_settings`; `request_logs.source` and `request_logs.detail`, empty for
   every existing row), applied at startup like every migration.
 
+### Fixed
+
+- On SQLite, a user or API key created after another one was deleted could inherit its kiosk settings: a new user
+  could appear on the kiosk in the place of a deleted user ticked under *Show Specific Users on Kiosk*, and a new key
+  could stay hidden in the place of a hidden one. Deleting a user (their keys go with them) or a key now removes them
+  from both lists, and every start of RMT cleans lists an earlier version left behind.
+- Saving the kiosk lists, a user's servers or a key's servers drops users, keys and servers that no longer exist, so a
+  page left open while one was deleted no longer writes it back; a key's owner re-sending a deleted server is no
+  longer refused.
+- An open kiosk display applies a change to its shown users and hidden keys within 20 seconds instead of only after
+  it reconnects.
+- Deleting a user also clears the per-minute rate-limit window of the user and of their keys, and a deleted server's
+  first-token timing no longer carries over to a server added later (load balancing order).
+- IPv6 addresses next to a port are written with exactly one pair of brackets. The endpoint banner and Settings
+  advertised `http://[[fd00::10]]:8000/v1` when the UI was opened at an IPv6 address; an emulation listening on an
+  IPv6 address showed as `:::11434` (its card and the dashboard's event list); the Wake-on-LAN summary, the startup
+  banner with `HOST=::`, an emulation's "cannot listen" message and a sleep-safe health check's message wrote IPv6
+  addresses without brackets.
+
+### Security
+
+- On SQLite, a server added after the newest one was deleted gets the deleted server's id, and could inherit that
+  server's place in users' and API keys' lists of allowed servers and in the server limit an admin set on another
+  account's key: requests could reach a server nobody had granted, and a key's owner could add it to their key.
+  Deleting a server now removes its id from every such list in the same step, saves drop servers that no longer
+  exist, and every start of RMT cleans lists an earlier version left behind (a database without such ids is not
+  changed). Upgrade recommended.
+- On SQLite, a still-valid session of a deleted account could sign in as an account created later that got the same
+  user id, with that account's role and access, for as long as the old cookie ran (12 hours by default). A session
+  now names the account it was issued to, and sessions from earlier versions are accepted only for an account that
+  existed when they were issued, so nobody is signed out by the upgrade. An open live view also kept streaming after
+  its account was deleted, deactivated or signed out; it now checks its session every 20 seconds and closes.
+  Upgrade recommended.
+
 ## [1.3.0] - 2026-12-18
 
 ### Added

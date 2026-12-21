@@ -12,6 +12,7 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from app.db.models import Base
+from app.db.references import prune_dangling
 from app.db.schema_sync import sync_schema
 
 log = logging.getLogger("rmt.db")
@@ -44,6 +45,9 @@ class Database:
             await conn.run_sync(Base.metadata.create_all)
             # Bring databases created by an older RMT up to date (new columns, flipped defaults).
             await conn.run_sync(sync_schema)
+        # Ids of deleted rows that an older RMT left in a list (references.py): a later row must not inherit them.
+        async with self.session_factory() as session:
+            await prune_dangling(session)
 
     async def ping(self) -> None:
         async with self.engine.connect() as conn:

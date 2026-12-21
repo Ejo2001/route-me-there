@@ -21,7 +21,7 @@ from app.api.schemas import (
 )
 from app.core.config import Settings, save_persisted_db_config
 from app.core.security import create_session_token, hash_password_async, setup_code_matches, verify_password_async
-from app.db.models import GatewaySettings, User, UserRole, utcnow
+from app.db.models import GatewaySettings, User, UserRole, identity_ref, utcnow
 from app.db.session import Database, probe_database
 from app.db.urls import DatabaseUrlError, build_database_url, engine_of, ensure_sqlite_inside, redact_database_url
 from app.services.avatars import clear_avatar, replace_avatar
@@ -71,8 +71,11 @@ def client_ip(request: Request) -> str:
 
 
 def set_session_cookie(response: Response, request: Request, user: User) -> None:
+    """`user` as read from the database (its `created_at` as stored, which the cookie's `ref` carries)."""
     settings = request.app.state.settings
-    token = create_session_token(request.app.state.secret, user.id, user.username, settings.jwt_expire_minutes, user.session_epoch)
+    token = create_session_token(
+        request.app.state.secret, user.id, user.username, settings.jwt_expire_minutes, user.session_epoch, identity_ref("user", user),
+    )
     response.set_cookie(
         key=settings.cookie_name,
         value=token,

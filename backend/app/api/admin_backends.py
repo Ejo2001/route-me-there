@@ -24,6 +24,7 @@ from app.api.schemas import (
     capability_warnings,
 )
 from app.core.security import SecretBox
+from app.db import references
 from app.services.event_bus import make_event
 from app.db.models import BackendServer, BackendStatus, User
 from app.db.provider_matrix import matrix_payload
@@ -264,13 +265,19 @@ async def update_backend(
 
 @router.delete("/{backend_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[manage])
 async def delete_backend(backend_id: int, request: Request, session: AsyncSession = Depends(get_db), user: User = Depends(require_user)):
-    backend = await _get_or_404(session, backend_id, user)
-    # Admin-defined routes are kept (primary/fallback -> NULL, race targets cascade); discovered models vanish with the row.
-    request.app.state.metrics.remove_backend(backend.name, backend.provider_type.value)
-    avatar = backend.avatar_path
-    await session.delete(backend)
-    await session.commit()
+    async with references.turn(session):
+        backend = await _get_or_404(session, backend_id, user)
+        # Admin-defined routes are kept (primary/fallback -> NULL, race targets cascade); discovered models vanish with
+        # the row, its id leaves every access list.
+        await references.release(session, backends=[backend.id])
+        request.app.state.metrics.remove_backend(backend.name, backend.provider_type.value)
+        avatar = backend.avatar_path
+        await session.delete(backend)
+        await session.commit()
     remove_avatar(request.app.state.settings, avatar)
+    engine = getattr(request.app.state, "router_engine", None)
+    if engine is not None:
+        engine.load.forget_ttft(backend_id)  # a server that gets this id later starts without a first-token history
     return None
 
 
